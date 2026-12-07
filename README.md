@@ -182,3 +182,7 @@ architecture leaves room: a refresh would build a new validator and swap the cac
 Known limits: retries are immediate (no delay between attempts); a poison message that always throws ends in
 `<queue>._error` and must be inspected or moved by an operator; SQLite is single-node persistence; the sample throughput
 measured in the test suite (about 9,900 msg/s on a laptop, 500 confirmed publishes) is not a benchmark.
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md) and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
