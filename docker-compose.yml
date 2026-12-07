@@ -1,0 +1,81 @@
+# docker compose up --build
+#   RabbitMQ UI:        http://localhost:15672  (guest / guest)
+#   Contract Registry:  http://localhost:5050/contracts
+#   Sample Producer:    http://localhost:5051   (POST /orders, GET /health/ready)
+# Then:  curl -H 'content-type: application/json' -d '{"total":125.50}' http://localhost:5051/orders
+#        docker compose logs -f sample-consumer
+name: polytransit
+
+x-dotnet-healthcheck: &tcp-health
+  interval: 5s
+  timeout: 3s
+  retries: 20
+  start_period: 5s
+
+services:
+  rabbitmq:
+    image: rabbitmq:4-management-alpine
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 10s
+      retries: 20
+      start_period: 10s
+
+  contract-registry:
+    build:
+      context: .
+      args:
+        PROJECT: src/Messaging.ContractRegistry.Api
+        ASSEMBLY: Messaging.ContractRegistry.Api.dll
+    environment:
+      ConnectionStrings__Registry: "Data Source=/data/contracts.db"
+      # Canonical schemas are seeded from ./contracts at startup (idempotent; a changed existing version fails loudly).
+      Seeding__Directory: /contracts
+    volumes:
+      - ./contracts:/contracts:ro
+      - registry-data:/data
+    ports:
+      - "5050:8080"
+    healthcheck:
+      <<: *tcp-health
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/8080 && printf \"GET /health HTTP/1.0\\r\\n\\r\\n\" >&3 && head -n1 <&3 | grep -q 200'"]
+
+  sample-producer:
+    build:
+      context: .
+      args:
+        PROJECT: samples/Sample.Producer
+        ASSEMBLY: Sample.Producer.dll
+    environment:
+      Messaging__ApplicationName: sample-producer
+      Messaging__ContractRegistry__BaseUrl: http://contract-registry:8080
+      Messaging__RabbitMq__Host: rabbitmq
+    depends_on:
+      rabbitmq: { condition: service_healthy }
+      contract-registry: { condition: service_healthy }
+    ports:
+      - "5051:8080"
+    healthcheck:
+      <<: *tcp-health
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/8080 && printf \"GET /health/ready HTTP/1.0\\r\\n\\r\\n\" >&3 && head -n1 <&3 | grep -q 200'"]
+
+  sample-consumer:
+    build:
+      context: .
+      args:
+        PROJECT: samples/Sample.Consumer
+        ASSEMBLY: Sample.Consumer.dll
+    environment:
+      Messaging__ApplicationName: sample-consumer
+      Messaging__ContractRegistry__BaseUrl: http://contract-registry:8080
+      Messaging__RabbitMq__Host: rabbitmq
+    depends_on:
+      rabbitmq: { condition: service_healthy }
+      contract-registry: { condition: service_healthy }
+
+volumes:
+  registry-data:

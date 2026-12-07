@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk.Worker">
+
+  <PropertyGroup>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <UserSecretsId>dotnet-Sample.Consumer-5a9fe73a-5a1f-4833-89d2-0bd195c69987</UserSecretsId>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.Hosting" Version="10.0.15" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Sample.Contracts\Sample.Contracts.csproj" />
+    <ProjectReference Include="..\..\src\Messaging.Client\Messaging.Client.csproj" />
+    <ProjectReference Include="..\..\src\Messaging.RabbitMQ\Messaging.RabbitMQ.csproj" />
+  </ItemGroup>
+</Project>

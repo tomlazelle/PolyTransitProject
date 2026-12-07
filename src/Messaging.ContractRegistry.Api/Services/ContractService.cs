@@ -1,0 +1,77 @@
+using Messaging.ContractRegistry.Api.Models;
+using Messaging.ContractRegistry.Api.Persistence;
+using Messaging.ContractRegistry.Api.Validation;
+using Messaging.Contracts;
+
+namespace Messaging.ContractRegistry.Api.Services;
+
+public enum RegisterOutcome { Created, AlreadyRegistered, Conflict, Invalid }
+
+public sealed record RegisterResult(
+    RegisterOutcome Outcome,
+    ContractDefinition? Contract = null,
+    IReadOnlyCollection<string>? Errors = null);
+
+public sealed class ContractService(IContractRepository repository, ISchemaValidator schemaValidator)
+{
+    public const string SupportedSchemaType = "json-schema";
+    public const string SupportedSchemaVersion = "2020-12";
+
+    public async Task<RegisterResult> RegisterAsync(RegisterContractRequest request, CancellationToken ct)
+    {
+        var errors = new List<string>();
+        ContractIdentity? identity = null;
+
+        if (string.IsNullOrWhiteSpace(request.Name)) errors.Add("name is required.");
+        if (string.IsNullOrWhiteSpace(request.Version)) errors.Add("version is required.");
+        if (errors.Count == 0)
+        {
+            try { identity = new ContractIdentity(request.Name!, request.Version!); }
+            catch (ArgumentException ex) { errors.Add(ex.Message); }
+        }
+        if (request.SchemaType != SupportedSchemaType)
+            errors.Add($"schemaType must be '{SupportedSchemaType}'.");
+        if (request.SchemaVersion != SupportedSchemaVersion)
+            errors.Add($"schemaVersion must be '{SupportedSchemaVersion}'.");
+        if (request.Schema is null)
+            errors.Add("schema is required.");
+        else
+            errors.AddRange(schemaValidator.Validate(request.Schema.Value).Select(e => $"schema: {e}"));
+
+        if (errors.Count > 0 || identity is null)
+            return new RegisterResult(RegisterOutcome.Invalid, Errors: errors);
+
+        var schema = request.Schema!.Value.Clone();
+        var candidate = new ContractDefinition(
+            identity, request.SchemaType!, request.SchemaVersion!, schema, SchemaHasher.Hash(schema));
+
+        var existing = await repository.GetAsync(identity, ct);
+        if (existing is not null)
+            return Existing(existing, candidate);
+
+        try
+        {
+            await repository.AddAsync(candidate, ct);
+            return new RegisterResult(RegisterOutcome.Created, candidate);
+        }
+        catch (DuplicateContractException)
+        {
+            // Lost a race with a concurrent registration.
+            var winner = await repository.GetAsync(identity, ct);
+            return winner is null ? throw new InvalidOperationException("Duplicate reported but not found.") : Existing(winner, candidate);
+        }
+    }
+
+    // Identical content is idempotent (seeding can be re-run); different content is a conflict.
+    private static RegisterResult Existing(ContractDefinition existing, ContractDefinition candidate) =>
+        existing.Hash == candidate.Hash
+            ? new RegisterResult(RegisterOutcome.AlreadyRegistered, existing)
+            : new RegisterResult(RegisterOutcome.Conflict, existing,
+                [$"Contract {existing.Identity} already exists with different content. Publish a new version instead."]);
+
+    public Task<ContractDefinition?> GetAsync(ContractIdentity identity, CancellationToken ct) =>
+        repository.GetAsync(identity, ct);
+
+    public Task<IReadOnlyCollection<ContractDefinition>> GetAllAsync(CancellationToken ct) =>
+        repository.GetAllAsync(ct);
+}

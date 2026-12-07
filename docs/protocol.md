@@ -1,0 +1,166 @@
+# Messaging Protocol, version 1
+
+This document is the wire contract. It is written so that a producer or consumer in **any** language can interoperate
+with the .NET reference implementation without reading any .NET code. Nothing here depends on .NET types, assemblies,
+namespaces or serializer metadata.
+
+Three separate version dimensions exist and are unrelated:
+
+| Dimension | Example | Where it lives |
+| --- | --- | --- |
+| Messaging **protocol** version | `1` | `x-messaging-protocol-version` header |
+| Payload **contract** version | `orders.order-submitted:1.0` | envelope `messageType` + `contractVersion` |
+| Contract content **hash** | `sha256:…` | Contract Registry only; never the semantic version |
+
+## 1. Contract identity
+
+`name:version`, for example `orders.order-submitted:1.0`.
+
+* `name` — lowercase, `<domain>.<message-name>`, at least two dot-separated segments, each `[a-z][a-z0-9-]*`.
+* `version` — dotted numeric, at least two parts (`1.0`, `2.3.1`).
+* A published `(name, version)` is **immutable**. Any change to a payload contract requires a new version.
+
+## 2. Message = transport headers + JSON envelope
+
+### 2.1 Envelope (message body, UTF-8 JSON)
+
+```json
+{
+  "messageId": "a55d10e8-c722-41e8-970a-4e693640ce3d",
+  "messageType": "orders.order-submitted",
+  "contractVersion": "1.0",
+  "timestamp": "2026-10-02T20:30:00Z",
+  "correlationId": null,
+  "causationId": null,
+  "source": "sample-producer",
+  "payload": { "orderId": "f779d3b7-7792-4e25-b93f-90eac0658ef4", "total": 125.50, "submittedAt": "2026-10-02T20:30:00Z" }
+}
+```
+
+| Field | Required | Type | Notes |
+| --- | --- | --- | --- |
+| `messageId` | yes | UUID string | Unique per published message |
+| `messageType` | yes | string | Contract **name** |
+| `contractVersion` | yes | string | Contract **version** |
+| `timestamp` | yes | RFC 3339 / ISO-8601 string | Producers write UTC with `Z`; consumers accept any offset |
+| `source` | yes | non-empty string | Publishing application name |
+| `payload` | yes | JSON value | Validated against the contract's JSON Schema |
+| `correlationId`, `causationId` | no | string or `null` | Reserved; producers currently send `null` |
+
+Consumers **ignore unknown envelope fields** (forward compatibility). The envelope is owned by this protocol; **never**
+repeat envelope fields inside a payload schema.
+
+### 2.2 Transport headers (RabbitMQ message headers, string values)
+
+| Header | Required | Meaning |
+| --- | --- | --- |
+| `x-messaging-protocol-version` | **yes** | `1`. A consumer routes any other value to the invalid queue |
+| `x-message-id`, `x-message-type`, `x-contract-version`, `x-source` | producers send | Diagnostics/routing copies of the envelope fields |
+| `x-correlation-id`, `x-causation-id` | when set | Copies of the reserved fields |
+
+The **envelope is authoritative**; headers are conveniences. A producer must not add library-specific headers
+(the reference implementation has a test asserting the exact header set). AMQP properties used: `content-type:
+application/json`, `content-encoding: utf-8`, `delivery-mode: 2` (persistent), `message-id` = `messageId`.
+
+## 3. JSON conventions
+
+| Concern | Rule |
+| --- | --- |
+| Encoding | UTF-8 |
+| Property names | `camelCase` |
+| UUID | canonical lowercase string (`8-4-4-4-12`); consumers accept any case |
+| Date/time | ISO-8601 / RFC 3339; UTC written as `…Z` |
+| Decimal | JSON number (never a string) |
+| Enum (`System` enums) | camelCase string |
+| Enumeration class | its display name string |
+| Null | written explicitly as `null` (never omitted) by the .NET serializer; schemas decide what is allowed |
+| Type metadata | none. No `$type`, no assembly or namespace names, ever |
+
+## 4. RabbitMQ topology
+
+All names come from one function each in the reference implementation (`RabbitMqTopology`).
+
+| Object | Name | Properties |
+| --- | --- | --- |
+| Exchange | `message.<contract-name>` | durable, **fanout**; shared by all versions of the contract |
+| Consumer queue | `<application>.<contract-name>` | durable; bound to the exchange (routing key empty) |
+| Invalid queue | `<application>.<contract-name>._invalid` | durable; reached via the default exchange |
+
+Each consuming application owns one queue per contract it consumes, so every application receives its own copy of
+each message (publish/subscribe). Two applications never compete for one queue unless they share an application name.
+
+## 5. Producer obligations
+
+1. Serialize the payload with the rules in section 3.
+2. Validate those bytes against the contract's JSON Schema **locally**. If invalid, do **not** publish.
+3. Wrap in the envelope; set headers (section 2.2); publish persistent to `message.<contract-name>` with an empty
+   routing key, with publisher confirms.
+
+## 6. Consumer obligations
+
+For each delivery, in order:
+
+1. Require `x-messaging-protocol-version` = `1`.
+2. Parse the envelope; require the required fields and types.
+3. Require `messageType`/`contractVersion` to equal a contract this consumer **loaded at startup**. Unknown
+   contracts or versions are **never** fetched, guessed or deserialized best-effort.
+4. Validate `payload` against that contract's schema.
+5. Deserialize to the application type, then invoke the handler.
+
+Any failure in steps 1–5 means the message is **invalid**: the handler is not called.
+
+### 6.1 Acknowledgement semantics
+
+| Situation | Action |
+| --- | --- |
+| Handler succeeds | ACK |
+| Message invalid (protocol, envelope, unknown contract, schema, deserialization) | Publish a copy to the invalid queue (confirmed), **then** ACK the original. If the copy cannot be published, requeue the original (never lose it) |
+| Handler throws | Configurable: requeue (default, at-least-once) or discard. Not an invalid-message case |
+
+Invalid messages are never requeued to the main queue, so a poison message cannot loop.
+
+### 6.2 Invalid-queue message format
+
+The body and all original headers are preserved byte-for-byte. Added headers:
+
+| Header | Value |
+| --- | --- |
+| `x-invalid-reason` | Human-readable reason |
+| `x-invalid-errors` | JSON array of `{ "path": "$.orderId", "message": "…" }` |
+| `x-invalid-timestamp` | ISO-8601 failure time |
+| `x-invalid-consumer` | Consuming application name |
+
+## 7. Contract Registry HTTP API
+
+| Method & path | Purpose | Responses |
+| --- | --- | --- |
+| `GET /contracts/{name}/{version}` | Fetch one contract | `200`, `404`, `400` |
+| `GET /contracts` | List all contracts | `200` |
+| `POST /contracts` | Register a contract | `201` created; `200` identical content already registered; `409` same `(name, version)` with different content; `400` invalid |
+| `GET /health` | Liveness | `200` |
+
+Contract body:
+
+```json
+{ "name": "orders.order-submitted", "version": "1.0", "schemaType": "json-schema",
+  "schemaVersion": "2020-12", "schema": { }, "hash": "sha256:…" }
+```
+
+Clients fetch the contracts they declare **once at startup**, compile validators, and cache them. The registry is never
+called per message. Only `json-schema` / `2020-12` is supported in protocol v1.
+
+### Hash
+
+`hash = "sha256:" + hex(SHA-256(UTF-8(canonical)))`, where `canonical` is the schema with object keys sorted by ordinal
+(UTF-16 code-unit) order, no insignificant whitespace, arrays in original order, and number text preserved as written
+(`1.0` and `1` differ). Strings are written literally (only quotes, backslashes and control characters are escaped).
+This is close to, but **not identical to**, RFC 8785; treat the hash as an opaque content identity, not something to
+recompute for validation.
+
+## 8. Interoperability checklist for a new language
+
+* [ ] Reads/writes the envelope exactly as in section 2.1, ignoring unknown fields.
+* [ ] Sends/validates `x-messaging-protocol-version: 1`; sends no library-specific headers.
+* [ ] Fetches contracts from the registry at startup; validates JSON Schema 2020-12 **with `format` assertion** (`uuid`, `date-time`).
+* [ ] Uses the topology names in section 4.
+* [ ] Implements the consumer pipeline and ACK rules of section 6.

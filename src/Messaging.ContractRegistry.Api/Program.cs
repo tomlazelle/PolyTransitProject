@@ -1,0 +1,26 @@
+using Messaging.ContractRegistry.Api.Endpoints;
+using Messaging.ContractRegistry.Api.Persistence;
+using Messaging.ContractRegistry.Api.Services;
+using Messaging.ContractRegistry.Api.Validation;
+
+var builder = WebApplication.CreateBuilder(args);
+
+builder.Services.AddSingleton<ISchemaValidator, JsonSchemaNetSchemaValidator>();
+builder.Services.AddSingleton<IContractRepository>(sp =>
+    new SqliteContractRepository(
+        builder.Configuration.GetConnectionString("Registry") ?? "Data Source=contracts.db"));
+builder.Services.AddSingleton<ContractService>();
+builder.Services.AddSingleton<ContractSeeder>();
+
+var app = builder.Build();
+
+// Optional bootstrap: Seeding:Directory points at a folder of canonical schemas (see ContractSeeder).
+if (builder.Configuration["Seeding:Directory"] is { Length: > 0 } seedDirectory)
+    await app.Services.GetRequiredService<ContractSeeder>().SeedAsync(seedDirectory, CancellationToken.None);
+
+app.MapGet("/health", () => Results.Ok(new { status = "ok" }));
+app.MapContractEndpoints();
+app.Run();
+
+// Exposed for WebApplicationFactory in tests.
+public partial class Program;

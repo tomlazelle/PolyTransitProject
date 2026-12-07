@@ -1,0 +1,157 @@
+# PolyTransit: a contract-governed, language-neutral messaging framework
+
+A messaging framework with the developer experience of MassTransit, but whose **contracts and wire protocol are
+language-neutral from day one**. This repository is the .NET reference implementation (RabbitMQ transport). Python,
+TypeScript, Java or Go clients are meant to interoperate by following [docs/protocol.md](docs/protocol.md) alone.
+
+```text
+Contract Registry ──(contracts fetched once, at startup)──┐
+       ▲                                                  ▼
+       │ canonical JSON Schema            Producer ──validate locally──▶ RabbitMQ ──▶ Consumer ──validate locally──▶ handler
+       │ (contracts/ folder)               (publish)    fanout exchange   queue per app   (invalid ──▶ <queue>._invalid)
+```
+
+Core ideas: JSON Schema is the source of truth (C# types *implement* contracts); validation is always local (no registry
+call per message); invalid messages are never published and never reach handlers; nothing .NET-specific is on the wire.
+
+## Run it
+
+Prerequisite: Docker.
+
+```bash
+docker compose up --build
+```
+
+| Service | URL |
+| --- | --- |
+| RabbitMQ management | http://localhost:15672 (guest / guest) |
+| Contract Registry | http://localhost:5050/contracts |
+| Sample Producer | http://localhost:5051 (`POST /orders`, `GET /health/ready`) |
+
+```bash
+# publish a valid order: 202, then watch the consumer receive it
+curl -H 'content-type: application/json' -d '{"total":125.50}' http://localhost:5051/orders
+docker compose logs -f sample-consumer
+
+# an invalid one is rejected locally by the contract (total >= 0) and never reaches RabbitMQ: 422
+curl -H 'content-type: application/json' -d '{"total":-5}' http://localhost:5051/orders
+```
+
+Canonical schemas in [`contracts/`](contracts) are seeded into the registry at startup. Re-running is idempotent;
+changing an already-registered version fails loudly (versions are immutable, so add a new version file instead).
+
+To see invalid-message handling, publish garbage straight to the exchange from the RabbitMQ UI
+(exchange `message.orders.order-submitted`) and inspect queue `sample-consumer.orders.order-submitted._invalid`: the
+original body and headers are preserved with `x-invalid-*` headers explaining why.
+
+## Develop
+
+Requires the .NET 10 SDK. The integration tests start a real RabbitMQ with Testcontainers, so Docker must be running.
+
+```bash
+dotnet build
+dotnet test                       # everything (173 tests)
+dotnet test tests/Messaging.Client.Tests   # fast, no Docker needed
+```
+
+The target framework is set in one place, [`Directory.Build.props`](Directory.Build.props).
+
+## Programming model
+
+```csharp
+// 1. A C# type implements a canonical contract. The attribute is SDK metadata and never goes on the wire.
+[MessageContract("orders.order-submitted", Version = "1.0")]
+public sealed record OrderSubmitted(Guid OrderId, decimal Total, DateTimeOffset SubmittedAt);
+
+// 2. Declare what this app publishes and consumes. That determines which contracts are loaded at startup.
+builder.Services.AddMessaging(builder.Configuration.GetSection("Messaging"), options =>
+{
+    options.UseRabbitMq();
+    options.AddPublisher<OrderSubmitted>();
+    options.AddConsumer<OrderSubmitted, OrderSubmittedConsumer>();
+});
+
+// 3. Publish
+await publisher.PublishAsync(new OrderSubmitted(Guid.NewGuid(), 125.50m, DateTimeOffset.UtcNow));
+
+// 4. Consume (a new DI scope per message; only validated messages arrive)
+public sealed class OrderSubmittedConsumer : IMessageConsumer<OrderSubmitted>
+{
+    public Task ConsumeAsync(MessageContext<OrderSubmitted> context, CancellationToken ct) { /* ... */ }
+}
+
+// 5. Readiness (optional)
+builder.Services.AddHealthChecks().AddMessaging();
+app.MapHealthChecks("/health/ready");
+```
+
+`Enumeration` (smart-enum base class) values are supported in messages and serialize as their display name.
+
+### Configuration
+
+Standard .NET configuration; environment variables override (`Messaging__RabbitMq__Password=…`).
+
+```json
+{ "Messaging": {
+    "ApplicationName": "sample-producer",
+    "ContractRegistry": { "BaseUrl": "http://contract-registry:8080" },
+    "RabbitMq": { "Host": "rabbitmq", "Port": 5672, "VirtualHost": "/", "UserName": "guest", "Password": "guest" } } }
+```
+
+Code-only options: `OnConsumerFailure` (`Requeue` default, or `Discard`), `ContractRegistryTimeout`,
+`RabbitMqOptions.PrefetchCount` and `ConnectionTimeout`.
+
+### Startup and readiness
+
+`MessagingHostedService` starts the singleton `MessagingRuntime`: fetch contracts, compile validators, populate the
+cache, connect, declare topology, start consumers, then `Ready`. **Startup fails** with a message naming the specific
+contract or dependency if the registry is unreachable, a contract is missing/malformed/invalid, a type lacks contract
+metadata, registrations conflict, or RabbitMQ cannot be reached. States: `NotStarted, Starting, Ready, Faulted,
+Stopping, Stopped`. The health check is healthy only in `Ready`.
+
+## Layout
+
+| Path | Purpose |
+| --- | --- |
+| `src/Messaging.Abstractions` | Contracts, envelope, interfaces. No RabbitMQ, no HTTP |
+| `src/Messaging.Client` | Runtime, cache, JSON Schema validator, publish/consume pipelines, DI/hosting, health |
+| `src/Messaging.RabbitMQ` | Transport: topology naming, confirmed publishing, consuming, invalid queue |
+| `src/Messaging.ContractRegistry.Client` | HTTP client used at startup |
+| `src/Messaging.ContractRegistry.Api` | Registry: register/get/list, immutability, hashing, SQLite, seeding |
+| `samples/` | `Sample.Contracts`, `Sample.Producer`, `Sample.Consumer` |
+| `contracts/` | Canonical JSON Schemas (`<domain>/<name>/<version>.json`) |
+| `docs/protocol.md` | The language-neutral wire protocol |
+
+## Testing
+
+* **Unit:** identity, metadata, serialization, validator, cache, runtime startup/failure, publish and receive pipelines,
+  topology naming, health, logging hygiene (payloads are never logged).
+* **Registry:** register/retrieve/404/409, invalid schema, idempotent re-post, deterministic hash, SQLite, seeding.
+* **Architecture:** assembly dependency rules; no RabbitMQ types in any public API; no CLR type info in wire models.
+* **Integration (real RabbitMQ):** valid end to end; invalid producer payload never published; malformed, invalid,
+  unknown-version and wrong-protocol inbound messages never reach the handler and land in the invalid queue with body
+  and headers preserved; poison messages do not block later ones; independent subscribers each receive a copy;
+  requeue/discard on consumer failure; missing contract / registry down / RabbitMQ down all fail startup.
+* **Wire interoperability (section 43):** a message hand-written like a foreign producer is consumed; a framework
+  message is verified using only raw JSON and the schema file, with an exact header whitelist and a scan for any .NET
+  identity (found and fixed a leaked `x-dotnet-pub-seq-no` header this way).
+
+## Decisions worth knowing
+
+* **Target is .NET 10** (the installed runtime), not the 9 in the original spec.
+* **Registering identical content again returns 200**, not 409 (so seeding can re-run); different content is 409.
+* **Seed schema differs slightly from the spec example:** it adds `"minimum": 0` to the spec's example so the sample has an easy validation failure.
+* **`format` is asserted** (`uuid`, `date-time`), not just annotated.
+* Each validator uses a private JSON Schema registry because the library's global one rejects recompiling a schema with the same `$id`.
+* The library's own publisher-confirm tracking is disabled because it adds a .NET-specific header; confirms are correlated by hand.
+
+## Not implemented (by design, see the spec's non-goals)
+
+Other-language SDKs and transports, sagas, outbox, request/response, scheduling, retries/dead-lettering beyond
+requeue/discard, compatibility analysis, code generation, registry auth/UI, automatic contract refresh (the
+architecture leaves room: a refresh would build a new validator and swap the cache atomically), OpenTelemetry.
+
+Known limits of this proof of concept: publishing waits for one broker confirm at a time (no batching); a consumer that
+always throws will redeliver forever under the default `Requeue`; a consumer processes one message at a time per queue;
+startup does not retry a registry that is not up yet (Compose waits for registry health, and orchestrators can restart);
+SQLite is single-node persistence.
