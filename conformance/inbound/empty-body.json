@@ -1,0 +1,15 @@
+{
+  "name": "empty-body",
+  "description": "An empty body is not JSON.",
+  "headers": {
+    "x-messaging-protocol-version": "1"
+  },
+  "bodyText": "",
+  "handler": "ok",
+  "maxAttempts": 5,
+  "expect": {
+    "disposition": "invalid",
+    "handlerCalled": false,
+    "errorPath": "$"
+  }
+}

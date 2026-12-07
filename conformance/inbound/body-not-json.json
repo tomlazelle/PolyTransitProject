@@ -1,0 +1,15 @@
+{
+  "name": "body-not-json",
+  "description": "Body that is not JSON: invalid.",
+  "headers": {
+    "x-messaging-protocol-version": "1"
+  },
+  "bodyText": "not json {",
+  "handler": "ok",
+  "maxAttempts": 5,
+  "expect": {
+    "disposition": "invalid",
+    "handlerCalled": false,
+    "errorPath": "$"
+  }
+}

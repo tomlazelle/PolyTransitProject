@@ -159,6 +159,7 @@ One repository, one language-neutral core, one folder per language SDK. `contrac
   unknown-version and wrong-protocol inbound messages never reach the handler and land in the invalid queue with body
   and headers preserved; poison messages do not block later ones; independent subscribers each receive a copy;
   bounded retry then error queue / discard on consumer failure; broker outage and connection kill recovery; graceful shutdown; startup waits for a late broker; concurrency; two contracts side by side; missing contract / registry down / RabbitMQ down all fail startup.
+* **Conformance:** [`conformance/`](conformance/README.md) holds language-neutral vectors (39 consumer-pipeline cases and contract payload cases) that every SDK must pass; the .NET suite runs them.
 * **Wire interoperability (section 43):** a message hand-written like a foreign producer is consumed; a framework
   message is verified using only raw JSON and the schema file, with an exact header whitelist and a scan for any .NET
   identity (found and fixed a leaked `x-dotnet-pub-seq-no` header this way).

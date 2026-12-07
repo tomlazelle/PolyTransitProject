@@ -1,0 +1,36 @@
+# PolyTransit conformance suite
+
+Language-neutral test vectors for protocol v1 (see [`docs/protocol.md`](../docs/protocol.md)). Every SDK, in any language,
+must pass these. They are plain JSON so a runner is a few dozen lines in any language. The .NET runner is
+[`ConformanceTests.cs`](../dotnet/tests/PolyTransit.Client.Tests/ConformanceTests.cs).
+
+Contracts come from [`/contracts`](../contracts); the suite does not duplicate schemas.
+
+## `inbound/*.json`: consumer pipeline
+
+One file per case. The consumer under test handles `orders.order-submitted:1.0` only (loaded from
+`contracts/orders/order-submitted/1.0.json`) and is given one delivery.
+
+| Field | Meaning |
+| --- | --- |
+| `headers` | Transport headers (string values) of the delivery |
+| `body` or `bodyText` | The message body: `body` is a JSON value sent as-is, `bodyText` is raw text (for malformed bodies) |
+| `handler` | `ok` (handler succeeds) or `throws` (handler throws) |
+| `maxAttempts` | Total attempts allowed before the error queue (default policy: 5) |
+| `expect.disposition` | `ack`, `invalid` (to the invalid queue), `retry` (re-publish with `x-retry-count + 1`) or `fault` (to the error queue) |
+| `expect.handlerCalled` | Whether application code ran. It must be `false` for every `invalid` case |
+| `expect.errorPath` | Optional: some reported error path contains this text (a JSON path, or a header name for protocol errors) |
+
+`x-retry-count` absent, unparseable or negative counts as `0`; attempt number = count + 1; the failure is a `fault` when
+attempt >= `maxAttempts`.
+
+## `payloads/*.json`: contract validation
+
+`{ contract, schema, cases: [{ name, payload, valid }] }`. Validating `payload` against the contract's JSON Schema
+(draft 2020-12, with `format` asserted) must give `valid`. This also pins the validator's behaviour for `format`,
+`minimum` and `additionalProperties`.
+
+## Adding a case
+
+Add a file and run every SDK's suite. A new case that only one SDK passes is a protocol ambiguity: fix
+`docs/protocol.md` first.

@@ -1,0 +1,15 @@
+{
+  "name": "body-not-object",
+  "description": "Envelope must be a JSON object.",
+  "headers": {
+    "x-messaging-protocol-version": "1"
+  },
+  "bodyText": "[1,2,3]",
+  "handler": "ok",
+  "maxAttempts": 5,
+  "expect": {
+    "disposition": "invalid",
+    "handlerCalled": false,
+    "errorPath": "$"
+  }
+}

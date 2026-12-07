@@ -1,0 +1,27 @@
+{
+  "name": "missing-contractVersion",
+  "description": "Missing required envelope field contractVersion: invalid.",
+  "headers": {
+    "x-messaging-protocol-version": "1"
+  },
+  "body": {
+    "messageId": "a55d10e8-c722-41e8-970a-4e693640ce3d",
+    "messageType": "orders.order-submitted",
+    "timestamp": "2026-10-02T20:30:00Z",
+    "correlationId": "corr-1",
+    "causationId": null,
+    "source": "sample-producer",
+    "payload": {
+      "orderId": "f779d3b7-7792-4e25-b93f-90eac0658ef4",
+      "total": 125.5,
+      "submittedAt": "2026-10-02T20:30:00Z"
+    }
+  },
+  "handler": "ok",
+  "maxAttempts": 5,
+  "expect": {
+    "disposition": "invalid",
+    "handlerCalled": false,
+    "errorPath": "$.contractVersion"
+  }
+}

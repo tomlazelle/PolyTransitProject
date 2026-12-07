@@ -1,0 +1,97 @@
+{
+  "contract": "orders.order-submitted:1.0",
+  "schema": "contracts/orders/order-submitted/1.0.json",
+  "cases": [
+    {
+      "name": "valid",
+      "payload": {
+        "orderId": "f779d3b7-7792-4e25-b93f-90eac0658ef4",
+        "total": 125.5,
+        "submittedAt": "2026-10-02T20:30:00Z"
+      },
+      "valid": true
+    },
+    {
+      "name": "valid-zero-total",
+      "payload": {
+        "orderId": "f779d3b7-7792-4e25-b93f-90eac0658ef4",
+        "total": 0,
+        "submittedAt": "2026-10-02T20:30:00Z"
+      },
+      "valid": true
+    },
+    {
+      "name": "valid-integer-total",
+      "payload": {
+        "orderId": "f779d3b7-7792-4e25-b93f-90eac0658ef4",
+        "total": 10,
+        "submittedAt": "2026-10-02T20:30:00Z"
+      },
+      "valid": true
+    },
+    {
+      "name": "missing-orderId",
+      "payload": {
+        "total": 125.5,
+        "submittedAt": "2026-10-02T20:30:00Z"
+      },
+      "valid": false
+    },
+    {
+      "name": "negative-total",
+      "payload": {
+        "orderId": "f779d3b7-7792-4e25-b93f-90eac0658ef4",
+        "total": -0.01,
+        "submittedAt": "2026-10-02T20:30:00Z"
+      },
+      "valid": false
+    },
+    {
+      "name": "total-as-string",
+      "payload": {
+        "orderId": "f779d3b7-7792-4e25-b93f-90eac0658ef4",
+        "total": "1",
+        "submittedAt": "2026-10-02T20:30:00Z"
+      },
+      "valid": false
+    },
+    {
+      "name": "bad-uuid",
+      "payload": {
+        "orderId": "x",
+        "total": 125.5,
+        "submittedAt": "2026-10-02T20:30:00Z"
+      },
+      "valid": false
+    },
+    {
+      "name": "bad-date-time",
+      "payload": {
+        "orderId": "f779d3b7-7792-4e25-b93f-90eac0658ef4",
+        "total": 125.5,
+        "submittedAt": "2026-13-45"
+      },
+      "valid": false
+    },
+    {
+      "name": "extra-property",
+      "payload": {
+        "orderId": "f779d3b7-7792-4e25-b93f-90eac0658ef4",
+        "total": 125.5,
+        "submittedAt": "2026-10-02T20:30:00Z",
+        "note": "x"
+      },
+      "valid": false
+    },
+    {
+      "name": "payload-is-array",
+      "payload": [],
+      "valid": false
+    },
+    {
+      "name": "payload-is-null",
+      "payload": null,
+      "valid": false
+    }
+  ]
+}

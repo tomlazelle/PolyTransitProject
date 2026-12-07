@@ -1,0 +1,27 @@
+{
+  "name": "payload-format-uuid",
+  "description": "format is asserted: orderId must be a UUID.",
+  "headers": {
+    "x-messaging-protocol-version": "1"
+  },
+  "body": {
+    "messageId": "a55d10e8-c722-41e8-970a-4e693640ce3d",
+    "messageType": "orders.order-submitted",
+    "contractVersion": "1.0",
+    "timestamp": "2026-10-02T20:30:00Z",
+    "correlationId": "corr-1",
+    "causationId": null,
+    "source": "sample-producer",
+    "payload": {
+      "orderId": "nope",
+      "total": 125.5,
+      "submittedAt": "2026-10-02T20:30:00Z"
+    }
+  },
+  "handler": "ok",
+  "maxAttempts": 5,
+  "expect": {
+    "disposition": "invalid",
+    "handlerCalled": false
+  }
+}
