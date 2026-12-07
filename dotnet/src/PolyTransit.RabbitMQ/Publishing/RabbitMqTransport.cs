@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text;
 using System.Text.Json;
 using PolyTransit.Client.Configuration;
@@ -21,21 +22,22 @@ public sealed class RabbitMqTransport(
     MessagingOptions messagingOptions,
     RabbitMqOptions rabbitOptions,
     RabbitMqConnection connection,
-    ILogger<RabbitMqTransport> logger) : IMessageTransport, IConsumerTransport
+    ILogger<RabbitMqTransport> logger) : IMessageTransport, IConsumerTransport, ITransportStatus
 {
     private static readonly TimeSpan ConfirmTimeout = TimeSpan.FromSeconds(30);
 
     private readonly SemaphoreSlim _publishLock = new(1, 1);
     private readonly HashSet<string> _declaredContracts = [];
-    private readonly List<IChannel> _consumerChannels = [];
+    private readonly List<(IChannel Channel, string Tag)> _consumers = [];
+    // Confirms are pipelined: many publishes may await the broker at once, keyed by publish sequence number.
+    private readonly ConcurrentDictionary<ulong, TaskCompletionSource<bool>> _pendingConfirms = new();
     private IChannel? _channel;
     private CancellationTokenSource? _stopping;
-
-    // Publishes are serialized, so at most one confirm is outstanding at a time.
-    private TaskCompletionSource<bool>? _pendingConfirm;
-    private ulong _pendingSequence;
+    private int _inFlight;
 
     private string ApplicationName => messagingOptions.ApplicationName ?? "messaging";
+
+    public bool IsConnected => connection.IsOpen && (_channel?.IsOpen ?? false);
 
     public async Task StartAsync(CancellationToken cancellationToken)
     {
@@ -49,6 +51,12 @@ public sealed class RabbitMqTransport(
             cancellationToken);
         _channel.BasicAcksAsync += (_, e) => OnConfirmAsync(e.DeliveryTag, e.Multiple, ack: true);
         _channel.BasicNacksAsync += (_, e) => OnConfirmAsync(e.DeliveryTag, e.Multiple, ack: false);
+        // A lost channel will never deliver the outstanding confirms; fail them now instead of after the timeout.
+        _channel.ChannelShutdownAsync += (_, e) =>
+        {
+            FailPendingConfirms(new IOException($"RabbitMQ channel closed before the message was confirmed: {e.ReplyText}"));
+            return Task.CompletedTask;
+        };
 
         foreach (var type in messagingOptions.Publishers)
         {
@@ -61,16 +69,29 @@ public sealed class RabbitMqTransport(
         }
     }
 
+    /// <summary>
+    /// Graceful shutdown: stop taking new deliveries, let handlers already running finish (up to
+    /// <see cref="RabbitMqOptions.ShutdownTimeout"/>), then cancel stragglers and close. Anything not acknowledged is
+    /// redelivered by the broker, so nothing is lost either way.
+    /// </summary>
     public async Task StopAsync(CancellationToken cancellationToken)
     {
+        foreach (var (channel, tag) in _consumers)
+        {
+            try { await channel.BasicCancelAsync(tag, cancellationToken: cancellationToken); }
+            catch (Exception ex) { logger.LogWarning(ex, "Could not cancel consumer {Tag}", tag); }
+        }
+
+        await DrainInFlightAsync(cancellationToken);
         _stopping?.Cancel();
-        foreach (var channel in _consumerChannels)
+
+        foreach (var (channel, _) in _consumers)
         {
             try { await channel.CloseAsync(cancellationToken: cancellationToken); }
             catch (Exception ex) { logger.LogWarning(ex, "Error closing RabbitMQ consumer channel"); }
             channel.Dispose();
         }
-        _consumerChannels.Clear();
+        _consumers.Clear();
 
         if (_channel is not null)
         {
@@ -80,6 +101,24 @@ public sealed class RabbitMqTransport(
             _channel = null;
         }
         await connection.DisposeAsync();
+    }
+
+    private async Task DrainInFlightAsync(CancellationToken cancellationToken)
+    {
+        if (Volatile.Read(ref _inFlight) == 0) return;
+        logger.LogInformation("Waiting for {Count} in-flight message(s) to finish", Volatile.Read(ref _inFlight));
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(rabbitOptions.ShutdownTimeout);
+        try
+        {
+            while (Volatile.Read(ref _inFlight) > 0) await Task.Delay(25, timeout.Token);
+            logger.LogInformation("In-flight messages finished");
+        }
+        catch (OperationCanceledException)
+        {
+            logger.LogWarning("{Count} message(s) still running after the shutdown timeout; cancelling them (the broker will redeliver)",
+                Volatile.Read(ref _inFlight));
+        }
     }
 
     // ---- publishing -------------------------------------------------------------------------------------------
@@ -107,18 +146,34 @@ public sealed class RabbitMqTransport(
         string description, CancellationToken cancellationToken)
     {
         var channel = _channel ?? throw new InvalidOperationException("RabbitMQ transport has not been started.");
+        if (!channel.IsOpen)
+            throw new TransportUnavailableException(
+                $"RabbitMQ connection is down (recovering); the message for {description} was not published.");
 
-        // One outstanding publish at a time: the channel is not safe for concurrent publishes, and it keeps
-        // confirm correlation trivial.
+        TaskCompletionSource<bool> confirm = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        ulong sequence = 0;
+
+        // The sequence number and the publish must be ordered together; the wait for the broker is not, so many
+        // publishes can be in flight and confirmed together.
         await _publishLock.WaitAsync(cancellationToken);
         try
         {
-            var confirm = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-            _pendingSequence = await channel.GetNextPublishSequenceNumberAsync(cancellationToken);
-            _pendingConfirm = confirm;
-
+            sequence = await channel.GetNextPublishSequenceNumberAsync(cancellationToken);
+            _pendingConfirms[sequence] = confirm;
             await channel.BasicPublishAsync(exchange, routingKey, mandatory: false, properties, body, cancellationToken);
+        }
+        catch
+        {
+            _pendingConfirms.TryRemove(sequence, out _);
+            throw;
+        }
+        finally
+        {
+            _publishLock.Release();
+        }
 
+        try
+        {
             if (!await confirm.Task.WaitAsync(ConfirmTimeout, cancellationToken))
                 throw new InvalidOperationException(
                     $"RabbitMQ did not accept the message for {description} (negative acknowledgement).");
@@ -130,17 +185,28 @@ public sealed class RabbitMqTransport(
         }
         finally
         {
-            _pendingConfirm = null;
-            _publishLock.Release();
+            _pendingConfirms.TryRemove(sequence, out _);
         }
     }
 
     private Task OnConfirmAsync(ulong deliveryTag, bool multiple, bool ack)
     {
-        var pending = _pendingConfirm;
-        if (pending is not null && (multiple ? deliveryTag >= _pendingSequence : deliveryTag == _pendingSequence))
-            pending.TrySetResult(ack);
+        if (multiple)
+        {
+            foreach (var key in _pendingConfirms.Keys.Where(k => k <= deliveryTag))
+                if (_pendingConfirms.TryRemove(key, out var tcs)) tcs.TrySetResult(ack);
+        }
+        else if (_pendingConfirms.TryRemove(deliveryTag, out var tcs))
+        {
+            tcs.TrySetResult(ack);
+        }
         return Task.CompletedTask;
+    }
+
+    private void FailPendingConfirms(Exception error)
+    {
+        foreach (var key in _pendingConfirms.Keys)
+            if (_pendingConfirms.TryRemove(key, out var tcs)) tcs.TrySetException(error);
     }
 
     // ---- consuming --------------------------------------------------------------------------------------------
@@ -153,37 +219,44 @@ public sealed class RabbitMqTransport(
             var exchange = RabbitMqTopology.ExchangeName(contractName);
             var queue = RabbitMqTopology.QueueName(ApplicationName, contractName);
             var invalidQueue = RabbitMqTopology.InvalidQueueName(queue);
+            var errorQueue = RabbitMqTopology.ErrorQueueName(queue);
 
-            var channel = await connection.Connection.CreateChannelAsync(cancellationToken: cancellationToken);
-            _consumerChannels.Add(channel);
+            var channel = await connection.Connection.CreateChannelAsync(
+                new CreateChannelOptions(
+                    publisherConfirmationsEnabled: false, publisherConfirmationTrackingEnabled: false,
+                    consumerDispatchConcurrency: rabbitOptions.ConsumerConcurrency),
+                cancellationToken);
 
             // Declaration is idempotent; a consumer-only application also needs the exchange to bind to.
             await channel.ExchangeDeclareAsync(exchange, ExchangeType.Fanout, durable: true, autoDelete: false,
                 cancellationToken: cancellationToken);
-            await channel.QueueDeclareAsync(queue, durable: true, exclusive: false, autoDelete: false,
-                cancellationToken: cancellationToken);
-            await channel.QueueDeclareAsync(invalidQueue, durable: true, exclusive: false, autoDelete: false,
-                cancellationToken: cancellationToken);
+            foreach (var q in new[] { queue, invalidQueue, errorQueue })
+                await channel.QueueDeclareAsync(q, durable: true, exclusive: false, autoDelete: false,
+                    cancellationToken: cancellationToken);
             await channel.QueueBindAsync(queue, exchange, routingKey: string.Empty, cancellationToken: cancellationToken);
             await channel.BasicQosAsync(0, rabbitOptions.PrefetchCount, global: false, cancellationToken);
-            logger.LogInformation("Topology created: queue {Queue} bound to {Exchange}; invalid queue {InvalidQueue}",
-                queue, exchange, invalidQueue);
+            logger.LogInformation(
+                "Topology created: queue {Queue} bound to {Exchange}; invalid queue {InvalidQueue}; error queue {ErrorQueue}",
+                queue, exchange, invalidQueue, errorQueue);
 
             var consumer = new AsyncEventingBasicConsumer(channel);
-            consumer.ReceivedAsync += (_, delivery) => OnDeliveryAsync(channel, endpoint, queue, invalidQueue, delivery);
-            await channel.BasicConsumeAsync(queue, autoAck: false, consumer, cancellationToken);
+            consumer.ReceivedAsync += (_, delivery) => OnDeliveryAsync(channel, endpoint, queue, invalidQueue, errorQueue, delivery);
+            var tag = await channel.BasicConsumeAsync(queue, autoAck: false, consumer, cancellationToken);
+            _consumers.Add((channel, tag));
             logger.LogInformation("Consumer started on queue {Queue} for contract {Contract}", queue, endpoint.Contract);
         }
     }
 
     private async Task OnDeliveryAsync(
-        IChannel channel, ConsumerEndpoint endpoint, string queue, string invalidQueue, BasicDeliverEventArgs delivery)
+        IChannel channel, ConsumerEndpoint endpoint, string queue, string invalidQueue, string errorQueue,
+        BasicDeliverEventArgs delivery)
     {
+        Interlocked.Increment(ref _inFlight);
         var stopping = _stopping?.Token ?? CancellationToken.None;
         try
         {
-            var inbound = new InboundTransportMessage(delivery.Body, ReadHeaders(delivery.BasicProperties.Headers));
-            var result = await endpoint.Handler.HandleAsync(inbound, stopping);
+            var headers = ReadHeaders(delivery.BasicProperties.Headers);
+            var result = await endpoint.Handler.HandleAsync(new InboundTransportMessage(delivery.Body, headers), stopping);
 
             switch (result.Disposition)
             {
@@ -193,12 +266,36 @@ public sealed class RabbitMqTransport(
 
                 case InboundDisposition.Invalid:
                     // Preserve first, acknowledge second: if the move fails the original is requeued, never lost.
-                    await MoveToInvalidQueueAsync(invalidQueue, delivery, result, stopping);
+                    await RepublishAsync(invalidQueue, delivery, new Dictionary<string, object?>
+                    {
+                        [MessageHeaders.InvalidReason] = result.Reason ?? "invalid message",
+                        [MessageHeaders.InvalidErrors] = JsonSerializer.Serialize(
+                            (result.Errors ?? []).Select(e => new { path = e.Path, message = e.Message })),
+                        [MessageHeaders.InvalidTimestamp] = DateTimeOffset.UtcNow.ToString("O"),
+                        [MessageHeaders.InvalidConsumer] = ApplicationName,
+                    }, stopping);
+                    logger.LogWarning("Invalid message moved to {InvalidQueue}: {Reason}", invalidQueue, result.Reason);
                     await channel.BasicAckAsync(delivery.DeliveryTag, multiple: false, stopping);
                     break;
 
                 case InboundDisposition.Retry:
-                    await channel.BasicNackAsync(delivery.DeliveryTag, multiple: false, requeue: true, stopping);
+                    // Redeliver to this queue's tail with an incremented attempt counter, then ack the original.
+                    await RepublishAsync(queue, delivery, new Dictionary<string, object?>
+                    {
+                        [MessageHeaders.RetryCount] = (ReadRetryCount(headers) + 1).ToString(),
+                    }, stopping);
+                    await channel.BasicAckAsync(delivery.DeliveryTag, multiple: false, stopping);
+                    break;
+
+                case InboundDisposition.Fault:
+                    await RepublishAsync(errorQueue, delivery, new Dictionary<string, object?>
+                    {
+                        [MessageHeaders.ErrorReason] = result.Reason ?? "consumer failed",
+                        [MessageHeaders.ErrorTimestamp] = DateTimeOffset.UtcNow.ToString("O"),
+                        [MessageHeaders.ErrorConsumer] = ApplicationName,
+                    }, stopping);
+                    logger.LogError("Message moved to {ErrorQueue} after repeated consumer failures: {Reason}", errorQueue, result.Reason);
+                    await channel.BasicAckAsync(delivery.DeliveryTag, multiple: false, stopping);
                     break;
 
                 default: // Discard
@@ -208,28 +305,28 @@ public sealed class RabbitMqTransport(
         }
         catch (OperationCanceledException) when (stopping.IsCancellationRequested)
         {
-            // Shutting down: leave the delivery unacknowledged so the broker redelivers it.
+            // Shutdown timeout elapsed: leave the delivery unacknowledged so the broker redelivers it.
         }
         catch (Exception ex)
         {
-            logger.LogError(ex, "Failed to process delivery from {Queue}; requeueing", queue);
+            // Includes a connection lost mid-flight: the broker redelivers anything unacknowledged after recovery.
+            logger.LogError(ex, "Failed to complete delivery from {Queue}; it will be redelivered", queue);
             try { await channel.BasicNackAsync(delivery.DeliveryTag, multiple: false, requeue: true, CancellationToken.None); }
-            catch (Exception nackEx) { logger.LogWarning(nackEx, "Could not nack delivery from {Queue}", queue); }
+            catch (Exception nackEx) { logger.LogDebug(nackEx, "Could not nack delivery from {Queue} (channel is likely closed)", queue); }
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _inFlight);
         }
     }
 
-    /// <summary>Original body and headers are kept untouched; failure details are added as x-invalid-* headers.</summary>
-    private async Task MoveToInvalidQueueAsync(
-        string invalidQueue, BasicDeliverEventArgs delivery, InboundResult result, CancellationToken ct)
+    /// <summary>Publishes a confirmed copy to a queue (default exchange). Body and original headers are kept untouched.</summary>
+    private async Task RepublishAsync(
+        string targetQueue, BasicDeliverEventArgs delivery, Dictionary<string, object?> extraHeaders, CancellationToken ct)
     {
-        var headers = new Dictionary<string, object?>(delivery.BasicProperties.Headers ?? new Dictionary<string, object?>())
-        {
-            [MessageHeaders.InvalidReason] = result.Reason ?? "invalid message",
-            [MessageHeaders.InvalidErrors] = JsonSerializer.Serialize(
-                (result.Errors ?? []).Select(e => new { path = e.Path, message = e.Message })),
-            [MessageHeaders.InvalidTimestamp] = DateTimeOffset.UtcNow.ToString("O"),
-            [MessageHeaders.InvalidConsumer] = ApplicationName,
-        };
+        var headers = new Dictionary<string, object?>(delivery.BasicProperties.Headers ?? new Dictionary<string, object?>());
+        foreach (var (key, value) in extraHeaders) headers[key] = value;
+
         var properties = new BasicProperties
         {
             ContentType = delivery.BasicProperties.ContentType,
@@ -238,12 +335,11 @@ public sealed class RabbitMqTransport(
             DeliveryMode = DeliveryModes.Persistent,
             Headers = headers,
         };
-
-        // Default exchange routes by queue name.
-        await PublishConfirmedAsync(string.Empty, invalidQueue, properties, delivery.Body,
-            $"invalid-message queue '{invalidQueue}'", ct);
-        logger.LogWarning("Invalid message moved to {InvalidQueue}: {Reason}", invalidQueue, result.Reason);
+        await PublishConfirmedAsync(string.Empty, targetQueue, properties, delivery.Body, $"queue '{targetQueue}'", ct);
     }
+
+    private static int ReadRetryCount(IReadOnlyDictionary<string, string> headers) =>
+        headers.TryGetValue(MessageHeaders.RetryCount, out var v) && int.TryParse(v, out var n) && n >= 0 ? n : 0;
 
     private static Dictionary<string, string> ReadHeaders(IDictionary<string, object?>? raw)
     {

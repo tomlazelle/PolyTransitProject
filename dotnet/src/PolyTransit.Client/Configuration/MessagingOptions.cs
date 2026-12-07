@@ -6,8 +6,8 @@ namespace PolyTransit.Client.Configuration;
 
 public enum ConsumerFailureBehavior
 {
-    /// <summary>Make the message available again (at-least-once). A permanently failing message will redeliver repeatedly.</summary>
-    Requeue,
+    /// <summary>Redeliver up to <see cref="MessagingOptions.MaxConsumerAttempts"/> times, then move the message to the error queue.</summary>
+    Retry,
 
     /// <summary>Drop the message.</summary>
     Discard,
@@ -31,7 +31,17 @@ public sealed class MessagingOptions
     public string? ContractRegistryBaseUrl { get; private set; }
 
     /// <summary>What happens to a message whose consumer throws. Contract-invalid messages never use this (they go to the invalid queue).</summary>
-    public ConsumerFailureBehavior OnConsumerFailure { get; set; } = ConsumerFailureBehavior.Requeue;
+    public ConsumerFailureBehavior OnConsumerFailure { get; set; } = ConsumerFailureBehavior.Retry;
+
+    /// <summary>Total delivery attempts (first try included) before a failing message is moved to the error queue.</summary>
+    public int MaxConsumerAttempts { get; set; } = 5;
+
+    /// <summary>
+    /// How long startup keeps retrying when the registry or broker is not reachable yet (for example while containers
+    /// boot). Zero (the default) fails immediately. Only transient unavailability is retried; a missing contract or an
+    /// invalid schema always fails at once.
+    /// </summary>
+    public TimeSpan StartupRetryTimeout { get; set; } = TimeSpan.Zero;
 
     public TimeSpan ContractRegistryTimeout { get; set; } = TimeSpan.FromSeconds(30);
 

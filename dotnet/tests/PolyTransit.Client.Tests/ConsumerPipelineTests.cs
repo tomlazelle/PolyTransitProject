@@ -44,7 +44,7 @@ public class ConsumerPipelineTests
         """;
 
     private static (ConsumerEndpointHandler<OrderSubmitted, RecordingConsumer> Handler, Recorder Recorder) Create(
-        string schema = Schemas.OrderSubmitted, ConsumerFailureBehavior behavior = ConsumerFailureBehavior.Requeue)
+        string schema = Schemas.OrderSubmitted, ConsumerFailureBehavior behavior = ConsumerFailureBehavior.Retry)
     {
         var recorder = new Recorder();
         var services = new ServiceCollection();
@@ -54,7 +54,7 @@ public class ConsumerPipelineTests
         var descriptor = new ContractDescriptor(Id, "json-schema", "2020-12", "sha256:x",
             JsonSchemaMessageValidator.Create(Schemas.Parse(schema)));
         return (new ConsumerEndpointHandler<OrderSubmitted, RecordingConsumer>(
-            descriptor, behavior, new SystemTextJsonMessageSerializer(),
+            descriptor, behavior, 5, new SystemTextJsonMessageSerializer(),
             sp.GetRequiredService<IServiceScopeFactory>(), NullLogger.Instance), recorder);
     }
 
@@ -180,12 +180,55 @@ public class ConsumerPipelineTests
     }
 
     [Fact]
-    public async Task Consumer_exception_requeues_by_default()
+    public async Task Consumer_exception_retries_by_default()
     {
         var (handler, recorder) = Create();
         recorder.Throw = new InvalidOperationException("boom");
         var result = await handler.HandleAsync(Msg(Envelope()), default);
         Assert.Equal(InboundDisposition.Retry, result.Disposition);
+    }
+
+    [Theory]
+    [InlineData(null, InboundDisposition.Retry)]    // first failure
+    [InlineData("1", InboundDisposition.Retry)]
+    [InlineData("3", InboundDisposition.Retry)]
+    [InlineData("4", InboundDisposition.Fault)]     // 5th attempt of max 5: attempts exhausted
+    [InlineData("9", InboundDisposition.Fault)]
+    [InlineData("garbage", InboundDisposition.Retry)] // unreadable counter counts as zero
+    [InlineData("-3", InboundDisposition.Retry)]
+    public async Task Failures_retry_until_attempts_are_exhausted_then_fault(string? retryCount, InboundDisposition expected)
+    {
+        var (handler, recorder) = Create();
+        recorder.Throw = new InvalidOperationException("boom");
+        var headers = new Dictionary<string, string>(GoodHeaders);
+        if (retryCount is not null) headers["x-retry-count"] = retryCount;
+
+        var result = await handler.HandleAsync(Msg(Envelope(), headers), default);
+
+        Assert.Equal(expected, result.Disposition);
+        Assert.Empty(recorder.Received);
+    }
+
+    [Fact]
+    public async Task A_single_attempt_policy_faults_immediately()
+    {
+        var recorder = new Recorder { Throw = new InvalidOperationException("boom") };
+        var services = new ServiceCollection().AddSingleton(recorder).AddScoped<RecordingConsumer>().BuildServiceProvider();
+        var descriptor = new ContractDescriptor(Id, "json-schema", "2020-12", "h",
+            JsonSchemaMessageValidator.Create(Schemas.Parse(Schemas.OrderSubmitted)));
+        var handler = new ConsumerEndpointHandler<OrderSubmitted, RecordingConsumer>(
+            descriptor, ConsumerFailureBehavior.Retry, 1, new SystemTextJsonMessageSerializer(),
+            services.GetRequiredService<IServiceScopeFactory>(), NullLogger.Instance);
+        Assert.Equal(InboundDisposition.Fault, (await handler.HandleAsync(Msg(Envelope()), default)).Disposition);
+    }
+
+    [Fact]
+    public async Task Invalid_messages_ignore_the_retry_machinery()
+    {
+        var (handler, _) = Create();
+        var headers = new Dictionary<string, string>(GoodHeaders) { ["x-retry-count"] = "99" };
+        var result = await handler.HandleAsync(Msg("not json", headers), default);
+        Assert.Equal(InboundDisposition.Invalid, result.Disposition);
     }
 
     [Fact]
@@ -217,7 +260,7 @@ public class ConsumerPipelineTests
         var descriptor = new ContractDescriptor(Id, "json-schema", "2020-12", "h",
             JsonSchemaMessageValidator.Create(Schemas.Parse(Schemas.OrderSubmitted)));
         var handler = new ConsumerEndpointHandler<OrderSubmitted, RecordingConsumer>(
-            descriptor, ConsumerFailureBehavior.Requeue, new SystemTextJsonMessageSerializer(),
+            descriptor, ConsumerFailureBehavior.Retry, 5, new SystemTextJsonMessageSerializer(),
             sp.GetRequiredService<IServiceScopeFactory>(), NullLogger.Instance);
 
         await handler.HandleAsync(Msg(Envelope()), default);

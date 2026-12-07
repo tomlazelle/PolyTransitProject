@@ -38,6 +38,25 @@ public class HealthTests
     }
 
     [Fact]
+    public async Task Ready_but_broker_connection_down_is_unhealthy_then_recovers()
+    {
+        var transport = new FakeTransport();
+        var rt = Runtime(new FakeRegistryClient().Add("orders.order-submitted", "1.0", Schemas.OrderSubmitted), transport);
+        await rt.StartAsync(default);
+        var check = new MessagingHealthCheck(rt, transport);
+
+        Assert.Equal(HealthStatus.Healthy, (await check.CheckHealthAsync(new HealthCheckContext())).Status);
+
+        transport.Connected = false;
+        var down = await check.CheckHealthAsync(new HealthCheckContext());
+        Assert.Equal(HealthStatus.Unhealthy, down.Status);
+        Assert.Contains("connection is down", down.Description);
+
+        transport.Connected = true;
+        Assert.Equal(HealthStatus.Healthy, (await check.CheckHealthAsync(new HealthCheckContext())).Status);
+    }
+
+    [Fact]
     public async Task Faulted_is_unhealthy_and_explains_why()
     {
         var rt = Runtime(new FakeRegistryClient());

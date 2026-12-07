@@ -25,7 +25,7 @@ public class RabbitMqConsumeTests(TestRegistry registry, RabbitMqFixture rabbit)
     }
 
     private async Task<TestApp> StartConsumerAsync(
-        Received? received = null, ConsumerFailureBehavior onFailure = ConsumerFailureBehavior.Requeue)
+        Received? received = null, ConsumerFailureBehavior onFailure = ConsumerFailureBehavior.Retry)
     {
         var app = await TestApp.StartAsync(registry, rabbit, "consumer", o =>
         {

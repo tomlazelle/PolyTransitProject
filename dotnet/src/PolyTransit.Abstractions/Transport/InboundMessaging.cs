@@ -15,8 +15,11 @@ public enum InboundDisposition
     /// <summary>Contract/protocol-invalid or unprocessable: preserve in the invalid-message store, then acknowledge.</summary>
     Invalid,
 
-    /// <summary>Consumer failed: make the message available again.</summary>
+    /// <summary>Consumer failed: redeliver the message (the transport counts attempts in <c>x-retry-count</c>).</summary>
     Retry,
+
+    /// <summary>Consumer failed and attempts are exhausted: move the message to the error store, then acknowledge.</summary>
+    Fault,
 
     /// <summary>Consumer failed: drop the message.</summary>
     Discard,
@@ -28,6 +31,8 @@ public sealed record InboundResult(
     IReadOnlyCollection<ValidationError>? Errors = null)
 {
     public static InboundResult Ack { get; } = new(InboundDisposition.Ack);
+
+    public static InboundResult Faulted(string reason) => new(InboundDisposition.Fault, reason);
 
     public static InboundResult Invalid(string reason, IReadOnlyCollection<ValidationError>? errors = null) =>
         new(InboundDisposition.Invalid, reason, errors ?? [new ValidationError("$", reason)]);

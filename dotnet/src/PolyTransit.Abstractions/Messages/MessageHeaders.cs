@@ -11,6 +11,12 @@ public static class MessageHeaders
     public const string CausationId = "x-causation-id";
     public const string Source = "x-source";
 
+    // Retry bookkeeping and the error store (consumer threw too many times). Original headers are always kept.
+    public const string RetryCount = "x-retry-count";
+    public const string ErrorReason = "x-error-reason";
+    public const string ErrorTimestamp = "x-error-timestamp";
+    public const string ErrorConsumer = "x-error-consumer";
+
     // Added by a consumer when it moves an undeliverable message to its invalid-message queue (original headers are kept).
     public const string InvalidReason = "x-invalid-reason";
     public const string InvalidErrors = "x-invalid-errors";

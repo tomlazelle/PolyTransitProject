@@ -14,8 +14,8 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 namespace PolyTransit.IntegrationTests;
 
-[MessageContract("orders.order-cancelled", Version = "1.0")]
-public sealed record OrderCancelled(Guid OrderId);
+[MessageContract("orders.never-registered", Version = "1.0")]
+public sealed record NeverRegistered(Guid OrderId);
 
 /// <summary>Real runtime + real HTTP client + real registry API (in-process, in-memory store).</summary>
 public class RegistryStartupTests : IClassFixture<TestRegistry>
@@ -50,10 +50,10 @@ public class RegistryStartupTests : IClassFixture<TestRegistry>
     [Fact]
     public async Task Missing_contract_in_registry_fails_startup()
     {
-        var rt = NewRuntime(o => o.AddPublisher<OrderCancelled>());
+        var rt = NewRuntime(o => o.AddPublisher<NeverRegistered>());
         var ex = await Assert.ThrowsAsync<MessagingInitializationException>(() => rt.StartAsync(default));
-        Assert.Contains("orders.order-cancelled:1.0", ex.Message);
-        Assert.Contains(typeof(OrderCancelled).FullName!, ex.Message);
+        Assert.Contains("orders.never-registered:1.0", ex.Message);
+        Assert.Contains(typeof(NeverRegistered).FullName!, ex.Message);
     }
 
     [Fact]

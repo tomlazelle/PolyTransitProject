@@ -4,6 +4,7 @@ using PolyTransit.ContractRegistry.Client.Http;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Polly;
 
 namespace PolyTransit.Client.Tests;
 
@@ -39,6 +40,29 @@ public class HostingTests
         using var host = Builder(new FakeRegistryClient(),
             o => { o.UseContractRegistry("http://registry"); o.AddPublisher<OrderSubmitted>(); }).Build();
         await Assert.ThrowsAsync<MessagingInitializationException>(() => host.StartAsync());
+    }
+
+    [Fact]
+    public async Task A_pipeline_registered_in_the_app_is_picked_up_through_DI()
+    {
+        var registry = new FakeRegistryClient { UnavailableFirst = 2 }.Add("orders.order-submitted", "1.0", Schemas.OrderSubmitted);
+        using var host = Host.CreateDefaultBuilder().ConfigureServices(s =>
+        {
+            s.AddMessaging(o => { o.UseContractRegistry("http://registry"); o.AddPublisher<OrderSubmitted>(); });
+            s.AddSingleton<PolyTransit.ContractRegistry.Client.Http.IContractRegistryClient>(registry);
+            // The app's own policy, registered under the documented key (StartupRetryTimeout stays at its fail-fast default).
+            s.AddResiliencePipeline(MessagingResilience.StartupPipelineKey, b => b.AddRetry(new Polly.Retry.RetryStrategyOptions
+            {
+                ShouldHandle = new Polly.PredicateBuilder().Handle<Exception>(MessagingResilience.IsTransientStartupFailure),
+                MaxRetryAttempts = 3,
+                Delay = TimeSpan.FromMilliseconds(10),
+            }));
+        }).Build();
+
+        await host.StartAsync();
+
+        Assert.Equal(MessagingRuntimeState.Ready, host.Services.GetRequiredService<MessagingRuntime>().State);
+        Assert.Equal(3, registry.Calls);
     }
 
     [Fact]

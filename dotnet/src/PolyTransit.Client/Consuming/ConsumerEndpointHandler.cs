@@ -2,6 +2,7 @@ using System.Text.Json;
 using PolyTransit.Client.Configuration;
 using PolyTransit.Consumers;
 using PolyTransit.Contracts;
+using PolyTransit.Messages;
 using PolyTransit.Serialization;
 using PolyTransit.Transport;
 using Microsoft.Extensions.DependencyInjection;
@@ -17,6 +18,7 @@ namespace PolyTransit.Client.Consuming;
 public sealed class ConsumerEndpointHandler<TMessage, TConsumer>(
     ContractDescriptor contract,
     ConsumerFailureBehavior onFailure,
+    int maxAttempts,
     IMessageSerializer serializer,
     IServiceScopeFactory scopeFactory,
     ILogger logger) : IInboundMessageHandler
@@ -72,13 +74,19 @@ public sealed class ConsumerEndpointHandler<TMessage, TConsumer>(
         }
         catch (Exception ex)
         {
-            logger.LogError(ex, "Consumer {Consumer} failed for message {MessageId} ({Contract}); {Behavior}",
-                typeof(TConsumer).Name, envelope.MessageId, envelope.Contract, onFailure);
-            return new InboundResult(
-                onFailure == ConsumerFailureBehavior.Requeue ? InboundDisposition.Retry : InboundDisposition.Discard,
-                $"Consumer {typeof(TConsumer).Name} threw {ex.GetType().Name}.");
+            // Attempts so far travel with the message (x-retry-count), so the policy needs no state in this process.
+            var attempt = ReadRetryCount(message.Headers) + 1;
+            var exhausted = attempt >= maxAttempts;
+            var disposition = onFailure == ConsumerFailureBehavior.Discard ? InboundDisposition.Discard
+                : exhausted ? InboundDisposition.Fault : InboundDisposition.Retry;
+            logger.LogError(ex, "Consumer {Consumer} failed for message {MessageId} ({Contract}), attempt {Attempt} of {Max}: {Disposition}",
+                typeof(TConsumer).Name, envelope.MessageId, envelope.Contract, attempt, maxAttempts, disposition);
+            return new InboundResult(disposition, $"Consumer {typeof(TConsumer).Name} threw {ex.GetType().Name} on attempt {attempt}.");
         }
     }
+
+    private static int ReadRetryCount(IReadOnlyDictionary<string, string> headers) =>
+        headers.TryGetValue(MessageHeaders.RetryCount, out var v) && int.TryParse(v, out var n) && n >= 0 ? n : 0;
 
     private InboundResult Invalid(string reason, IReadOnlyCollection<ValidationError>? errors, Guid? messageId)
     {

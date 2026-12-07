@@ -1,10 +1,11 @@
 using PolyTransit.RabbitMQ.Configuration;
+using PolyTransit.Transport;
 using Microsoft.Extensions.Logging;
 using RabbitMQ.Client;
 
 namespace PolyTransit.RabbitMQ.Connections;
 
-/// <summary>Owns the single broker connection shared by publishing (and, in M5, consuming).</summary>
+/// <summary>Owns the single broker connection shared by publishing and consuming, and logs its recovery lifecycle.</summary>
 public sealed class RabbitMqConnection(RabbitMqOptions options, ILogger<RabbitMqConnection> logger) : IAsyncDisposable
 {
     private IConnection? _connection;
@@ -12,6 +13,10 @@ public sealed class RabbitMqConnection(RabbitMqOptions options, ILogger<RabbitMq
     internal IConnection Connection =>
         _connection ?? throw new InvalidOperationException("RabbitMQ connection has not been established.");
 
+    /// <summary>False before connecting, after closing, and while automatic recovery is reconnecting.</summary>
+    public bool IsOpen => _connection?.IsOpen ?? false;
+
+    /// <exception cref="TransportUnavailableException">The broker could not be reached.</exception>
     public async Task ConnectAsync(string clientName, CancellationToken ct)
     {
         var factory = new ConnectionFactory
@@ -24,6 +29,8 @@ public sealed class RabbitMqConnection(RabbitMqOptions options, ILogger<RabbitMq
             ClientProvidedName = clientName,
             RequestedConnectionTimeout = options.ConnectionTimeout,
             AutomaticRecoveryEnabled = true,
+            TopologyRecoveryEnabled = true,
+            NetworkRecoveryInterval = options.NetworkRecoveryInterval,
         };
 
         try
@@ -34,9 +41,32 @@ public sealed class RabbitMqConnection(RabbitMqOptions options, ILogger<RabbitMq
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
-            throw new InvalidOperationException(
+            throw new TransportUnavailableException(
                 $"RabbitMQ at {options.Host}:{options.Port} (vhost '{options.VirtualHost}') could not be reached: {ex.Message}", ex);
         }
+
+        _connection.ConnectionShutdownAsync += (_, e) =>
+        {
+            if (e.Initiator == ShutdownInitiator.Application)
+            {
+                logger.LogInformation("RabbitMQ connection closed");
+                return Task.CompletedTask;
+            }
+
+            logger.LogWarning("RabbitMQ connection lost ({Initiator}): {Reason}; automatic recovery will reconnect",
+                e.Initiator, e.ReplyText);
+            return Task.CompletedTask;
+        };
+        _connection.RecoverySucceededAsync += (_, _) =>
+        {
+            logger.LogInformation("RabbitMQ connection recovered");
+            return Task.CompletedTask;
+        };
+        _connection.ConnectionRecoveryErrorAsync += (_, e) =>
+        {
+            logger.LogWarning("RabbitMQ recovery attempt failed: {Reason}", e.Exception.Message);
+            return Task.CompletedTask;
+        };
         logger.LogInformation("RabbitMQ connected to {Host}:{Port} vhost {VirtualHost}",
             options.Host, options.Port, options.VirtualHost);
     }

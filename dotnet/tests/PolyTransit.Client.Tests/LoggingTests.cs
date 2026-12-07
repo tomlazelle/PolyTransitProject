@@ -65,7 +65,7 @@ public class LoggingTests
         var descriptor = new ContractDescriptor(new ContractIdentity("orders.order-submitted", "1.0"), "json-schema", "2020-12", "h",
             JsonSchemaMessageValidator.Create(Schemas.Parse(Schemas.OrderSubmitted)));
         var handler = new ConsumerEndpointHandler<OrderSubmitted, RecordingConsumer>(
-            descriptor, ConsumerFailureBehavior.Requeue, new SystemTextJsonMessageSerializer(),
+            descriptor, ConsumerFailureBehavior.Retry, 5, new SystemTextJsonMessageSerializer(),
             services.GetRequiredService<IServiceScopeFactory>(), logs.CreateLogger("c"));
 
         string Env(string payload) => $$"""

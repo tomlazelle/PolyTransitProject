@@ -11,6 +11,7 @@ builder.Services.AddMessaging(builder.Configuration.GetSection("Messaging"), opt
 {
     options.UseRabbitMq();
     options.AddPublisher<OrderSubmitted>();
+    options.AddPublisher<OrderCancelled>();
 });
 
 builder.Services.AddHealthChecks().AddMessaging();
@@ -40,6 +41,28 @@ app.MapPost("/orders", async (CreateOrder request, IMessagePublisher publisher, 
     }
 });
 
+// POST /orders/{id}/cancel {"reason": "changed my mind"}  -> published
+// An empty reason violates the contract (minLength 1): 422, never published.
+app.MapPost("/orders/{orderId:guid}/cancel", async (Guid orderId, CancelOrder request, IMessagePublisher publisher, CancellationToken ct) =>
+{
+    var message = new OrderCancelled(orderId, request.Reason ?? string.Empty, DateTimeOffset.UtcNow);
+    try
+    {
+        await publisher.PublishAsync(message, ct);
+        return Results.Accepted($"/orders/{orderId}", message);
+    }
+    catch (ContractValidationException ex)
+    {
+        return Results.UnprocessableEntity(new
+        {
+            contract = ex.Contract.ToString(),
+            errors = ex.Errors.Select(e => new { e.Path, e.Message }),
+        });
+    }
+});
+
 app.Run();
 
 public sealed record CreateOrder(decimal Total);
+
+public sealed record CancelOrder(string? Reason);

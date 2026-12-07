@@ -10,6 +10,7 @@ builder.Services.AddMessaging(builder.Configuration.GetSection("Messaging"), opt
 {
     options.UseRabbitMq();
     options.AddConsumer<OrderSubmitted, OrderSubmittedConsumer>();
+    options.AddConsumer<OrderCancelled, OrderCancelledConsumer>();
 });
 
 await builder.Build().RunAsync();

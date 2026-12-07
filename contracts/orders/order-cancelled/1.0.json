@@ -1,0 +1,12 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "orders.order-cancelled:1.0",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["orderId", "reason", "cancelledAt"],
+  "properties": {
+    "orderId": { "type": "string", "format": "uuid" },
+    "reason": { "type": "string", "minLength": 1, "maxLength": 200 },
+    "cancelledAt": { "type": "string", "format": "date-time" }
+  }
+}

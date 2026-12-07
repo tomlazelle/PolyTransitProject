@@ -4,7 +4,11 @@ using PolyTransit.Client.Contracts;
 using PolyTransit.ContractRegistry.Client.Http;
 using PolyTransit.Contracts;
 using PolyTransit.Transport;
+using System.Runtime.ExceptionServices;
 using Microsoft.Extensions.Logging;
+using Polly;
+using Polly.Registry;
+using Polly.Timeout;
 
 namespace PolyTransit.Client.Runtime;
 
@@ -20,6 +24,7 @@ public sealed class MessagingRuntime
     private readonly IContractRegistryClient _registry;
     private readonly IMessageTransport? _transport;
     private readonly IConsumerEndpointFactory? _consumerEndpoints;
+    private readonly ResiliencePipelineProvider<string>? _resiliencePipelines;
     private readonly ILogger<MessagingRuntime> _logger;
     private volatile ContractCache _cache = ContractCache.Empty;
     private IReadOnlyDictionary<Type, ContractIdentity> _typeContracts = new Dictionary<Type, ContractIdentity>();
@@ -30,8 +35,10 @@ public sealed class MessagingRuntime
         IContractRegistryClient registry,
         ILogger<MessagingRuntime> logger,
         IMessageTransport? transport = null,
-        IConsumerEndpointFactory? consumerEndpoints = null)
+        IConsumerEndpointFactory? consumerEndpoints = null,
+        ResiliencePipelineProvider<string>? resiliencePipelines = null)
     {
+        _resiliencePipelines = resiliencePipelines;
         _consumerEndpoints = consumerEndpoints;
         _options = options;
         _registry = registry;
@@ -192,7 +199,9 @@ public sealed class MessagingRuntime
         _logger.LogInformation("Requesting contract {Contract}", identity);
         try
         {
-            var contract = await _registry.GetContractAsync(identity, ct);
+            var contract = await RetryTransientAsync(
+                token => _registry.GetContractAsync(identity, token),
+                ContractRegistryUnavailable, ct);
             if (contract is null)
                 return (null, new("Required contract was not found.", identity.ToString(), local));
 
@@ -212,6 +221,10 @@ public sealed class MessagingRuntime
         {
             return (null, new("Contract Registry returned malformed contract data.", identity.ToString(), local, ex.Message));
         }
+        catch (TimeoutRejectedException ex)
+        {
+            return (null, new("Contract Registry did not respond within the startup window.", identity.ToString(), local, ex.Message));
+        }
         catch (InvalidContractSchemaException ex)
         {
             return (null, new("Contract Registry returned an invalid JSON Schema.", identity.ToString(), local, ex.Message));
@@ -222,11 +235,46 @@ public sealed class MessagingRuntime
         }
     }
 
+    private static bool ContractRegistryUnavailable(Exception ex) => ex is ContractRegistryUnavailableException;
+
+    private static bool TransportUnavailable(Exception ex) => ex is TransportUnavailableException;
+
+    /// <summary>
+    /// Runs a startup dependency call through the startup resilience pipeline (see <see cref="MessagingResilience"/>).
+    /// If the pipeline gives up because its deadline passed, the last real failure is rethrown, not a bare timeout.
+    /// </summary>
+    private async Task<T> RetryTransientAsync<T>(
+        Func<CancellationToken, Task<T>> operation, Func<Exception, bool> isTransient, CancellationToken ct)
+    {
+        var pipeline = ResolveStartupPipeline();
+        Exception? lastTransient = null;
+        try
+        {
+            return await pipeline.ExecuteAsync(async token =>
+            {
+                try { return await operation(token); }
+                catch (Exception ex) when (isTransient(ex)) { lastTransient = ex; throw; }
+            }, ct);
+        }
+        catch (TimeoutRejectedException) when (lastTransient is not null)
+        {
+            ExceptionDispatchInfo.Capture(lastTransient).Throw();
+            throw;
+        }
+    }
+
+    private ResiliencePipeline ResolveStartupPipeline() =>
+        _resiliencePipelines is not null && _resiliencePipelines.TryGetPipeline(MessagingResilience.StartupPipelineKey, out var custom)
+            ? custom
+            : MessagingResilience.CreateDefaultStartupPipeline(_options, _logger);
+
     private async Task StartTransportAsync(CancellationToken ct)
     {
         try
         {
-            await _transport!.StartAsync(ct);
+            await RetryTransientAsync(
+                async token => { await _transport!.StartAsync(token); return true; },
+                TransportUnavailable, ct);
             if (_options.Consumers.Count > 0)
             {
                 if (_transport is not IConsumerTransport consumerTransport || _consumerEndpoints is null)

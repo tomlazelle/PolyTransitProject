@@ -33,8 +33,13 @@ public sealed class FakeEndpointFactory : PolyTransit.Client.Consuming.IConsumer
         [new ConsumerEndpoint(new ContractIdentity("orders.order-submitted", "1.0"), new NoopHandler())];
 }
 
-public sealed class FakeTransport : IMessageTransport, IConsumerTransport
+public sealed class FakeTransport : IMessageTransport, IConsumerTransport, ITransportStatus
 {
+    public bool Connected { get; set; } = true;
+    public bool IsConnected => Connected;
+    /// <summary>The first this-many starts throw <see cref="TransportUnavailableException"/> (broker still booting).</summary>
+    public int UnavailableFirst;
+    public int StartAttempts;
     public List<ConsumerEndpoint> Endpoints { get; } = [];
     public Task StartConsumingAsync(IReadOnlyCollection<ConsumerEndpoint> endpoints, CancellationToken ct)
     {
@@ -44,7 +49,13 @@ public sealed class FakeTransport : IMessageTransport, IConsumerTransport
 
     public bool Started, Stopped;
     public Exception? FailOnStart;
-    public Task StartAsync(CancellationToken ct) { if (FailOnStart is not null) throw FailOnStart; Started = true; return Task.CompletedTask; }
+    public Task StartAsync(CancellationToken ct)
+    {
+        if (Interlocked.Increment(ref StartAttempts) <= UnavailableFirst) throw new TransportUnavailableException("broker is starting");
+        if (FailOnStart is not null) throw FailOnStart;
+        Started = true;
+        return Task.CompletedTask;
+    }
     public Task StopAsync(CancellationToken ct) { Stopped = true; return Task.CompletedTask; }
     public List<OutboundTransportMessage> Sent { get; } = [];
     public Task PublishAsync(OutboundTransportMessage m, CancellationToken ct) { Sent.Add(m); return Task.CompletedTask; }

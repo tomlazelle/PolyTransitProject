@@ -27,7 +27,7 @@ public sealed class ConsumerEndpointFactory(
             var handlerType = typeof(ConsumerEndpointHandler<,>).MakeGenericType(reg.MessageType, reg.ConsumerType);
             var logger = loggerFactory.CreateLogger($"PolyTransit.Consumer.{reg.ConsumerType.Name}");
             var handler = (IInboundMessageHandler)Activator.CreateInstance(
-                handlerType, descriptor, options.OnConsumerFailure, serializer, scopeFactory, logger)!;
+                handlerType, descriptor, options.OnConsumerFailure, Math.Max(1, options.MaxConsumerAttempts), serializer, scopeFactory, logger)!;
             return new ConsumerEndpoint(identity, handler);
         }).ToList();
 }

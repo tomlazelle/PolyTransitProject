@@ -25,6 +25,8 @@ public sealed class FakeRegistryClient : IContractRegistryClient
     public Dictionary<ContractIdentity, RegistryContract> Contracts { get; } = new();
     public Dictionary<ContractIdentity, Exception> Failures { get; } = new();
     public int Calls;
+    /// <summary>The first this-many calls throw <see cref="ContractRegistryUnavailableException"/> (registry still booting).</summary>
+    public int UnavailableFirst;
 
     public FakeRegistryClient Add(string name, string version, string schema,
         string type = "json-schema", string schemaVersion = "2020-12")
@@ -36,7 +38,8 @@ public sealed class FakeRegistryClient : IContractRegistryClient
 
     public Task<RegistryContract?> GetContractAsync(ContractIdentity identity, CancellationToken ct)
     {
-        Interlocked.Increment(ref Calls);
+        var call = Interlocked.Increment(ref Calls);
+        if (call <= UnavailableFirst) throw new ContractRegistryUnavailableException("registry is starting");
         if (Failures.TryGetValue(identity, out var ex)) throw ex;
         return Task.FromResult(Contracts.GetValueOrDefault(identity));
     }

@@ -85,6 +85,7 @@ All names come from one function each in the reference implementation (`RabbitMq
 | Exchange | `message.<contract-name>` | durable, **fanout**; shared by all versions of the contract |
 | Consumer queue | `<application>.<contract-name>` | durable; bound to the exchange (routing key empty) |
 | Invalid queue | `<application>.<contract-name>._invalid` | durable; reached via the default exchange |
+| Error queue | `<application>.<contract-name>._error` | durable; reached via the default exchange |
 
 Each consuming application owns one queue per contract it consumes, so every application receives its own copy of
 each message (publish/subscribe). Two applications never compete for one queue unless they share an application name.
@@ -115,9 +116,14 @@ Any failure in steps 1–5 means the message is **invalid**: the handler is not 
 | --- | --- |
 | Handler succeeds | ACK |
 | Message invalid (protocol, envelope, unknown contract, schema, deserialization) | Publish a copy to the invalid queue (confirmed), **then** ACK the original. If the copy cannot be published, requeue the original (never lose it) |
-| Handler throws | Configurable: requeue (default, at-least-once) or discard. Not an invalid-message case |
+| Handler throws, attempts remain | Publish a confirmed copy back to the **same queue** with `x-retry-count` incremented, **then** ACK the original (a bounded, immediate retry; default 5 attempts in total) |
+| Handler throws, attempts exhausted | Publish a confirmed copy to the **error queue**, **then** ACK the original (section 6.3) |
+| Handler throws, discard policy | NACK without requeue (drop) |
 
 Invalid messages are never requeued to the main queue, so a poison message cannot loop.
+
+Attempt counting travels with the message, not in the consumer's memory: a consumer reads `x-retry-count` (absent or
+unparseable means `0`), so any consumer instance, in any language, continues the same count.
 
 ### 6.2 Invalid-queue message format
 
@@ -130,7 +136,33 @@ The body and all original headers are preserved byte-for-byte. Added headers:
 | `x-invalid-timestamp` | ISO-8601 failure time |
 | `x-invalid-consumer` | Consuming application name |
 
-## 7. Contract Registry HTTP API
+### 6.3 Error-queue message format
+
+A message whose handler kept throwing (a *consumer* fault, not a contract fault) is preserved the same way: body and all
+original headers untouched, plus:
+
+| Header | Value |
+| --- | --- |
+| `x-retry-count` | Retries performed (attempts − 1) |
+| `x-error-reason` | Human-readable reason, naming the consumer and attempt |
+| `x-error-timestamp` | ISO-8601 failure time |
+| `x-error-consumer` | Consuming application name |
+
+## 7. Operational behaviour
+
+These are protocol-level expectations so that SDKs behave the same way, not implementation details.
+
+* **Connection loss.** Reconnect automatically and restore topology and consumers. While the connection is down, a
+  producer **fails publishes immediately** (it does not buffer silently), and a publish that was in flight when the
+  connection died fails promptly rather than waiting out the confirm timeout. Anything not acknowledged is redelivered
+  by the broker after recovery (at-least-once). Readiness reports *not ready* while disconnected.
+* **Startup.** Fetch contracts and connect; if a dependency is merely unreachable, an SDK may retry within a configured
+  window (exponential backoff with jitter), but a missing contract or an invalid schema fails immediately. The default is
+  to fail fast.
+* **Shutdown.** Stop taking new deliveries, let in-flight handlers finish (bounded by a timeout), then close. Handlers
+  still running at the timeout are cancelled; their messages are unacknowledged and so are redelivered.
+
+## 8. Contract Registry HTTP API
 
 | Method & path | Purpose | Responses |
 | --- | --- | --- |
@@ -157,10 +189,11 @@ called per message. Only `json-schema` / `2020-12` is supported in protocol v1.
 This is close to, but **not identical to**, RFC 8785; treat the hash as an opaque content identity, not something to
 recompute for validation.
 
-## 8. Interoperability checklist for a new language
+## 9. Interoperability checklist for a new language
 
 * [ ] Reads/writes the envelope exactly as in section 2.1, ignoring unknown fields.
 * [ ] Sends/validates `x-messaging-protocol-version: 1`; sends no library-specific headers.
 * [ ] Fetches contracts from the registry at startup; validates JSON Schema 2020-12 **with `format` assertion** (`uuid`, `date-time`).
 * [ ] Uses the topology names in section 4.
-* [ ] Implements the consumer pipeline and ACK rules of section 6.
+* [ ] Implements the consumer pipeline and ACK rules of section 6, including `x-retry-count` and the error queue.
+* [ ] Behaves as described in section 7 on connection loss, startup and shutdown.

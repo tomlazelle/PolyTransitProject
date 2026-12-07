@@ -31,6 +31,9 @@ public static class ServiceCollectionExtensions
             options.ApplicationName = configuration["ApplicationName"];
             var url = configuration["ContractRegistry:BaseUrl"];
             if (!string.IsNullOrWhiteSpace(url)) options.UseContractRegistry(url);
+            if (TimeSpan.TryParse(configuration["StartupRetryTimeout"], System.Globalization.CultureInfo.InvariantCulture, out var retry))
+                options.StartupRetryTimeout = retry;
+            if (int.TryParse(configuration["MaxConsumerAttempts"], out var attempts)) options.MaxConsumerAttempts = attempts;
         }
         configure?.Invoke(options);
         foreach (var registration in options.ServiceRegistrations) registration(services);

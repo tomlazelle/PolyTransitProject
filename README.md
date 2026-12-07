@@ -53,7 +53,7 @@ Requires the .NET 10 SDK. The integration tests start a real RabbitMQ with Testc
 ```bash
 cd dotnet
 dotnet build
-dotnet test                                  # everything (173 tests)
+dotnet test                                  # everything
 dotnet test tests/PolyTransit.Client.Tests   # fast, no Docker needed
 dotnet pack -c Release -o artifacts          # the four NuGet packages
 ```
@@ -102,8 +102,21 @@ Standard .NET configuration; environment variables override (`Messaging__RabbitM
     "RabbitMq": { "Host": "rabbitmq", "Port": 5672, "VirtualHost": "/", "UserName": "guest", "Password": "guest" } } }
 ```
 
-Code-only options: `OnConsumerFailure` (`Requeue` default, or `Discard`), `ContractRegistryTimeout`,
-`RabbitMqOptions.PrefetchCount` and `ConnectionTimeout`.
+Behaviour options (all also settable from configuration):
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `OnConsumerFailure` | `Retry` | `Retry` re-publishes a failed message with `x-retry-count` up to `MaxConsumerAttempts`, then moves it to `<queue>._error`; `Discard` drops it |
+| `MaxConsumerAttempts` | `5` | Total delivery attempts before the error queue |
+| `StartupRetryTimeout` | `0` (fail fast) | Window in which an unreachable registry or broker is retried at startup |
+| `RabbitMq:ConsumerConcurrency` | `1` | Messages handled in parallel per queue |
+| `RabbitMq:PrefetchCount` | `16` | Unacknowledged deliveries per consumer |
+| `RabbitMq:NetworkRecoveryInterval` | `5s` | Delay between automatic reconnect attempts |
+| `RabbitMq:ShutdownTimeout` | `30s` | How long stop waits for in-flight handlers |
+
+Startup retry uses [Polly](https://github.com/App-vNext/Polly) (`Polly.Extensions`). Register your own pipeline named
+`polytransit-startup` (`MessagingResilience.StartupPipelineKey`) to replace the default exponential backoff with jitter.
+Microsoft.Extensions.Resilience was evaluated and not used: it only adds telemetry enrichment on top of Polly.
 
 ### Startup and readiness
 
@@ -145,7 +158,7 @@ One repository, one language-neutral core, one folder per language SDK. `contrac
 * **Integration (real RabbitMQ):** valid end to end; invalid producer payload never published; malformed, invalid,
   unknown-version and wrong-protocol inbound messages never reach the handler and land in the invalid queue with body
   and headers preserved; poison messages do not block later ones; independent subscribers each receive a copy;
-  requeue/discard on consumer failure; missing contract / registry down / RabbitMQ down all fail startup.
+  bounded retry then error queue / discard on consumer failure; broker outage and connection kill recovery; graceful shutdown; startup waits for a late broker; concurrency; two contracts side by side; missing contract / registry down / RabbitMQ down all fail startup.
 * **Wire interoperability (section 43):** a message hand-written like a foreign producer is consumed; a framework
   message is verified using only raw JSON and the schema file, with an exact header whitelist and a scan for any .NET
   identity (found and fixed a leaked `x-dotnet-pub-seq-no` header this way).
@@ -161,11 +174,10 @@ One repository, one language-neutral core, one folder per language SDK. `contrac
 
 ## Not implemented (by design, see the spec's non-goals)
 
-Other-language SDKs and transports, sagas, outbox, request/response, scheduling, retries/dead-lettering beyond
-requeue/discard, compatibility analysis, code generation, registry auth/UI, automatic contract refresh (the
+Other-language SDKs and transports, sagas, outbox, request/response, scheduling, delayed (backoff) retries, replay tooling
+for the error queue, compatibility analysis, code generation, registry auth/UI, automatic contract refresh (the
 architecture leaves room: a refresh would build a new validator and swap the cache atomically), OpenTelemetry.
 
-Known limits of this proof of concept: publishing waits for one broker confirm at a time (no batching); a consumer that
-always throws will redeliver forever under the default `Requeue`; a consumer processes one message at a time per queue;
-startup does not retry a registry that is not up yet (Compose waits for registry health, and orchestrators can restart);
-SQLite is single-node persistence.
+Known limits: retries are immediate (no delay between attempts); a poison message that always throws ends in
+`<queue>._error` and must be inspected or moved by an operator; SQLite is single-node persistence; the sample throughput
+measured in the test suite (about 9,900 msg/s on a laptop, 500 confirmed publishes) is not a benchmark.
