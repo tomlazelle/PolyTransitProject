@@ -1,0 +1,243 @@
+using PolyTransit.Client.Configuration;
+using PolyTransit.Client.Consuming;
+using PolyTransit.Client.Contracts;
+using PolyTransit.ContractRegistry.Client.Http;
+using PolyTransit.Contracts;
+using PolyTransit.Transport;
+using Microsoft.Extensions.Logging;
+
+namespace PolyTransit.Client.Runtime;
+
+public enum MessagingRuntimeState { NotStarted, Starting, Ready, Faulted, Stopping, Stopped }
+
+/// <summary>
+/// Long-lived singleton owning the contract cache and (from M4) the transport. Constructed synchronously by DI;
+/// all asynchronous work happens in <see cref="StartAsync"/>, driven by the hosted service.
+/// </summary>
+public sealed class MessagingRuntime
+{
+    private readonly MessagingOptions _options;
+    private readonly IContractRegistryClient _registry;
+    private readonly IMessageTransport? _transport;
+    private readonly IConsumerEndpointFactory? _consumerEndpoints;
+    private readonly ILogger<MessagingRuntime> _logger;
+    private volatile ContractCache _cache = ContractCache.Empty;
+    private IReadOnlyDictionary<Type, ContractIdentity> _typeContracts = new Dictionary<Type, ContractIdentity>();
+    private int _state = (int)MessagingRuntimeState.NotStarted;
+
+    public MessagingRuntime(
+        MessagingOptions options,
+        IContractRegistryClient registry,
+        ILogger<MessagingRuntime> logger,
+        IMessageTransport? transport = null,
+        IConsumerEndpointFactory? consumerEndpoints = null)
+    {
+        _consumerEndpoints = consumerEndpoints;
+        _options = options;
+        _registry = registry;
+        _logger = logger;
+        _transport = transport;
+    }
+
+    public MessagingRuntimeState State => (MessagingRuntimeState)Volatile.Read(ref _state);
+
+    /// <summary>Why the runtime is <see cref="MessagingRuntimeState.Faulted"/>; null otherwise.</summary>
+    public string? FailureMessage { get; private set; }
+
+    public int LoadedContractCount => _cache.Count;
+
+    public bool IsReady => State == MessagingRuntimeState.Ready;
+
+    /// <summary>Contracts loaded at startup. Empty until the runtime is ready.</summary>
+    public IContractCache Contracts => _cache;
+
+    /// <summary>Which contract each declared local message type implements.</summary>
+    public IReadOnlyDictionary<Type, ContractIdentity> TypeContracts => _typeContracts;
+
+    public async Task StartAsync(CancellationToken cancellationToken)
+    {
+        if (Interlocked.CompareExchange(ref _state, (int)MessagingRuntimeState.Starting,
+                (int)MessagingRuntimeState.NotStarted) != (int)MessagingRuntimeState.NotStarted)
+            throw new InvalidOperationException($"Messaging runtime cannot start from state {State}.");
+
+        _logger.LogInformation("Messaging runtime starting for application {Application}", _options.ApplicationName);
+        try
+        {
+            var failures = new List<InitializationFailure>();
+            ValidateOptions(failures);
+            var required = ResolveRequiredContracts(failures);
+            if (failures.Count > 0) throw new MessagingInitializationException(failures);
+
+            var descriptors = await LoadContractsAsync(required, failures, cancellationToken);
+            if (failures.Count > 0) throw new MessagingInitializationException(failures);
+
+            _cache = new ContractCache(descriptors);
+            _typeContracts = required
+                .SelectMany(kv => kv.Value.Select(type => (type, identity: kv.Key)))
+                .ToDictionary(x => x.type, x => x.identity);
+            _logger.LogInformation("Contract cache populated with {Count} contract(s)", _cache.Count);
+
+            if (_transport is not null) await StartTransportAsync(cancellationToken);
+            else if (_options.Consumers.Count > 0)
+                throw new MessagingInitializationException([new("Consumers are registered but no message transport is configured.")]);
+
+            Volatile.Write(ref _state, (int)MessagingRuntimeState.Ready);
+            _logger.LogInformation("Messaging runtime ready");
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            FailureMessage = ex.Message;
+            Volatile.Write(ref _state, (int)MessagingRuntimeState.Faulted);
+            _cache = ContractCache.Empty;
+            _logger.LogError(ex, "Messaging runtime failed to start");
+            throw;
+        }
+        catch
+        {
+            Volatile.Write(ref _state, (int)MessagingRuntimeState.Faulted);
+            throw;
+        }
+    }
+
+    public async Task StopAsync(CancellationToken cancellationToken)
+    {
+        var previous = (MessagingRuntimeState)Interlocked.Exchange(ref _state, (int)MessagingRuntimeState.Stopping);
+        if (previous == MessagingRuntimeState.Ready && _transport is not null)
+        {
+            try { await _transport.StopAsync(cancellationToken); }
+            finally { Volatile.Write(ref _state, (int)MessagingRuntimeState.Stopped); }
+        }
+        else
+        {
+            Volatile.Write(ref _state, (int)MessagingRuntimeState.Stopped);
+        }
+        _logger.LogInformation("Messaging runtime stopped");
+    }
+
+    private void ValidateOptions(List<InitializationFailure> failures)
+    {
+        if (string.IsNullOrWhiteSpace(_options.ApplicationName))
+            failures.Add(new("Application name is not configured.", Detail: "Set Messaging:ApplicationName."));
+        if (string.IsNullOrWhiteSpace(_options.ContractRegistryBaseUrl)
+            || !Uri.TryCreate(_options.ContractRegistryBaseUrl, UriKind.Absolute, out _))
+            failures.Add(new("Contract Registry endpoint is not configured or is not an absolute URL.",
+                Detail: _options.ContractRegistryBaseUrl ?? "(none)"));
+    }
+
+    /// <summary>Maps each required contract to the local types implementing it; reports metadata problems and conflicts.</summary>
+    private Dictionary<ContractIdentity, List<Type>> ResolveRequiredContracts(List<InitializationFailure> failures)
+    {
+        var required = new Dictionary<ContractIdentity, List<Type>>();
+        var types = _options.Publishers.Concat(_options.Consumers.Select(c => c.MessageType)).Distinct();
+
+        foreach (var type in types)
+        {
+            ContractIdentity identity;
+            try { identity = ContractMetadata.GetIdentity(type); }
+            catch (InvalidOperationException ex)
+            {
+                failures.Add(new("A registered message type lacks valid contract metadata.",
+                    LocalType: type.FullName, Detail: ex.Message));
+                continue;
+            }
+            if (!required.TryGetValue(identity, out var list)) required[identity] = list = [];
+            list.Add(type);
+        }
+
+        foreach (var (identity, list) in required.Where(kv => kv.Value.Count > 1))
+            failures.Add(new("Conflicting local registrations: several message types implement the same contract.",
+                Contract: identity.ToString(), LocalType: string.Join(", ", list.Select(t => t.FullName))));
+
+        // The queue is named <application>.<contract-name>, so two consumers of one contract name would share a queue.
+        foreach (var group in _options.Consumers
+                     .GroupBy(c => ContractNameOrNull(c.MessageType))
+                     .Where(g => g.Key is not null && g.Select(c => c.MessageType).Distinct().Count() > 1))
+            failures.Add(new("Conflicting local registrations: several message types of one contract name are consumed " +
+                             "by this application, which would share a queue.",
+                Contract: group.Key, LocalType: string.Join(", ", group.Select(c => c.MessageType.FullName).Distinct())));
+
+        foreach (var group in _options.Consumers.GroupBy(c => c.MessageType).Where(g => g.Count() > 1))
+            failures.Add(new("Conflicting local registrations: several consumers are registered for one message type.",
+                LocalType: group.Key.FullName,
+                Detail: string.Join(", ", group.Select(c => c.ConsumerType.FullName))));
+
+        return required;
+    }
+
+    private static string? ContractNameOrNull(Type type)
+    {
+        try { return ContractMetadata.GetIdentity(type).Name; }
+        catch (InvalidOperationException) { return null; }
+    }
+
+    private async Task<List<ContractDescriptor>> LoadContractsAsync(
+        Dictionary<ContractIdentity, List<Type>> required,
+        List<InitializationFailure> failures,
+        CancellationToken ct)
+    {
+        var results = await Task.WhenAll(required.Select(kv => LoadOneAsync(kv.Key, kv.Value, ct)));
+        var descriptors = new List<ContractDescriptor>();
+        foreach (var (descriptor, failure) in results)
+        {
+            if (descriptor is not null) descriptors.Add(descriptor);
+            if (failure is not null) failures.Add(failure);
+        }
+        return descriptors;
+    }
+
+    private async Task<(ContractDescriptor?, InitializationFailure?)> LoadOneAsync(
+        ContractIdentity identity, List<Type> localTypes, CancellationToken ct)
+    {
+        var local = string.Join(", ", localTypes.Select(t => t.FullName));
+        _logger.LogInformation("Requesting contract {Contract}", identity);
+        try
+        {
+            var contract = await _registry.GetContractAsync(identity, ct);
+            if (contract is null)
+                return (null, new("Required contract was not found.", identity.ToString(), local));
+
+            if (contract.SchemaType != "json-schema" || contract.SchemaVersion != "2020-12")
+                return (null, new("Contract uses an unsupported schema type or version.", identity.ToString(), local,
+                    $"{contract.SchemaType} {contract.SchemaVersion}; supported: json-schema 2020-12."));
+
+            var validator = JsonSchemaMessageValidator.Create(contract.Schema);
+            _logger.LogInformation("Contract {Contract} loaded (hash {Hash})", identity, contract.Hash);
+            return (new ContractDescriptor(identity, contract.SchemaType, contract.SchemaVersion, contract.Hash, validator), null);
+        }
+        catch (ContractRegistryUnavailableException ex)
+        {
+            return (null, new("Contract Registry is unavailable.", identity.ToString(), local, ex.Message));
+        }
+        catch (MalformedContractException ex)
+        {
+            return (null, new("Contract Registry returned malformed contract data.", identity.ToString(), local, ex.Message));
+        }
+        catch (InvalidContractSchemaException ex)
+        {
+            return (null, new("Contract Registry returned an invalid JSON Schema.", identity.ToString(), local, ex.Message));
+        }
+        catch (ContractRegistryException ex)
+        {
+            return (null, new("Contract could not be retrieved from the registry.", identity.ToString(), local, ex.Message));
+        }
+    }
+
+    private async Task StartTransportAsync(CancellationToken ct)
+    {
+        try
+        {
+            await _transport!.StartAsync(ct);
+            if (_options.Consumers.Count > 0)
+            {
+                if (_transport is not IConsumerTransport consumerTransport || _consumerEndpoints is null)
+                    throw new InvalidOperationException("The configured transport cannot consume messages.");
+                await consumerTransport.StartConsumingAsync(_consumerEndpoints.Create(_cache), ct);
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            throw new MessagingInitializationException(
+                [new("Message transport failed to start.", Detail: ex.Message)], ex);
+        }
+    }
+}

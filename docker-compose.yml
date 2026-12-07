@@ -29,8 +29,8 @@ services:
     build:
       context: .
       args:
-        PROJECT: src/Messaging.ContractRegistry.Api
-        ASSEMBLY: Messaging.ContractRegistry.Api.dll
+        PROJECT: src/PolyTransit.ContractRegistry.Api
+        ASSEMBLY: PolyTransit.ContractRegistry.Api.dll
     environment:
       ConnectionStrings__Registry: "Data Source=/data/contracts.db"
       # Canonical schemas are seeded from ./contracts at startup (idempotent; a changed existing version fails loudly).

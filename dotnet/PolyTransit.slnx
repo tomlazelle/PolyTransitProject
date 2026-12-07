@@ -1,0 +1,20 @@
+<Solution>
+  <Folder Name="/samples/">
+    <Project Path="samples/Sample.Consumer/Sample.Consumer.csproj" />
+    <Project Path="samples/Sample.Contracts/Sample.Contracts.csproj" />
+    <Project Path="samples/Sample.Producer/Sample.Producer.csproj" />
+  </Folder>
+  <Folder Name="/src/">
+    <Project Path="src/PolyTransit.Abstractions/PolyTransit.Abstractions.csproj" />
+    <Project Path="src/PolyTransit.Client/PolyTransit.Client.csproj" />
+    <Project Path="src/PolyTransit.ContractRegistry.Api/PolyTransit.ContractRegistry.Api.csproj" />
+    <Project Path="src/PolyTransit.ContractRegistry.Client/PolyTransit.ContractRegistry.Client.csproj" />
+    <Project Path="src/PolyTransit.RabbitMQ/PolyTransit.RabbitMQ.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/PolyTransit.Client.Tests/PolyTransit.Client.Tests.csproj" />
+    <Project Path="tests/PolyTransit.ContractRegistry.Tests/PolyTransit.ContractRegistry.Tests.csproj" />
+    <Project Path="tests/PolyTransit.IntegrationTests/PolyTransit.IntegrationTests.csproj" />
+    <Project Path="tests/PolyTransit.RabbitMQ.Tests/PolyTransit.RabbitMQ.Tests.csproj" />
+  </Folder>
+</Solution>

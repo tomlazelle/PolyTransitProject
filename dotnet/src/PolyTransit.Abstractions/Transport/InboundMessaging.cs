@@ -1,0 +1,49 @@
+using PolyTransit.Contracts;
+
+namespace PolyTransit.Transport;
+
+/// <summary>A delivery as seen by the framework: body bytes plus string headers. No broker types.</summary>
+public sealed record InboundTransportMessage(
+    ReadOnlyMemory<byte> Body,
+    IReadOnlyDictionary<string, string> Headers);
+
+public enum InboundDisposition
+{
+    /// <summary>Processed successfully: acknowledge.</summary>
+    Ack,
+
+    /// <summary>Contract/protocol-invalid or unprocessable: preserve in the invalid-message store, then acknowledge.</summary>
+    Invalid,
+
+    /// <summary>Consumer failed: make the message available again.</summary>
+    Retry,
+
+    /// <summary>Consumer failed: drop the message.</summary>
+    Discard,
+}
+
+public sealed record InboundResult(
+    InboundDisposition Disposition,
+    string? Reason = null,
+    IReadOnlyCollection<ValidationError>? Errors = null)
+{
+    public static InboundResult Ack { get; } = new(InboundDisposition.Ack);
+
+    public static InboundResult Invalid(string reason, IReadOnlyCollection<ValidationError>? errors = null) =>
+        new(InboundDisposition.Invalid, reason, errors ?? [new ValidationError("$", reason)]);
+}
+
+/// <summary>Handles deliveries for one consumer endpoint. Must not throw for bad input; it returns a disposition.</summary>
+public interface IInboundMessageHandler
+{
+    Task<InboundResult> HandleAsync(InboundTransportMessage message, CancellationToken cancellationToken);
+}
+
+/// <summary>One consumed contract and the handler for its deliveries.</summary>
+public sealed record ConsumerEndpoint(ContractIdentity Contract, IInboundMessageHandler Handler);
+
+/// <summary>Capability of a transport that can deliver messages to endpoints. Separate from publishing by design.</summary>
+public interface IConsumerTransport
+{
+    Task StartConsumingAsync(IReadOnlyCollection<ConsumerEndpoint> endpoints, CancellationToken cancellationToken);
+}

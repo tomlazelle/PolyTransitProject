@@ -1,0 +1,20 @@
+<Project>
+  <PropertyGroup>
+    <!-- Spec targets .NET 9; only the .NET 10 runtime is installed on this machine. Change here to retarget. -->
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+
+    <!-- NuGet metadata shared by every package. Libraries opt in with IsPackable=true; samples, tests and services never pack. -->
+    <IsPackable>false</IsPackable>
+    <Version>0.1.0-alpha.1</Version>
+    <Authors>PolyTransit contributors</Authors>
+    <Copyright>Copyright (c) PolyTransit contributors</Copyright>
+    <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
+    <PackageTags>messaging;rabbitmq;json-schema;contracts;interoperability;polyglot</PackageTags>
+    <EmbedUntrackedSources>true</EmbedUntrackedSources>
+    <Deterministic>true</Deterministic>
+  </PropertyGroup>
+</Project>

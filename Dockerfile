@@ -3,9 +3,9 @@
 FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 ARG PROJECT
 WORKDIR /src
-COPY Directory.Build.props ./
-COPY src ./src
-COPY samples ./samples
+COPY dotnet/Directory.Build.props ./
+COPY dotnet/src ./src
+COPY dotnet/samples ./samples
 RUN dotnet publish "${PROJECT}" -c Release -o /app
 
 FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS runtime

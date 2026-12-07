@@ -2,5 +2,5 @@
 **/obj/
 .git/
 .vs/
-tests/
+dotnet/tests/
 *.db

@@ -1,5 +1,7 @@
 # PolyTransit: a contract-governed, language-neutral messaging framework
 
+[Apache-2.0](LICENSE)
+
 A messaging framework with the developer experience of MassTransit, but whose **contracts and wire protocol are
 language-neutral from day one**. This repository is the .NET reference implementation (RabbitMQ transport). Python,
 TypeScript, Java or Go clients are meant to interoperate by following [docs/protocol.md](docs/protocol.md) alone.
@@ -49,12 +51,14 @@ original body and headers are preserved with `x-invalid-*` headers explaining wh
 Requires the .NET 10 SDK. The integration tests start a real RabbitMQ with Testcontainers, so Docker must be running.
 
 ```bash
+cd dotnet
 dotnet build
-dotnet test                       # everything (173 tests)
-dotnet test tests/Messaging.Client.Tests   # fast, no Docker needed
+dotnet test                                  # everything (173 tests)
+dotnet test tests/PolyTransit.Client.Tests   # fast, no Docker needed
+dotnet pack -c Release -o artifacts          # the four NuGet packages
 ```
 
-The target framework is set in one place, [`Directory.Build.props`](Directory.Build.props).
+The target framework, version and shared package metadata are set in one place, [`dotnet/Directory.Build.props`](dotnet/Directory.Build.props).
 
 ## Programming model
 
@@ -111,16 +115,26 @@ Stopping, Stopped`. The health check is healthy only in `Ready`.
 
 ## Layout
 
+One repository, one language-neutral core, one folder per language SDK. `contracts/` and `docs/` are shared by all SDKs;
+`dotnet/` is the reference implementation (`python/` and `typescript/` will sit beside it).
+
 | Path | Purpose |
 | --- | --- |
-| `src/Messaging.Abstractions` | Contracts, envelope, interfaces. No RabbitMQ, no HTTP |
-| `src/Messaging.Client` | Runtime, cache, JSON Schema validator, publish/consume pipelines, DI/hosting, health |
-| `src/Messaging.RabbitMQ` | Transport: topology naming, confirmed publishing, consuming, invalid queue |
-| `src/Messaging.ContractRegistry.Client` | HTTP client used at startup |
-| `src/Messaging.ContractRegistry.Api` | Registry: register/get/list, immutability, hashing, SQLite, seeding |
-| `samples/` | `Sample.Contracts`, `Sample.Producer`, `Sample.Consumer` |
-| `contracts/` | Canonical JSON Schemas (`<domain>/<name>/<version>.json`) |
+| `contracts/` | Canonical JSON Schemas (`<domain>/<name>/<version>.json`), the source of truth for every language |
 | `docs/protocol.md` | The language-neutral wire protocol |
+| `dotnet/` | .NET reference implementation, below |
+| `docker-compose.yml`, `Dockerfile` | Local environment: RabbitMQ, registry, sample producer and consumer |
+
+.NET projects:
+
+| Path | Purpose |
+| --- | --- |
+| `dotnet/src/PolyTransit.Abstractions` | Contracts, envelope, interfaces. No RabbitMQ, no HTTP |
+| `dotnet/src/PolyTransit.Client` | Runtime, cache, JSON Schema validator, publish/consume pipelines, DI/hosting, health |
+| `dotnet/src/PolyTransit.RabbitMQ` | Transport: topology naming, confirmed publishing, consuming, invalid queue |
+| `dotnet/src/PolyTransit.ContractRegistry.Client` | HTTP client used at startup |
+| `dotnet/src/PolyTransit.ContractRegistry.Api` | Registry: register/get/list, immutability, hashing, SQLite, seeding |
+| `dotnet/samples/` | `Sample.Contracts`, `Sample.Producer`, `Sample.Consumer` |
 
 ## Testing
 
