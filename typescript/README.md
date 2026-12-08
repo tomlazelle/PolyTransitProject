@@ -29,4 +29,6 @@ inbound messages are validated before your handler runs. Invalid messages go to 
 throws is retried (`x-retry-count`) up to `maxConsumerAttempts`, then moved to `<queue>._error`. The broker connection
 recovers automatically (amqplib recovery); `m.isReady` is false while it is down.
 
+Publishing is at-least-once: a resolved `publish()` means the broker confirmed it. Failures are typed (`TransportUnavailableError` = not sent, `PublishRejectedError`, `UnroutableMessageError` with `failOnUnroutable: true`, `PublishOutcomeUnknownError` = sent but unconfirmed, retrying may duplicate). Pass `{ signal }` to cancel. See [`docs/delivery-semantics.md`](../docs/delivery-semantics.md).
+
 Status: alpha. Node 20+, ESM only.

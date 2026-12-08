@@ -96,6 +96,12 @@ each message (publish/subscribe). Two applications never compete for one queue u
 2. Validate those bytes against the contract's JSON Schema **locally**. If invalid, do **not** publish.
 3. Wrap in the envelope; set headers (section 2.2); publish persistent to `message.<contract-name>` with an empty
    routing key, with publisher confirms.
+4. Report the outcome faithfully. A publish **succeeds only when the broker confirms it**. Failures are distinguished as
+   *not sent*, *rejected* (nack), *unroutable* (opt-in, see below) and *outcome unknown* (sent, no confirm: timeout or lost
+   connection); an unknown outcome is never reported as success or as "not sent". An SDK that retries automatically must not
+   claim exactly-once delivery. The user-facing contract is in [delivery-semantics.md](delivery-semantics.md).
+5. Optionally, publish with the AMQP `mandatory` flag and report a returned (unroutable) message as an error. This changes
+   nothing on the wire except that flag.
 
 ## 6. Consumer obligations
 

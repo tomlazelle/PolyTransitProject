@@ -1,7 +1,7 @@
 namespace PolyTransit.Transport;
 
 /// <summary>Thrown by a transport that cannot reach its broker. Startup treats this as transient (it may be retried).</summary>
-public sealed class TransportUnavailableException : Exception
+public class TransportUnavailableException : Exception
 {
     public TransportUnavailableException(string message, Exception? inner = null) : base(message, inner) { }
 }

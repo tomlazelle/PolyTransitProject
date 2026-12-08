@@ -49,6 +49,9 @@ jobs:
           POLYTRANSIT_REGISTRY_URL: http://localhost:5050
           POLYTRANSIT_SAMPLE_PRODUCER_URL: http://localhost:5051
           POLYTRANSIT_RESTART_BROKER_CMD: docker compose restart rabbitmq
+          POLYTRANSIT_MGMT_URL: http://localhost:15672
+          POLYTRANSIT_PAUSE_BROKER_CMD: docker compose pause rabbitmq
+          POLYTRANSIT_UNPAUSE_BROKER_CMD: docker compose unpause rabbitmq
         run: |
           pip install -e ".[test]"
           pytest -q
@@ -62,6 +65,9 @@ jobs:
           POLYTRANSIT_REGISTRY_URL: http://localhost:5050
           POLYTRANSIT_SAMPLE_PRODUCER_URL: http://localhost:5051
           POLYTRANSIT_RESTART_BROKER_CMD: docker compose restart rabbitmq
+          POLYTRANSIT_MGMT_URL: http://localhost:15672
+          POLYTRANSIT_PAUSE_BROKER_CMD: docker compose pause rabbitmq
+          POLYTRANSIT_UNPAUSE_BROKER_CMD: docker compose unpause rabbitmq
         run: |
           npm ci
           npm run typecheck

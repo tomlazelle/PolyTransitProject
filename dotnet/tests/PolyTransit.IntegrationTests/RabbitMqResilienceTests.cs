@@ -129,6 +129,7 @@ public class RabbitMqResilienceTests(TestRegistry registry, RabbitMqFixture rabb
         var worst = TimeSpan.Zero;
         var failures = 0;
         var successes = 0;
+        var unclassified = new System.Collections.Concurrent.ConcurrentBag<string>();
         using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(4));
 
         async Task Worker()
@@ -137,7 +138,13 @@ public class RabbitMqResilienceTests(TestRegistry registry, RabbitMqFixture rabb
             {
                 var clock = Stopwatch.StartNew();
                 try { await PublishAsync(producer); Interlocked.Increment(ref successes); }
-                catch (Exception) { Interlocked.Increment(ref failures); await Task.Delay(50); }
+                catch (Exception ex)
+                {
+                    Interlocked.Increment(ref failures);
+                    // Every failure must be classified: "not sent" or "outcome unknown", never a bare transport exception.
+                    if (ex is not PolyTransit.Transport.TransportUnavailableException) unclassified.Add(ex.GetType().Name);
+                    await Task.Delay(50);
+                }
                 lock (this) worst = clock.Elapsed > worst ? clock.Elapsed : worst;
             }
         }
@@ -147,6 +154,7 @@ public class RabbitMqResilienceTests(TestRegistry registry, RabbitMqFixture rabb
         await rabbit.CtlAsync("close_all_connections", "kill mid-stream");
         await Task.WhenAll(workers).WaitAsync(TimeSpan.FromSeconds(60));
 
+        Assert.True(unclassified.IsEmpty, $"publish failures must be TransportUnavailable/OutcomeUnknown, got: {string.Join(", ", unclassified.Distinct())}");
         // The confirm timeout is 30s: an in-flight publish that waited for it would show up here.
         Assert.True(worst < TimeSpan.FromSeconds(10), $"a publish took {worst} to settle after the connection died");
         Assert.True(successes > 0);

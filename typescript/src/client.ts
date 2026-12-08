@@ -3,7 +3,10 @@ import amqp from "amqplib";
 import type { ConfirmChannel, ConsumeMessage, RecoveringChannelModel } from "amqplib";
 import { ContractIdentity, SchemaValidator, type Contract } from "./contracts.js";
 import { H, PROTOCOL_VERSION } from "./envelope.js";
-import { ContractValidationError, StartupError, TransportUnavailableError } from "./errors.js";
+import {
+  ContractValidationError, PublishOutcomeUnknownError, PublishRejectedError, StartupError, TransportUnavailableError,
+  UnroutableMessageError,
+} from "./errors.js";
 import { ConsumerPipeline, readRetryCount, type Handler } from "./pipeline.js";
 import { RegistryClient } from "./registry.js";
 import * as topology from "./topology.js";
@@ -22,6 +25,13 @@ export interface MessagingOptions {
   startupRetryTimeoutMs?: number;
   /** How long stop() waits for in-flight handlers (ms). Default 30000. */
   shutdownTimeoutMs?: number;
+  /** How long publish() waits for the broker's confirm (ms) before the outcome is "unknown". Default 30000. */
+  confirmTimeoutMs?: number;
+  /**
+   * Reject publish() with UnroutableMessageError when no queue is bound to the contract's exchange. Off by default: with
+   * publish/subscribe, having no subscriber yet is normal and the broker silently drops the message.
+   */
+  failOnUnroutable?: boolean;
   /** Delay between automatic reconnect attempts (ms, with backoff). Default 1000. */
   networkRecoveryIntervalMs?: number;
   logger?: Logger;
@@ -69,6 +79,8 @@ export class Messaging {
   private started = false;
   private readonly inflight = new Set<Promise<void>>();
   private readonly consumerTags: string[] = [];
+  /** Message ids the broker returned as unroutable (mandatory publishes). The basic.return arrives before the ack. */
+  private readonly returned = new Set<string>();
 
   constructor(options: MessagingOptions) {
     if (!options.applicationName?.trim()) throw new Error("applicationName is required");
@@ -84,6 +96,8 @@ export class Messaging {
       startupRetryTimeoutMs: options.startupRetryTimeoutMs ?? 0,
       shutdownTimeoutMs: options.shutdownTimeoutMs ?? 30_000,
       networkRecoveryIntervalMs: options.networkRecoveryIntervalMs ?? 1_000,
+      confirmTimeoutMs: options.confirmTimeoutMs ?? 30_000,
+      failOnUnroutable: options.failOnUnroutable ?? false,
     };
   }
 
@@ -174,6 +188,9 @@ export class Messaging {
   private async setup(model: { createConfirmChannel(): Promise<ConfirmChannel> }): Promise<void> {
     const ch = await model.createConfirmChannel();
     ch.on("error", (e: Error) => this.log.warn(`RabbitMQ channel error: ${e.message}`));
+    ch.on("return", (msg) => {
+      if (msg.properties.messageId) this.returned.add(msg.properties.messageId);
+    });
     await ch.prefetch(this.o.prefetch);
     for (const id of this.pubs.values()) await ch.assertExchange(topology.exchangeName(id.name), "fanout", { durable: true });
     this.consumerTags.length = 0;
@@ -296,7 +313,9 @@ export class Messaging {
 
   // -- publishing ------------------------------------------------------------------------------------------
   /** Validate `payload` locally, wrap it in the envelope and publish with a broker confirm. Returns the messageId. */
-  async publish(contractName: string, payload: unknown, opts: { correlationId?: string; causationId?: string } = {}): Promise<string> {
+  async publish(
+    contractName: string, payload: unknown, opts: { correlationId?: string; causationId?: string; signal?: AbortSignal } = {},
+  ): Promise<string> {
     const ch = this.channel;
     if (!this.isReady || !ch) throw new TransportUnavailableError("Cannot publish: messaging is not ready (not started, or the broker connection is down).");
     const identity = this.pubs.get(contractName);
@@ -325,17 +344,51 @@ export class Messaging {
     if (opts.correlationId) headers[H.correlationId] = opts.correlationId;
     if (opts.causationId) headers[H.causationId] = opts.causationId;
 
+    opts.signal?.throwIfAborted();   // aborted before the send: nothing was sent
+    const mandatory = this.o.failOnUnroutable;
+    const exchange = topology.exchangeName(identity.name);
+    const content = Buffer.from(JSON.stringify(envelope), "utf8");
+    const props = { contentType: "application/json", messageId, persistent: true, headers, mandatory };
+
+    let timer: NodeJS.Timeout | undefined;
+    let onAbort: (() => void) | undefined;
     try {
       await new Promise<void>((resolve, reject) => {
-        ch.publish(
-          topology.exchangeName(identity.name), "", Buffer.from(JSON.stringify(envelope), "utf8"),
-          { contentType: "application/json", messageId, persistent: true, headers },
-          (err) => (err ? reject(err) : resolve()),
-        );
+        try {
+          // Throws synchronously if the channel is closed: nothing was sent.
+          ch.publish(exchange, "", content, props, (err) => (err ? reject(err) : resolve()));
+        } catch (ex) {
+          reject(new TransportUnavailableError(`Cannot publish: ${(ex as Error).message}; the message was not sent.`, { cause: ex }));
+          return;
+        }
+        // From here the message is on the wire: a timeout, a lost connection or an abort leaves the outcome unknown.
+        timer = setTimeout(() => reject(new PublishOutcomeUnknownError(
+          `RabbitMQ did not confirm the message for ${identity} within ${this.o.confirmTimeoutMs / 1000}s. It may or may not have been accepted.`,
+        )), this.o.confirmTimeoutMs);
+        if (opts.signal) {
+          onAbort = () => reject(opts.signal!.reason);
+          opts.signal.addEventListener("abort", onAbort, { once: true });
+        }
       });
     } catch (ex) {
-      throw new TransportUnavailableError(`Publish failed: ${(ex as Error).message}`, { cause: ex });
+      if (ex instanceof TransportUnavailableError) throw ex;
+      if (opts.signal?.aborted && ex === opts.signal.reason) throw ex;
+      // amqplib's confirm callback is invoked with an error for a nack and for a channel that closed first.
+      if (/nack/i.test((ex as Error)?.message ?? "")) {
+        throw new PublishRejectedError(`RabbitMQ rejected the message for ${identity} (negative acknowledgement).`, { cause: ex });
+      }
+      throw new PublishOutcomeUnknownError(
+        `The broker connection failed before the message for ${identity} was confirmed: ${(ex as Error)?.message}. It may or may not have been accepted.`,
+        { cause: ex },
+      );
+    } finally {
+      clearTimeout(timer);
+      if (onAbort) opts.signal?.removeEventListener("abort", onAbort);
     }
+    if (mandatory && this.returned.delete(messageId))
+      throw new UnroutableMessageError(
+        `RabbitMQ accepted the message for ${identity} but no queue is bound to its exchange (nobody is subscribed), so it was dropped.`,
+      );
     this.log.info(`Published message ${messageId} for contract ${identity}`);
     return messageId;
   }

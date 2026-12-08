@@ -97,6 +97,12 @@ TypeScript SDK each publish both sample contracts, and each consumes what all th
 `source`. CI runs it on every push. Releases (NuGet, PyPI, npm) go through [`release.yml`](.github/workflows/release.yml),
 which uses OIDC trusted publishing behind a protected `release` environment and only runs when a GitHub Release is published.
 
+## Delivery semantics
+
+Publishing is at-least-once and never exactly-once: success means the broker confirmed the message, an unknown outcome is
+reported distinctly (a retry may duplicate), and unroutable messages are an opt-in error. The full table, per SDK, with
+retry and deduplication guidance: [`docs/delivery-semantics.md`](docs/delivery-semantics.md).
+
 ## Programming model
 
 ```csharp

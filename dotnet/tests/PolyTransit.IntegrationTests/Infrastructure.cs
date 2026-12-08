@@ -42,6 +42,32 @@ public sealed class RabbitMqFixture : IAsyncLifetime
         if (result.ExitCode != 0) throw new InvalidOperationException($"rabbitmqctl {string.Join(' ', args)} failed: {result.Stderr}");
     }
 
+    /// <summary>Runs <c>rabbitmqctl</c> and returns its stdout.</summary>
+    public async Task<string> CtlOutputAsync(params string[] args)
+    {
+        var result = await _container.ExecAsync(["rabbitmqctl", .. args]);
+        if (result.ExitCode != 0) throw new InvalidOperationException($"rabbitmqctl {string.Join(' ', args)} failed: {result.Stderr}");
+        return result.Stdout;
+    }
+
+    /// <summary>
+    /// Freezes the broker process (docker pause): connections stay open but nothing is read or answered, so a publish
+    /// is sent and its confirm never arrives. The harshest, most realistic way to get an "ambiguous" publish.
+    /// </summary>
+    public Task PauseAsync() => DockerAsync("pause");
+
+    public Task UnpauseAsync() => DockerAsync("unpause");
+
+    private async Task DockerAsync(string verb)
+    {
+        using var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("docker", [verb, _container.Id])
+        {
+            RedirectStandardError = true, RedirectStandardOutput = true,
+        })!;
+        await process.WaitForExitAsync();
+        if (process.ExitCode != 0) throw new InvalidOperationException($"docker {verb} failed: {await process.StandardError.ReadToEndAsync()}");
+    }
+
     public async Task<IConnection> OpenRawConnectionAsync() =>
         await new ConnectionFactory { HostName = Host, Port = Port, UserName = "test", Password = "test" }.CreateConnectionAsync();
 }

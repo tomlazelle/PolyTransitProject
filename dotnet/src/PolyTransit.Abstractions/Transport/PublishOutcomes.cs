@@ -1,0 +1,30 @@
+namespace PolyTransit.Transport;
+
+// What PublishAsync can tell you (docs/delivery-semantics.md). A publish that returns normally was *confirmed by the
+// broker*: it holds the message durably. That is not the same as a consumer having processed it.
+//
+//   returns                                 confirmed
+//   ContractValidationException             not sent (payload failed the contract)
+//   TransportUnavailableException           not sent (broker connection is down); safe to retry, no duplicate risk
+//   PublishRejectedException                sent, broker refused it (nack); not confirmed
+//   UnroutableMessageException              confirmed, but no queue was bound (only when FailOnUnroutable is on)
+//   PublishOutcomeUnknownException          sent, but no confirm arrived (timeout / connection lost); may or may not exist
+//   OperationCanceledException              before the send: not sent. While waiting for the confirm: outcome unknown.
+
+/// <summary>The broker negatively acknowledged the message (it could not take responsibility for it).</summary>
+public sealed class PublishRejectedException(string message) : Exception(message);
+
+/// <summary>
+/// The broker confirmed the message but routed it to no queue (nobody is subscribed to the contract) and the transport is
+/// configured to treat that as an error. The message was dropped by the broker.
+/// </summary>
+public sealed class UnroutableMessageException(string message) : Exception(message);
+
+/// <summary>
+/// The message was sent but the broker's answer never arrived (confirm timeout, or the connection/channel was lost
+/// first). It may or may not be on the broker. Retrying can produce a duplicate, so consumers must tolerate redelivery
+/// (use the envelope's <c>messageId</c> to deduplicate). Derives from <see cref="TransportUnavailableException"/> so
+/// existing handling for an unavailable broker keeps working.
+/// </summary>
+public sealed class PublishOutcomeUnknownException(string message, Exception? inner = null)
+    : TransportUnavailableException(message, inner);

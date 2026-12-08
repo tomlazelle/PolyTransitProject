@@ -24,13 +24,13 @@ public sealed class RabbitMqTransport(
     RabbitMqConnection connection,
     ILogger<RabbitMqTransport> logger) : IMessageTransport, IConsumerTransport, ITransportStatus
 {
-    private static readonly TimeSpan ConfirmTimeout = TimeSpan.FromSeconds(30);
-
     private readonly SemaphoreSlim _publishLock = new(1, 1);
     private readonly HashSet<string> _declaredContracts = [];
     private readonly List<(IChannel Channel, string Tag)> _consumers = [];
     // Confirms are pipelined: many publishes may await the broker at once, keyed by publish sequence number.
     private readonly ConcurrentDictionary<ulong, TaskCompletionSource<bool>> _pendingConfirms = new();
+    // Message ids the broker returned as unroutable (mandatory publishes). The basic.return arrives before the ack.
+    private readonly ConcurrentDictionary<string, byte> _returned = new();
     private IChannel? _channel;
     private CancellationTokenSource? _stopping;
     private int _inFlight;
@@ -51,10 +51,16 @@ public sealed class RabbitMqTransport(
             cancellationToken);
         _channel.BasicAcksAsync += (_, e) => OnConfirmAsync(e.DeliveryTag, e.Multiple, ack: true);
         _channel.BasicNacksAsync += (_, e) => OnConfirmAsync(e.DeliveryTag, e.Multiple, ack: false);
+        _channel.BasicReturnAsync += (_, e) =>
+        {
+            if (e.BasicProperties.MessageId is { } id) _returned[id] = 1;
+            return Task.CompletedTask;
+        };
         // A lost channel will never deliver the outstanding confirms; fail them now instead of after the timeout.
         _channel.ChannelShutdownAsync += (_, e) =>
         {
-            FailPendingConfirms(new IOException($"RabbitMQ channel closed before the message was confirmed: {e.ReplyText}"));
+            FailPendingConfirms(new PublishOutcomeUnknownException(
+                $"RabbitMQ channel closed before the message was confirmed: {e.ReplyText}. The message may or may not have been accepted."));
             return Task.CompletedTask;
         };
 
@@ -152,20 +158,28 @@ public sealed class RabbitMqTransport(
 
         TaskCompletionSource<bool> confirm = new(TaskCreationOptions.RunContinuationsAsynchronously);
         ulong sequence = 0;
+        var mandatory = rabbitOptions.FailOnUnroutable;
 
         // The sequence number and the publish must be ordered together; the wait for the broker is not, so many
         // publishes can be in flight and confirmed together.
-        await _publishLock.WaitAsync(cancellationToken);
+        await _publishLock.WaitAsync(cancellationToken);                 // cancelled here: nothing was sent
         try
         {
             sequence = await channel.GetNextPublishSequenceNumberAsync(cancellationToken);
             _pendingConfirms[sequence] = confirm;
-            await channel.BasicPublishAsync(exchange, routingKey, mandatory: false, properties, body, cancellationToken);
+            await channel.BasicPublishAsync(exchange, routingKey, mandatory, properties, body, cancellationToken);
         }
-        catch
+        catch (OperationCanceledException)
         {
             _pendingConfirms.TryRemove(sequence, out _);
             throw;
+        }
+        catch (Exception ex)
+        {
+            _pendingConfirms.TryRemove(sequence, out _);
+            // The write did not complete, so we cannot tell whether the broker saw the message.
+            throw new PublishOutcomeUnknownException(
+                $"Sending the message for {description} to RabbitMQ failed part-way: {ex.Message}. It may or may not have been accepted.", ex);
         }
         finally
         {
@@ -174,19 +188,24 @@ public sealed class RabbitMqTransport(
 
         try
         {
-            if (!await confirm.Task.WaitAsync(ConfirmTimeout, cancellationToken))
-                throw new InvalidOperationException(
-                    $"RabbitMQ did not accept the message for {description} (negative acknowledgement).");
+            // Cancellation from here on leaves the outcome unknown: the message is already on the wire.
+            if (!await confirm.Task.WaitAsync(rabbitOptions.ConfirmTimeout, cancellationToken))
+                throw new PublishRejectedException($"RabbitMQ rejected the message for {description} (negative acknowledgement).");
         }
         catch (TimeoutException)
         {
-            throw new TimeoutException(
-                $"RabbitMQ did not confirm the message for {description} within {ConfirmTimeout.TotalSeconds:0}s.");
+            throw new PublishOutcomeUnknownException(
+                $"RabbitMQ did not confirm the message for {description} within {rabbitOptions.ConfirmTimeout.TotalSeconds:0.##}s. " +
+                "It may or may not have been accepted.");
         }
         finally
         {
             _pendingConfirms.TryRemove(sequence, out _);
         }
+
+        if (mandatory && properties.MessageId is { } messageId && _returned.TryRemove(messageId, out _))
+            throw new UnroutableMessageException(
+                $"RabbitMQ accepted the message for {description} but no queue is bound to its exchange (nobody is subscribed), so it was dropped.");
     }
 
     private Task OnConfirmAsync(ulong deliveryTag, bool multiple, bool ack)

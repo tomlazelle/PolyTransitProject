@@ -11,6 +11,7 @@ from typing import Any
 import aio_pika
 import aiormq
 import httpx
+from aiormq.abc import DeliveredMessage
 from aio_pika.abc import AbstractIncomingMessage
 
 from . import topology
@@ -20,7 +21,10 @@ from .envelope import (
     H_INVALID_REASON, H_INVALID_TIMESTAMP, H_MESSAGE_ID, H_MESSAGE_TYPE, H_PROTOCOL, H_RETRY_COUNT, H_SOURCE,
     PROTOCOL_VERSION,
 )
-from .errors import ContractValidationError, StartupError, TransportUnavailableError
+from .errors import (
+    ContractValidationError, PublishOutcomeUnknownError, PublishRejectedError, StartupError, TransportUnavailableError,
+    UnroutableMessageError,
+)
 from .pipeline import ConsumerPipeline, Disposition, Handler, read_retry_count
 from .registry import RegistryClient
 
@@ -63,6 +67,8 @@ class Messaging:
         discard_on_failure: bool = False,
         startup_retry_timeout: float = 0.0,
         shutdown_timeout: float = 30.0,
+        confirm_timeout: float = 30.0,
+        fail_on_unroutable: bool = False,
     ):
         if not application_name or not application_name.strip():
             raise ValueError("application_name is required")
@@ -70,6 +76,10 @@ class Messaging:
         self._registry_url, self._amqp_url = registry_url, amqp_url
         self._prefetch, self._max_attempts, self._discard = prefetch, max_consumer_attempts, discard_on_failure
         self._startup_retry, self._shutdown_timeout = startup_retry_timeout, shutdown_timeout
+        # confirm_timeout: how long publish() waits for the broker's confirm before the outcome is "unknown".
+        # fail_on_unroutable: raise UnroutableMessageError when no queue is bound to the contract's exchange. Off by default:
+        # with publish/subscribe, having no subscriber yet is normal and the broker silently drops the message.
+        self._confirm_timeout, self._fail_on_unroutable = confirm_timeout, fail_on_unroutable
         self._publishes: dict[str, ContractIdentity] = {}
         self._consumes: list[tuple[ContractIdentity, Handler]] = []
         self._contracts: dict[ContractIdentity, Contract] = {}
@@ -280,14 +290,34 @@ class Messaging:
             headers["x-correlation-id"] = correlation_id
         if causation_id:
             headers["x-causation-id"] = causation_id
+        body = json.dumps(envelope, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        message = aio_pika.Message(body, content_type="application/json", message_id=str(message_id),
+                                   delivery_mode=aio_pika.DeliveryMode.PERSISTENT, headers=headers)
         try:
             exchange = await self._channel.get_exchange(topology.exchange_name(identity.name), ensure=False)
-            await exchange.publish(
-                aio_pika.Message(json.dumps(envelope, ensure_ascii=False, separators=(",", ":")).encode("utf-8"),
-                                 content_type="application/json", message_id=str(message_id),
-                                 delivery_mode=aio_pika.DeliveryMode.PERSISTENT, headers=headers),
-                routing_key="")
-        except _TRANSIENT as ex:
-            raise TransportUnavailableError(f"Publish failed: {ex}") from ex
+        except Exception as ex:  # noqa: BLE001 - nothing has been sent yet
+            raise TransportUnavailableError(f"Publish failed before sending: {ex}") from ex
+        if self._channel.is_closed:
+            raise TransportUnavailableError("Cannot publish: the broker channel is closed (recovering); the message was not sent.")
+        try:
+            # CancelledError is deliberately not caught: before the send it means "not sent", after it "outcome unknown".
+            result = await exchange.publish(message, routing_key="", mandatory=self._fail_on_unroutable,
+                                            timeout=self._confirm_timeout)
+        except aiormq.exceptions.PublishError as ex:
+            raise UnroutableMessageError(f"RabbitMQ accepted the message for {identity} but no queue is bound to its exchange "
+                                         "(nobody is subscribed), so it was dropped.") from ex
+        except aiormq.exceptions.DeliveryError as ex:
+            raise PublishRejectedError(f"RabbitMQ rejected the message for {identity} (negative acknowledgement).") from ex
+        except (asyncio.TimeoutError, TimeoutError) as ex:
+            raise PublishOutcomeUnknownError(f"RabbitMQ did not confirm the message for {identity} within "
+                                             f"{self._confirm_timeout:g}s. It may or may not have been accepted.") from ex
+        except aiormq.exceptions.ChannelInvalidStateError as ex:
+            raise TransportUnavailableError(f"Publish failed before sending: {ex}") from ex
+        except (aiormq.exceptions.AMQPError, ConnectionError, OSError) as ex:
+            raise PublishOutcomeUnknownError(f"The broker connection failed before the message for {identity} was confirmed: {ex}. "
+                                             "It may or may not have been accepted.") from ex
+        if self._fail_on_unroutable and isinstance(result, DeliveredMessage):   # a basic.return instead of a plain ack
+            raise UnroutableMessageError(f"RabbitMQ accepted the message for {identity} but no queue is bound to its exchange "
+                                         "(nobody is subscribed), so it was dropped.")
         log.info("Published message %s for contract %s", message_id, identity)
         return message_id
