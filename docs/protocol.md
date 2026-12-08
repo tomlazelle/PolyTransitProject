@@ -86,7 +86,7 @@ All names come from one function each in the reference implementation (`RabbitMq
 | Consumer queue | `<application>.<contract-name>` | durable; bound to the exchange (routing key empty) |
 | Invalid queue | `<application>.<contract-name>._invalid` | durable; reached via the default exchange |
 | Error queue | `<application>.<contract-name>._error` | durable; reached via the default exchange |
-| Retry wait queue | `<application>.<contract-name>._retry.<delay-ms>` | durable; one per distinct retry delay; `x-message-ttl=<delay-ms>`, `x-dead-letter-exchange=""`, `x-dead-letter-routing-key=<consumer queue>`; declared by the consumer at start ([ADR 001](adr/001-delayed-retry-topology.md)) |
+| Retry wait queue | `<application>.<contract-name>._retry.<delay-ms>` | durable quorum queue, one per distinct retry delay; `x-dead-letter-strategy=at-least-once`, `x-overflow=reject-publish`, `x-message-ttl=<delay-ms>`, `x-dead-letter-exchange=""`, `x-dead-letter-routing-key=<consumer queue>`; declared by the consumer at start ([ADR 001](adr/001-delayed-retry-topology.md)) |
 
 Each consuming application owns one queue per contract it consumes, so every application receives its own copy of
 each message (publish/subscribe). Two applications never compete for one queue unless they share an application name.

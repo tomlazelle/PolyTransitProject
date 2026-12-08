@@ -180,6 +180,7 @@ class Messaging:
         await queues[queue_name].bind(exchange, routing_key="")
         for delay_ms in self._schedule.tiers():   # one uniform-TTL wait queue per delay; expiry dead-letters back to the consumer queue
             await self._channel.declare_queue(topology.retry_queue_name(queue_name, delay_ms), durable=True, arguments={
+                "x-queue-type": "quorum", "x-dead-letter-strategy": "at-least-once", "x-overflow": "reject-publish",
                 "x-message-ttl": delay_ms, "x-dead-letter-exchange": "", "x-dead-letter-routing-key": queue_name})
         pipeline = ConsumerPipeline(self._contracts[identity], handler, self._max_attempts, self._discard)
 
@@ -244,10 +245,12 @@ class Messaging:
         headers = {k: v for k, v in (original.headers or {}).items() if k != "x-death" and not k.startswith("x-first-death-")}
         headers[H_ORIGINAL_QUEUE] = original_queue
         headers.update(extra)
-        await self._channel.default_exchange.publish(
+        result = await self._channel.default_exchange.publish(
             aio_pika.Message(original.body, content_type=original.content_type, message_id=original.message_id,
                              delivery_mode=aio_pika.DeliveryMode.PERSISTENT, headers=headers),
             routing_key=queue, mandatory=True)
+        if isinstance(result, DeliveredMessage):   # a basic.return instead of a plain ack: the queue does not exist
+            raise RuntimeError(f"queue '{queue}' does not exist (message returned)")
 
     async def _close_transport(self) -> None:
         self._ready = False

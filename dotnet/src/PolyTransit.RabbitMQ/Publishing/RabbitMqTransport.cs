@@ -54,7 +54,7 @@ public sealed class RabbitMqTransport(
         _channel.BasicNacksAsync += (_, e) => OnConfirmAsync(e.DeliveryTag, e.Multiple, ack: false);
         _channel.BasicReturnAsync += (_, e) =>
         {
-            if (e.BasicProperties.MessageId is { } id) _returned[id] = 1;
+            if (e.BasicProperties.CorrelationId is { } id) _returned[id] = 1;
             return Task.CompletedTask;
         };
         // A lost channel will never deliver the outstanding confirms; fail them now instead of after the timeout.
@@ -159,6 +159,10 @@ public sealed class RabbitMqTransport(
 
         TaskCompletionSource<bool> confirm = new(TaskCreationOptions.RunContinuationsAsynchronously);
         ulong sequence = 0;
+        // A basic.return carries the properties back; a per-transfer AMQP correlation id (not the optional, possibly shared
+        // message id) lets a mandatory transfer find out reliably that it was returned as unroutable.
+        var transferId = mandatory ? Guid.NewGuid().ToString("N") : null;
+        if (transferId is not null) properties.CorrelationId = transferId;
 
         // The sequence number and the publish must be ordered together; the wait for the broker is not, so many
         // publishes can be in flight and confirmed together.
@@ -203,7 +207,7 @@ public sealed class RabbitMqTransport(
             _pendingConfirms.TryRemove(sequence, out _);
         }
 
-        if (mandatory && properties.MessageId is { } messageId && _returned.TryRemove(messageId, out _))
+        if (mandatory && transferId is not null && _returned.TryRemove(transferId, out _))
             throw new UnroutableMessageException(
                 $"RabbitMQ accepted the message for {description} but no queue is bound to its exchange (nobody is subscribed), so it was dropped.");
     }
@@ -260,6 +264,9 @@ public sealed class RabbitMqTransport(
                 await channel.QueueDeclareAsync(RabbitMqTopology.RetryQueueName(queue, delayMs), durable: true, exclusive: false,
                     autoDelete: false, arguments: new Dictionary<string, object?>
                     {
+                        ["x-queue-type"] = "quorum",                    // replicated; required for at-least-once dead-lettering
+                        ["x-dead-letter-strategy"] = "at-least-once",   // an expired message is not lost if the consumer queue's node is down
+                        ["x-overflow"] = "reject-publish",              // required by at-least-once dead-lettering
                         ["x-message-ttl"] = delayMs,
                         ["x-dead-letter-exchange"] = string.Empty,
                         ["x-dead-letter-routing-key"] = queue,

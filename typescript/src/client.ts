@@ -205,7 +205,7 @@ export class Messaging {
     const ch = await model.createConfirmChannel();
     ch.on("error", (e: Error) => this.log.warn(`RabbitMQ channel error: ${e.message}`));
     ch.on("return", (msg) => {
-      if (msg.properties.messageId) this.returned.add(msg.properties.messageId);
+      if (msg.properties.correlationId) this.returned.add(msg.properties.correlationId);
     });
     await ch.prefetch(this.o.prefetch);
     for (const id of this.pubs.values()) await ch.assertExchange(topology.exchangeName(id.name), "fanout", { durable: true });
@@ -227,7 +227,9 @@ export class Messaging {
     for (const delayMs of this.schedule.tiers()) {
       await ch.assertQueue(topology.retryQueueName(queue, delayMs), {
         durable: true,
-        arguments: { "x-message-ttl": delayMs, "x-dead-letter-exchange": "", "x-dead-letter-routing-key": queue },
+        arguments: {
+          "x-queue-type": "quorum", "x-dead-letter-strategy": "at-least-once", "x-overflow": "reject-publish",
+          "x-message-ttl": delayMs, "x-dead-letter-exchange": "", "x-dead-letter-routing-key": queue },
       });
     }
 
@@ -305,13 +307,14 @@ export class Messaging {
     const headers: Record<string, unknown> = { ...p.headers };
     for (const k of Object.keys(headers)) if (k === "x-death" || k.startsWith("x-first-death-")) delete headers[k];
     Object.assign(headers, { [H.originalQueue]: originalQueue }, extra);
+    const transferId = randomUUID();   // returns carry the properties back; correlate per transfer, not by the optional message id
     return new Promise<void>((resolve, reject) => {
       ch.sendToQueue(
         queue, original.content,
-        { contentType: p.contentType, messageId: p.messageId, persistent: true, mandatory: true, headers },
+        { contentType: p.contentType, messageId: p.messageId, correlationId: transferId, persistent: true, mandatory: true, headers },
         (err) => {
           if (err) return reject(err);
-          if (p.messageId && this.returned.delete(p.messageId)) return reject(new Error(`queue '${queue}' does not exist (message returned)`));
+          if (this.returned.delete(transferId)) return reject(new Error(`queue '${queue}' does not exist (message returned)`));
           resolve();
         },
       );
@@ -393,7 +396,8 @@ export class Messaging {
     const mandatory = this.o.failOnUnroutable;
     const exchange = topology.exchangeName(identity.name);
     const content = Buffer.from(JSON.stringify(envelope), "utf8");
-    const props = { contentType: "application/json", messageId, persistent: true, headers, mandatory };
+    const transferId = randomUUID();
+    const props = { contentType: "application/json", messageId, correlationId: transferId, persistent: true, headers, mandatory };
 
     let timer: NodeJS.Timeout | undefined;
     let onAbort: (() => void) | undefined;
@@ -430,7 +434,7 @@ export class Messaging {
       clearTimeout(timer);
       if (onAbort) opts.signal?.removeEventListener("abort", onAbort);
     }
-    if (mandatory && this.returned.delete(messageId))
+    if (mandatory && this.returned.delete(transferId))
       throw new UnroutableMessageError(
         `RabbitMQ accepted the message for ${identity} but no queue is bound to its exchange (nobody is subscribed), so it was dropped.`,
       );

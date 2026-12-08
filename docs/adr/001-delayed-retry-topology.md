@@ -40,7 +40,7 @@ halves when jitter is on), the consumer declares at start:
 
 | Queue | Arguments |
 | --- | --- |
-| `Q._retry.<d>` (durable) | `x-message-ttl = d`, `x-dead-letter-exchange = ""`, `x-dead-letter-routing-key = Q` |
+| `Q._retry.<d>` (durable) | `x-queue-type = quorum`, `x-dead-letter-strategy = at-least-once`, `x-overflow = reject-publish`, `x-message-ttl = d`, `x-dead-letter-exchange = ""`, `x-dead-letter-routing-key = Q` |
 
 Because the set of tiers is computed from configuration, declaring them at start means the queue always exists before the
 first retry. If instances of one application disagree on the schedule, queue arguments conflict only for the same name, i.e.
@@ -50,7 +50,7 @@ the same `d`, and those are identical by construction.
 
 On a handler failure with attempts remaining the consumer publishes a **confirmed, mandatory** copy to
 `Q._retry.<delay(n)>` through the default exchange, **then** ACKs the original. `mandatory` makes a missing wait queue fail
-loudly (the original is returned to the broker) instead of silently dropping the copy. Body and application headers are kept;
+loudly (each SDK correlates a return with its own transfer by a per-transfer AMQP `correlation_id`, never by the optional message id) (the original is returned to the broker) instead of silently dropping the copy. Body and application headers are kept;
 the broker's own `x-death` / `x-first-death-*` headers are removed so counting never depends on them; `x-retry-count` is
 the only attempt counter. Added headers:
 
@@ -61,7 +61,8 @@ the only attempt counter. Added headers:
 | `x-retry-timestamp` | ISO-8601 time of the latest failure |
 | `x-original-queue` | The consumer queue the message belongs to (also added to `_invalid` and `_error` copies) |
 
-When the TTL elapses the broker dead-letters the message into `Q` and any instance of the application may take it.
+Wait queues are quorum queues with at-least-once dead-lettering (this needs `reject-publish` overflow), so an expired message is
+not lost if the consumer queue's node is briefly unavailable, and a parked message survives a node failure. When the TTL elapses the broker dead-letters the message into `Q` and any instance of the application may take it.
 
 ### Failure handling
 

@@ -32,7 +32,10 @@ class RetrySchedule:
     def base_delay_ms(self, failed_attempt: int) -> int:
         if self.is_immediate:
             return 0
-        raw = self.initial_delay * 1000 * self.backoff_factor ** (failed_attempt - 1)
+        try:
+            raw = self.initial_delay * 1000 * self.backoff_factor ** (failed_attempt - 1)
+        except OverflowError:   # saturate: the cap applies anyway
+            raw = math.inf
         return max(1, _round_half_up(min(raw, self.max_delay * 1000)))
 
     def delay_ms(self, failed_attempt: int, rng: Callable[[], float] | None = None) -> int:

@@ -165,6 +165,27 @@ async def test_exhausted_message_keeps_origin_and_retry_metadata():
     assert "x-retry-reason" in h and "x-retry-timestamp" in h and "x-death" not in h
 
 
+async def test_missing_wait_queue_never_loses_the_message():
+    app = _app()
+    calls = []
+
+    async def handler(ctx):
+        calls.append(1)
+        raise RuntimeError("boom")
+
+    m = Messaging(app, registry_url=REGISTRY, amqp_url=AMQP, retry_initial_delay=0.3, retry_max_delay=0.3, retry_jitter=False)
+    m.publishes(SUBMITTED)
+    m.consumes(SUBMITTED, handler)
+    async with m:
+        conn = await aio_pika.connect_robust(AMQP)
+        async with conn:
+            ch = await conn.channel()
+            await ch.queue_delete(f"{app}.orders.order-submitted._retry.300")
+        await m.publish("orders.order-submitted", _order())
+        assert await _wait(lambda: len(calls) >= 2, timeout=10)   # the unroutable transfer failed, the original came back
+    assert await _queue_messages(f"{app}.orders.order-submitted._error") == []
+
+
 async def test_invalid_inbound_goes_to_invalid_queue_and_handler_is_not_called():
     app = _app()
     called = []
