@@ -34,6 +34,11 @@ public static class ServiceCollectionExtensions
             if (TimeSpan.TryParse(configuration["StartupRetryTimeout"], System.Globalization.CultureInfo.InvariantCulture, out var retry))
                 options.StartupRetryTimeout = retry;
             if (int.TryParse(configuration["MaxConsumerAttempts"], out var attempts)) options.MaxConsumerAttempts = attempts;
+            var inv = System.Globalization.CultureInfo.InvariantCulture;
+            if (TimeSpan.TryParse(configuration["RetryInitialDelay"], inv, out var initial)) options.RetryInitialDelay = initial;
+            if (TimeSpan.TryParse(configuration["RetryMaxDelay"], inv, out var max)) options.RetryMaxDelay = max;
+            if (double.TryParse(configuration["RetryBackoffFactor"], System.Globalization.NumberStyles.Float, inv, out var factor)) options.RetryBackoffFactor = factor;
+            if (bool.TryParse(configuration["RetryJitter"], out var jitter)) options.RetryJitter = jitter;
         }
         configure?.Invoke(options);
         foreach (var registration in options.ServiceRegistrations) registration(services);
