@@ -86,6 +86,7 @@ All names come from one function each in the reference implementation (`RabbitMq
 | Consumer queue | `<application>.<contract-name>` | durable; bound to the exchange (routing key empty) |
 | Invalid queue | `<application>.<contract-name>._invalid` | durable; reached via the default exchange |
 | Error queue | `<application>.<contract-name>._error` | durable; reached via the default exchange |
+| Retry wait queue | `<application>.<contract-name>._retry.<delay-ms>` | durable; one per distinct retry delay; `x-message-ttl=<delay-ms>`, `x-dead-letter-exchange=""`, `x-dead-letter-routing-key=<consumer queue>`; declared by the consumer at start ([ADR 001](adr/001-delayed-retry-topology.md)) |
 
 Each consuming application owns one queue per contract it consumes, so every application receives its own copy of
 each message (publish/subscribe). Two applications never compete for one queue unless they share an application name.
@@ -122,7 +123,7 @@ Any failure in steps 1–5 means the message is **invalid**: the handler is not 
 | --- | --- |
 | Handler succeeds | ACK |
 | Message invalid (protocol, envelope, unknown contract, schema, deserialization) | Publish a copy to the invalid queue (confirmed), **then** ACK the original. If the copy cannot be published, requeue the original (never lose it) |
-| Handler throws, attempts remain | Publish a confirmed copy back to the **same queue** with `x-retry-count` incremented, **then** ACK the original (a bounded, immediate retry; default 5 attempts in total) |
+| Handler throws, attempts remain | Publish a confirmed, **mandatory** copy to the retry wait queue for the schedule's delay (`<queue>._retry.<delay-ms>`) with `x-retry-count` incremented and `x-retry-reason`, `x-retry-timestamp`, `x-original-queue` set, broker `x-death*` headers removed, **then** ACK the original. The wait queue dead-letters the message back to the consumer queue after the delay. Default 5 attempts in total; delay = min(max, initial × factor^(n−1)), default 1 s × 2, cap 60 s, binary jitter; an initial delay of 0 sends the copy straight back to the consumer queue. If the copy cannot be confirmed, requeue the original after a short pause (ADR 001) |
 | Handler throws, attempts exhausted | Publish a confirmed copy to the **error queue**, **then** ACK the original (section 6.3) |
 | Handler throws, discard policy | NACK without requeue (drop) |
 
@@ -130,6 +131,8 @@ Invalid messages are never requeued to the main queue, so a poison message canno
 
 Attempt counting travels with the message, not in the consumer's memory: a consumer reads `x-retry-count` (absent or
 unparseable means `0`), so any consumer instance, in any language, continues the same count.
+
+Retries do not preserve ordering: a retried message re-enters the queue behind messages that arrived while it waited.
 
 ### 6.2 Invalid-queue message format
 
@@ -141,6 +144,7 @@ The body and all original headers are preserved byte-for-byte. Added headers:
 | `x-invalid-errors` | JSON array of `{ "path": "$.orderId", "message": "…" }` |
 | `x-invalid-timestamp` | ISO-8601 failure time |
 | `x-invalid-consumer` | Consuming application name |
+| `x-original-queue` | The consumer queue it came from |
 
 ### 6.3 Error-queue message format
 
@@ -153,6 +157,8 @@ original headers untouched, plus:
 | `x-error-reason` | Human-readable reason, naming the consumer and attempt |
 | `x-error-timestamp` | ISO-8601 failure time |
 | `x-error-consumer` | Consuming application name |
+| `x-retry-reason`, `x-retry-timestamp` | Reason and time of the last retry (absent if the first attempt was also the last) |
+| `x-original-queue` | The consumer queue it came from |
 
 ## 7. Operational behaviour
 
@@ -201,5 +207,5 @@ recompute for validation.
 * [ ] Sends/validates `x-messaging-protocol-version: 1`; sends no library-specific headers.
 * [ ] Fetches contracts from the registry at startup; validates JSON Schema 2020-12 **with `format` assertion** (`uuid`, `date-time`).
 * [ ] Uses the topology names in section 4.
-* [ ] Implements the consumer pipeline and ACK rules of section 6, including `x-retry-count` and the error queue.
+* [ ] Implements the consumer pipeline and ACK rules of section 6, including `x-retry-count`, the delayed-retry wait queues (retry vectors in `conformance/retry`) and the error queue.
 * [ ] Behaves as described in section 7 on connection loss, startup and shutdown.

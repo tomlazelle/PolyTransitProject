@@ -5,3 +5,4 @@ export {
   ContractValidationError, PolyTransitError, PublishOutcomeUnknownError, PublishRejectedError, StartupError,
   TransportUnavailableError, UnroutableMessageError, type ValidationError,
 } from "./errors.js";
+export { RetrySchedule } from "./retry.js";

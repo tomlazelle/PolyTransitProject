@@ -1,0 +1,64 @@
+{
+  "description": "The delay never exceeds the maximum.",
+  "config": {
+    "maxAttempts": 8,
+    "initialDelaySeconds": 1,
+    "maxDelaySeconds": 5,
+    "backoffFactor": 2,
+    "jitter": false
+  },
+  "plan": [
+    {
+      "failedAttempt": 1,
+      "action": "retry",
+      "delayMs": 1000,
+      "queueSuffix": "._retry.1000"
+    },
+    {
+      "failedAttempt": 2,
+      "action": "retry",
+      "delayMs": 2000,
+      "queueSuffix": "._retry.2000"
+    },
+    {
+      "failedAttempt": 3,
+      "action": "retry",
+      "delayMs": 4000,
+      "queueSuffix": "._retry.4000"
+    },
+    {
+      "failedAttempt": 4,
+      "action": "retry",
+      "delayMs": 5000,
+      "queueSuffix": "._retry.5000"
+    },
+    {
+      "failedAttempt": 5,
+      "action": "retry",
+      "delayMs": 5000,
+      "queueSuffix": "._retry.5000"
+    },
+    {
+      "failedAttempt": 6,
+      "action": "retry",
+      "delayMs": 5000,
+      "queueSuffix": "._retry.5000"
+    },
+    {
+      "failedAttempt": 7,
+      "action": "retry",
+      "delayMs": 5000,
+      "queueSuffix": "._retry.5000"
+    },
+    {
+      "failedAttempt": 8,
+      "action": "error-queue"
+    }
+  ],
+  "tiersMs": [
+    1000,
+    2000,
+    4000,
+    5000
+  ]
+}

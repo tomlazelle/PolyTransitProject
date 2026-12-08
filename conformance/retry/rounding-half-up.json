@@ -1,0 +1,46 @@
+{
+  "description": "500ms x1.5: 500, 750, 1125, 1687.5 -> 1688 (round half up).",
+  "config": {
+    "maxAttempts": 5,
+    "initialDelaySeconds": 0.5,
+    "maxDelaySeconds": 60,
+    "backoffFactor": 1.5,
+    "jitter": false
+  },
+  "plan": [
+    {
+      "failedAttempt": 1,
+      "action": "retry",
+      "delayMs": 500,
+      "queueSuffix": "._retry.500"
+    },
+    {
+      "failedAttempt": 2,
+      "action": "retry",
+      "delayMs": 750,
+      "queueSuffix": "._retry.750"
+    },
+    {
+      "failedAttempt": 3,
+      "action": "retry",
+      "delayMs": 1125,
+      "queueSuffix": "._retry.1125"
+    },
+    {
+      "failedAttempt": 4,
+      "action": "retry",
+      "delayMs": 1688,
+      "queueSuffix": "._retry.1688"
+    },
+    {
+      "failedAttempt": 5,
+      "action": "error-queue"
+    }
+  ],
+  "tiersMs": [
+    500,
+    750,
+    1125,
+    1688
+  ]
+}

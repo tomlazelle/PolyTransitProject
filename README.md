@@ -149,8 +149,10 @@ Behaviour options (all also settable from configuration):
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `OnConsumerFailure` | `Retry` | `Retry` re-publishes a failed message with `x-retry-count` up to `MaxConsumerAttempts`, then moves it to `<queue>._error`; `Discard` drops it |
+| `OnConsumerFailure` | `Retry` | `Retry` parks a failed message in a wait queue, then redelivers it with `x-retry-count`, up to `MaxConsumerAttempts`, then moves it to `<queue>._error`; `Discard` drops it |
 | `MaxConsumerAttempts` | `5` | Total delivery attempts before the error queue |
+| `RetryInitialDelay` / `RetryMaxDelay` | `1s` / `1m` | Delay before the first retry and its cap. The wait happens in broker queues `<queue>._retry.<ms>` ([ADR 001](docs/adr/001-delayed-retry-topology.md)); `0` retries immediately |
+| `RetryBackoffFactor` / `RetryJitter` | `2.0` / `true` | Growth per retry; jitter waits the delay or half of it |
 | `StartupRetryTimeout` | `0` (fail fast) | Window in which an unreachable registry or broker is retried at startup |
 | `RabbitMq:ConsumerConcurrency` | `1` | Messages handled in parallel per queue |
 | `RabbitMq:PrefetchCount` | `16` | Unacknowledged deliveries per consumer |

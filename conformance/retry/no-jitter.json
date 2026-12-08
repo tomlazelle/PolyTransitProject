@@ -1,0 +1,46 @@
+{
+  "description": "Exponential ladder without jitter.",
+  "config": {
+    "maxAttempts": 5,
+    "initialDelaySeconds": 1,
+    "maxDelaySeconds": 60,
+    "backoffFactor": 2,
+    "jitter": false
+  },
+  "plan": [
+    {
+      "failedAttempt": 1,
+      "action": "retry",
+      "delayMs": 1000,
+      "queueSuffix": "._retry.1000"
+    },
+    {
+      "failedAttempt": 2,
+      "action": "retry",
+      "delayMs": 2000,
+      "queueSuffix": "._retry.2000"
+    },
+    {
+      "failedAttempt": 3,
+      "action": "retry",
+      "delayMs": 4000,
+      "queueSuffix": "._retry.4000"
+    },
+    {
+      "failedAttempt": 4,
+      "action": "retry",
+      "delayMs": 8000,
+      "queueSuffix": "._retry.8000"
+    },
+    {
+      "failedAttempt": 5,
+      "action": "error-queue"
+    }
+  ],
+  "tiersMs": [
+    1000,
+    2000,
+    4000,
+    8000
+  ]
+}

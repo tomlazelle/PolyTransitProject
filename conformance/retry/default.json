@@ -1,0 +1,63 @@
+{
+  "description": "Library defaults: 5 attempts, 1s initial, x2, 60s cap, jitter on.",
+  "config": {
+    "maxAttempts": 5,
+    "initialDelaySeconds": 1,
+    "maxDelaySeconds": 60,
+    "backoffFactor": 2,
+    "jitter": true
+  },
+  "plan": [
+    {
+      "failedAttempt": 1,
+      "action": "retry",
+      "delayMs": 1000,
+      "queueSuffix": "._retry.1000",
+      "jitteredDelayMs": {
+        "random<0.5": 1000,
+        "random>=0.5": 500
+      }
+    },
+    {
+      "failedAttempt": 2,
+      "action": "retry",
+      "delayMs": 2000,
+      "queueSuffix": "._retry.2000",
+      "jitteredDelayMs": {
+        "random<0.5": 2000,
+        "random>=0.5": 1000
+      }
+    },
+    {
+      "failedAttempt": 3,
+      "action": "retry",
+      "delayMs": 4000,
+      "queueSuffix": "._retry.4000",
+      "jitteredDelayMs": {
+        "random<0.5": 4000,
+        "random>=0.5": 2000
+      }
+    },
+    {
+      "failedAttempt": 4,
+      "action": "retry",
+      "delayMs": 8000,
+      "queueSuffix": "._retry.8000",
+      "jitteredDelayMs": {
+        "random<0.5": 8000,
+        "random>=0.5": 4000
+      }
+    },
+    {
+      "failedAttempt": 5,
+      "action": "error-queue"
+    }
+  ],
+  "tiersMs": [
+    500,
+    1000,
+    2000,
+    4000,
+    8000
+  ]
+}
