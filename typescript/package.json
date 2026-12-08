@@ -40,5 +40,14 @@
     "@types/node": "^22.0.0",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/tomlazelle/PolyTransitProject.git",
+    "directory": "typescript"
+  },
+  "homepage": "https://github.com/tomlazelle/PolyTransitProject#readme",
+  "bugs": {
+    "url": "https://github.com/tomlazelle/PolyTransitProject/issues"
   }
 }

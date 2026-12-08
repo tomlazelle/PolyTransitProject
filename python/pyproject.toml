@@ -24,6 +24,10 @@ dependencies = [
   "rfc3339-validator>=0.1.4",
 ]
 
+[project.urls]
+Homepage = "https://github.com/tomlazelle/PolyTransitProject"
+Issues = "https://github.com/tomlazelle/PolyTransitProject/issues"
+
 [project.optional-dependencies]
 test = ["pytest>=8", "pytest-asyncio>=0.24"]
 

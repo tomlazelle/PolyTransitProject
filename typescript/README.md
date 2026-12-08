@@ -1,6 +1,6 @@
 # polytransit (TypeScript / Node)
 
-TypeScript SDK for [PolyTransit](https://github.com/OWNER/REPO): contract-governed, language-neutral messaging over
+TypeScript SDK for [PolyTransit](https://github.com/tomlazelle/PolyTransitProject): contract-governed, language-neutral messaging over
 RabbitMQ. It speaks protocol v1 ([`docs/protocol.md`](../docs/protocol.md)) and passes the shared
 [`conformance/`](../conformance/README.md) suite, so it interoperates with the .NET and Python SDKs.
 
