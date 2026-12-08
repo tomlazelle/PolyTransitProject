@@ -32,6 +32,7 @@ public sealed class RabbitMqTransport(
     // Message ids the broker returned as unroutable (mandatory publishes). The basic.return arrives before the ack.
     private readonly ConcurrentDictionary<string, byte> _returned = new();
     private IChannel? _channel;
+    private RetrySchedule _retrySchedule = new(5, TimeSpan.Zero, TimeSpan.Zero, 1, false);
     private CancellationTokenSource? _stopping;
     private int _inFlight;
 
@@ -53,7 +54,7 @@ public sealed class RabbitMqTransport(
         _channel.BasicNacksAsync += (_, e) => OnConfirmAsync(e.DeliveryTag, e.Multiple, ack: false);
         _channel.BasicReturnAsync += (_, e) =>
         {
-            if (e.BasicProperties.MessageId is { } id) _returned[id] = 1;
+            if (e.BasicProperties.CorrelationId is { } id) _returned[id] = 1;
             return Task.CompletedTask;
         };
         // A lost channel will never deliver the outstanding confirms; fail them now instead of after the timeout.
@@ -144,12 +145,12 @@ public sealed class RabbitMqTransport(
             Headers = message.Headers.ToDictionary(h => h.Key, h => (object?)h.Value),
         };
         return PublishConfirmedAsync(RabbitMqTopology.ExchangeName(message.ContractName), string.Empty,
-            properties, message.Body, $"contract '{message.ContractName}'", cancellationToken);
+            properties, message.Body, $"contract '{message.ContractName}'", rabbitOptions.FailOnUnroutable, cancellationToken);
     }
 
     private async Task PublishConfirmedAsync(
         string exchange, string routingKey, BasicProperties properties, ReadOnlyMemory<byte> body,
-        string description, CancellationToken cancellationToken)
+        string description, bool mandatory, CancellationToken cancellationToken)
     {
         var channel = _channel ?? throw new InvalidOperationException("RabbitMQ transport has not been started.");
         if (!channel.IsOpen)
@@ -158,7 +159,10 @@ public sealed class RabbitMqTransport(
 
         TaskCompletionSource<bool> confirm = new(TaskCreationOptions.RunContinuationsAsynchronously);
         ulong sequence = 0;
-        var mandatory = rabbitOptions.FailOnUnroutable;
+        // A basic.return carries the properties back; a per-transfer AMQP correlation id (not the optional, possibly shared
+        // message id) lets a mandatory transfer find out reliably that it was returned as unroutable.
+        var transferId = mandatory ? Guid.NewGuid().ToString("N") : null;
+        if (transferId is not null) properties.CorrelationId = transferId;
 
         // The sequence number and the publish must be ordered together; the wait for the broker is not, so many
         // publishes can be in flight and confirmed together.
@@ -203,7 +207,7 @@ public sealed class RabbitMqTransport(
             _pendingConfirms.TryRemove(sequence, out _);
         }
 
-        if (mandatory && properties.MessageId is { } messageId && _returned.TryRemove(messageId, out _))
+        if (mandatory && transferId is not null && _returned.TryRemove(transferId, out _))
             throw new UnroutableMessageException(
                 $"RabbitMQ accepted the message for {description} but no queue is bound to its exchange (nobody is subscribed), so it was dropped.");
     }
@@ -232,6 +236,7 @@ public sealed class RabbitMqTransport(
 
     public async Task StartConsumingAsync(IReadOnlyCollection<ConsumerEndpoint> endpoints, CancellationToken cancellationToken)
     {
+        _retrySchedule = messagingOptions.CreateRetrySchedule();   // validates the retry settings before anything starts
         foreach (var endpoint in endpoints)
         {
             var contractName = endpoint.Contract.Name;
@@ -253,6 +258,19 @@ public sealed class RabbitMqTransport(
                 await channel.QueueDeclareAsync(q, durable: true, exclusive: false, autoDelete: false,
                     cancellationToken: cancellationToken);
             await channel.QueueBindAsync(queue, exchange, routingKey: string.Empty, cancellationToken: cancellationToken);
+            // One wait queue per retry delay: every message in it expires after exactly that long (no head-of-line blocking)
+            // and dead-letters through the default exchange straight back to the consumer queue.
+            foreach (var delayMs in _retrySchedule.Tiers())
+                await channel.QueueDeclareAsync(RabbitMqTopology.RetryQueueName(queue, delayMs), durable: true, exclusive: false,
+                    autoDelete: false, arguments: new Dictionary<string, object?>
+                    {
+                        ["x-queue-type"] = "quorum",                    // replicated; required for at-least-once dead-lettering
+                        ["x-dead-letter-strategy"] = "at-least-once",   // an expired message is not lost if the consumer queue's node is down
+                        ["x-overflow"] = "reject-publish",              // required by at-least-once dead-lettering
+                        ["x-message-ttl"] = delayMs,
+                        ["x-dead-letter-exchange"] = string.Empty,
+                        ["x-dead-letter-routing-key"] = queue,
+                    }, cancellationToken: cancellationToken);
             await channel.BasicQosAsync(0, rabbitOptions.PrefetchCount, global: false, cancellationToken);
             logger.LogInformation(
                 "Topology created: queue {Queue} bound to {Exchange}; invalid queue {InvalidQueue}; error queue {ErrorQueue}",
@@ -285,7 +303,7 @@ public sealed class RabbitMqTransport(
 
                 case InboundDisposition.Invalid:
                     // Preserve first, acknowledge second: if the move fails the original is requeued, never lost.
-                    await RepublishAsync(invalidQueue, delivery, new Dictionary<string, object?>
+                    await RepublishAsync(invalidQueue, queue, delivery, new Dictionary<string, object?>
                     {
                         [MessageHeaders.InvalidReason] = result.Reason ?? "invalid message",
                         [MessageHeaders.InvalidErrors] = JsonSerializer.Serialize(
@@ -298,16 +316,24 @@ public sealed class RabbitMqTransport(
                     break;
 
                 case InboundDisposition.Retry:
-                    // Redeliver to this queue's tail with an incremented attempt counter, then ack the original.
-                    await RepublishAsync(queue, delivery, new Dictionary<string, object?>
+                {
+                    // Wait in the broker, not here: copy to the wait queue for this attempt's delay (it dead-letters back to
+                    // the consumer queue when the delay is up), and only then acknowledge the original.
+                    var failedAttempt = ReadRetryCount(headers) + 1;
+                    var delayMs = _retrySchedule.DelayMs(failedAttempt);
+                    var target = delayMs == 0 ? queue : RabbitMqTopology.RetryQueueName(queue, delayMs);
+                    await RepublishAsync(target, queue, delivery, new Dictionary<string, object?>
                     {
-                        [MessageHeaders.RetryCount] = (ReadRetryCount(headers) + 1).ToString(),
+                        [MessageHeaders.RetryCount] = failedAttempt.ToString(),
+                        [MessageHeaders.RetryReason] = result.Reason ?? "consumer failed",
+                        [MessageHeaders.RetryTimestamp] = DateTimeOffset.UtcNow.ToString("O"),
                     }, stopping);
                     await channel.BasicAckAsync(delivery.DeliveryTag, multiple: false, stopping);
                     break;
+                }
 
                 case InboundDisposition.Fault:
-                    await RepublishAsync(errorQueue, delivery, new Dictionary<string, object?>
+                    await RepublishAsync(errorQueue, queue, delivery, new Dictionary<string, object?>
                     {
                         [MessageHeaders.ErrorReason] = result.Reason ?? "consumer failed",
                         [MessageHeaders.ErrorTimestamp] = DateTimeOffset.UtcNow.ToString("O"),
@@ -330,6 +356,8 @@ public sealed class RabbitMqTransport(
         {
             // Includes a connection lost mid-flight: the broker redelivers anything unacknowledged after recovery.
             logger.LogError(ex, "Failed to complete delivery from {Queue}; it will be redelivered", queue);
+            // Pause briefly before giving the message back so a broken retry/error queue cannot cause a hot redelivery loop.
+            try { await Task.Delay(TimeSpan.FromSeconds(1), stopping); } catch (OperationCanceledException) { }
             try { await channel.BasicNackAsync(delivery.DeliveryTag, multiple: false, requeue: true, CancellationToken.None); }
             catch (Exception nackEx) { logger.LogDebug(nackEx, "Could not nack delivery from {Queue} (channel is likely closed)", queue); }
         }
@@ -339,11 +367,19 @@ public sealed class RabbitMqTransport(
         }
     }
 
-    /// <summary>Publishes a confirmed copy to a queue (default exchange). Body and original headers are kept untouched.</summary>
+    /// <summary>
+    /// Publishes a confirmed copy to a queue (default exchange). The body and the application headers are kept untouched;
+    /// the broker's own dead-letter bookkeeping (<c>x-death</c>, <c>x-first-death-*</c>) is dropped because the framework's
+    /// <c>x-retry-*</c> headers replace it. Always <c>mandatory</c>: a missing target queue must fail the transfer (so the
+    /// original is given back), never silently drop the message.
+    /// </summary>
     private async Task RepublishAsync(
-        string targetQueue, BasicDeliverEventArgs delivery, Dictionary<string, object?> extraHeaders, CancellationToken ct)
+        string targetQueue, string originalQueue, BasicDeliverEventArgs delivery, Dictionary<string, object?> extraHeaders, CancellationToken ct)
     {
         var headers = new Dictionary<string, object?>(delivery.BasicProperties.Headers ?? new Dictionary<string, object?>());
+        foreach (var key in headers.Keys.Where(k => k == "x-death" || k.StartsWith("x-first-death-", StringComparison.Ordinal)).ToList())
+            headers.Remove(key);
+        headers[MessageHeaders.OriginalQueue] = originalQueue;
         foreach (var (key, value) in extraHeaders) headers[key] = value;
 
         var properties = new BasicProperties
@@ -354,7 +390,7 @@ public sealed class RabbitMqTransport(
             DeliveryMode = DeliveryModes.Persistent,
             Headers = headers,
         };
-        await PublishConfirmedAsync(string.Empty, targetQueue, properties, delivery.Body, $"queue '{targetQueue}'", ct);
+        await PublishConfirmedAsync(string.Empty, targetQueue, properties, delivery.Body, $"queue '{targetQueue}'", mandatory: true, ct);
     }
 
     private static int ReadRetryCount(IReadOnlyDictionary<string, string> headers) =>

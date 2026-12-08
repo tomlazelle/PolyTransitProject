@@ -34,3 +34,11 @@ attempt >= `maxAttempts`.
 
 Add a file and run every SDK's suite. A new case that only one SDK passes is a protocol ambiguity: fix
 `docs/protocol.md` first.
+
+## `retry/` – the retry schedule
+
+Each file gives a retry configuration, the expected action for every failed attempt (`retry` into the wait queue
+`<queue><queueSuffix>` after `delayMs`, `retry-immediate` back onto the consumer queue, or `error-queue` once attempts are
+exhausted), and `tiersMs`: the wait queues a consumer must declare at start. With jitter a retry waits either `delayMs` or half
+of it (random < 0.5 picks the full delay); both values must be in `tiersMs`. Rounding is half-up. See
+[ADR 001](../docs/adr/001-delayed-retry-topology.md).

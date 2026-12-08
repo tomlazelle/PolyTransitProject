@@ -15,3 +15,7 @@ def invalid_queue_name(queue: str) -> str:
 
 def error_queue_name(queue: str) -> str:
     return f"{queue}._error"
+
+
+def retry_queue_name(queue: str, delay_ms: int) -> str:
+    return f"{queue}._retry.{delay_ms}"

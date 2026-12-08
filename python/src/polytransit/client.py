@@ -18,7 +18,7 @@ from . import topology
 from .contracts import Contract, ContractIdentity, SchemaValidator
 from .envelope import (
     H_CONTRACT_VERSION, H_ERROR_CONSUMER, H_ERROR_REASON, H_ERROR_TIMESTAMP, H_INVALID_CONSUMER, H_INVALID_ERRORS,
-    H_INVALID_REASON, H_INVALID_TIMESTAMP, H_MESSAGE_ID, H_MESSAGE_TYPE, H_PROTOCOL, H_RETRY_COUNT, H_SOURCE,
+    H_INVALID_REASON, H_INVALID_TIMESTAMP, H_MESSAGE_ID, H_MESSAGE_TYPE, H_ORIGINAL_QUEUE, H_PROTOCOL, H_RETRY_COUNT, H_RETRY_REASON, H_RETRY_TIMESTAMP, H_SOURCE,
     PROTOCOL_VERSION,
 )
 from .errors import (
@@ -27,6 +27,7 @@ from .errors import (
 )
 from .pipeline import ConsumerPipeline, Disposition, Handler, read_retry_count
 from .registry import RegistryClient
+from .retry import RetrySchedule
 
 log = logging.getLogger("polytransit")
 
@@ -69,6 +70,10 @@ class Messaging:
         shutdown_timeout: float = 30.0,
         confirm_timeout: float = 30.0,
         fail_on_unroutable: bool = False,
+        retry_initial_delay: float = 1.0,
+        retry_max_delay: float = 60.0,
+        retry_backoff_factor: float = 2.0,
+        retry_jitter: bool = True,
     ):
         if not application_name or not application_name.strip():
             raise ValueError("application_name is required")
@@ -76,6 +81,9 @@ class Messaging:
         self._registry_url, self._amqp_url = registry_url, amqp_url
         self._prefetch, self._max_attempts, self._discard = prefetch, max_consumer_attempts, discard_on_failure
         self._startup_retry, self._shutdown_timeout = startup_retry_timeout, shutdown_timeout
+        # Delay before each retry, waited out inside the broker (docs/adr/001): initial * factor^(n-1), capped, optional jitter.
+        # retry_initial_delay=0 redelivers immediately.
+        self._schedule = RetrySchedule(max_consumer_attempts, retry_initial_delay, retry_max_delay, retry_backoff_factor, retry_jitter)
         # confirm_timeout: how long publish() waits for the broker's confirm before the outcome is "unknown".
         # fail_on_unroutable: raise UnroutableMessageError when no queue is bound to the contract's exchange. Off by default:
         # with publish/subscribe, having no subscriber yet is normal and the broker silently drops the message.
@@ -170,6 +178,10 @@ class Messaging:
         for q in (queue_name, topology.invalid_queue_name(queue_name), topology.error_queue_name(queue_name)):
             queues[q] = await self._channel.declare_queue(q, durable=True)
         await queues[queue_name].bind(exchange, routing_key="")
+        for delay_ms in self._schedule.tiers():   # one uniform-TTL wait queue per delay; expiry dead-letters back to the consumer queue
+            await self._channel.declare_queue(topology.retry_queue_name(queue_name, delay_ms), durable=True, arguments={
+                "x-queue-type": "quorum", "x-dead-letter-strategy": "at-least-once", "x-overflow": "reject-publish",
+                "x-message-ttl": delay_ms, "x-dead-letter-exchange": "", "x-dead-letter-routing-key": queue_name})
         pipeline = ConsumerPipeline(self._contracts[identity], handler, self._max_attempts, self._discard)
 
         async def on_message(message: AbstractIncomingMessage) -> None:
@@ -197,34 +209,48 @@ class Messaging:
                         H_INVALID_ERRORS: json.dumps([{"path": e.path, "message": e.message} for e in result.errors], ensure_ascii=False),
                         H_INVALID_TIMESTAMP: _utc_now(),
                         H_INVALID_CONSUMER: self.application_name,
-                    })
+                    }, queue_name)
                     await message.ack()
                 case Disposition.RETRY:
-                    await self._republish(queue_name, message, {H_RETRY_COUNT: str(read_retry_count(headers) + 1)})
+                    failed = read_retry_count(headers) + 1
+                    delay_ms = self._schedule.delay_ms(failed)
+                    await self._republish(queue_name if delay_ms == 0 else topology.retry_queue_name(queue_name, delay_ms),
+                                          message, {
+                        H_RETRY_COUNT: str(failed),
+                        H_RETRY_REASON: result.reason or "consumer failed",
+                        H_RETRY_TIMESTAMP: _utc_now(),
+                    }, queue_name)
                     await message.ack()
                 case Disposition.FAULT:
                     await self._republish(topology.error_queue_name(queue_name), message, {
                         H_ERROR_REASON: result.reason or "consumer failed",
                         H_ERROR_TIMESTAMP: _utc_now(),
                         H_ERROR_CONSUMER: self.application_name,
-                    })
+                    }, queue_name)
                     await message.ack()
                 case Disposition.DISCARD:
                     await message.reject(requeue=False)
         except Exception:  # noqa: BLE001 - never lose a message: give it back to the broker
             log.exception("Could not settle message; requeueing")
+            await asyncio.sleep(1.0)   # avoid a hot redelivery loop when the retry/error queue is broken
             try:
                 await message.nack(requeue=True)
             except Exception:  # noqa: BLE001 - connection is gone; the broker redelivers on its own
                 pass
 
-    async def _republish(self, queue: str, original: AbstractIncomingMessage, extra: dict[str, str]) -> None:
+    async def _republish(self, queue: str, original: AbstractIncomingMessage, extra: dict[str, str], original_queue: str) -> None:
+        """Confirmed, mandatory copy via the default exchange: a missing target queue fails (original is requeued), never drops.
+        The broker's own x-death bookkeeping is dropped; x-retry-* replaces it."""
         assert self._channel is not None
-        headers = {**(original.headers or {}), **extra}
-        await self._channel.default_exchange.publish(
+        headers = {k: v for k, v in (original.headers or {}).items() if k != "x-death" and not k.startswith("x-first-death-")}
+        headers[H_ORIGINAL_QUEUE] = original_queue
+        headers.update(extra)
+        result = await self._channel.default_exchange.publish(
             aio_pika.Message(original.body, content_type=original.content_type, message_id=original.message_id,
                              delivery_mode=aio_pika.DeliveryMode.PERSISTENT, headers=headers),
-            routing_key=queue)
+            routing_key=queue, mandatory=True)
+        if isinstance(result, DeliveredMessage):   # a basic.return instead of a plain ack: the queue does not exist
+            raise RuntimeError(f"queue '{queue}' does not exist (message returned)")
 
     async def _close_transport(self) -> None:
         self._ready = False

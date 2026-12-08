@@ -13,6 +13,10 @@ public static class MessageHeaders
 
     // Retry bookkeeping and the error store (consumer threw too many times). Original headers are always kept.
     public const string RetryCount = "x-retry-count";
+    public const string RetryReason = "x-retry-reason";
+    public const string RetryTimestamp = "x-retry-timestamp";
+    /// <summary>The consumer queue a message was originally delivered to; set on every copy moved to a retry, error or invalid queue.</summary>
+    public const string OriginalQueue = "x-original-queue";
     public const string ErrorReason = "x-error-reason";
     public const string ErrorTimestamp = "x-error-timestamp";
     public const string ErrorConsumer = "x-error-consumer";

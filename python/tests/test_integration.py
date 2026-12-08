@@ -128,6 +128,64 @@ async def test_failing_handler_is_retried_then_moved_to_error_queue():
     assert h["x-retry-count"] == "2" and h["x-error-consumer"] == app and "x-error-reason" in h
 
 
+async def test_retry_waits_in_the_broker_for_the_configured_delay():
+    app = _app()
+    times = []
+
+    async def handler(ctx):
+        times.append(asyncio.get_running_loop().time())
+        if len(times) == 1:
+            raise RuntimeError("boom")
+
+    m = Messaging(app, registry_url=REGISTRY, amqp_url=AMQP, retry_initial_delay=1.5, retry_max_delay=1.5, retry_jitter=False)
+    m.publishes(SUBMITTED)
+    m.consumes(SUBMITTED, handler)
+    async with m:
+        await m.publish("orders.order-submitted", _order())
+        assert await _wait(lambda: len(times) >= 2, timeout=15)
+    assert times[1] - times[0] >= 1.4
+
+
+async def test_exhausted_message_keeps_origin_and_retry_metadata():
+    app = _app()
+
+    async def handler(ctx):
+        raise RuntimeError("boom")
+
+    m = Messaging(app, registry_url=REGISTRY, amqp_url=AMQP, max_consumer_attempts=2, retry_initial_delay=0.2, retry_max_delay=0.2, retry_jitter=False)
+    m.publishes(SUBMITTED)
+    m.consumes(SUBMITTED, handler)
+    async with m:
+        await m.publish("orders.order-submitted", _order())
+        assert await _wait(lambda: False, timeout=2.5) is False
+    errors = await _queue_messages(f"{app}.orders.order-submitted._error")
+    assert len(errors) == 1
+    h = errors[0].headers
+    assert h["x-original-queue"] == f"{app}.orders.order-submitted" and h["x-retry-count"] == "1"
+    assert "x-retry-reason" in h and "x-retry-timestamp" in h and "x-death" not in h
+
+
+async def test_missing_wait_queue_never_loses_the_message():
+    app = _app()
+    calls = []
+
+    async def handler(ctx):
+        calls.append(1)
+        raise RuntimeError("boom")
+
+    m = Messaging(app, registry_url=REGISTRY, amqp_url=AMQP, retry_initial_delay=0.3, retry_max_delay=0.3, retry_jitter=False)
+    m.publishes(SUBMITTED)
+    m.consumes(SUBMITTED, handler)
+    async with m:
+        conn = await aio_pika.connect_robust(AMQP)
+        async with conn:
+            ch = await conn.channel()
+            await ch.queue_delete(f"{app}.orders.order-submitted._retry.300")
+        await m.publish("orders.order-submitted", _order())
+        assert await _wait(lambda: len(calls) >= 2, timeout=10)   # the unroutable transfer failed, the original came back
+    assert await _queue_messages(f"{app}.orders.order-submitted._error") == []
+
+
 async def test_invalid_inbound_goes_to_invalid_queue_and_handler_is_not_called():
     app = _app()
     called = []

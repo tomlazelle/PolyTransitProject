@@ -10,6 +10,7 @@ import {
 import { ConsumerPipeline, readRetryCount, type Handler } from "./pipeline.js";
 import { RegistryClient } from "./registry.js";
 import * as topology from "./topology.js";
+import { RetrySchedule } from "./retry.js";
 
 export interface MessagingOptions {
   applicationName: string;
@@ -19,6 +20,14 @@ export interface MessagingOptions {
   prefetch?: number;
   /** Total delivery attempts before the error queue. Default 5. */
   maxConsumerAttempts?: number;
+  /** Delay before the first retry, waited out inside the broker (ms). 0 = redeliver immediately. Default 1000. */
+  retryInitialDelayMs?: number;
+  /** Cap for the retry delay (ms). Default 60000. */
+  retryMaxDelayMs?: number;
+  /** Multiplier applied to the delay on each further retry. Default 2. */
+  retryBackoffFactor?: number;
+  /** Wait either the delay or half of it, to spread out retries. Default true. */
+  retryJitter?: boolean;
   /** Drop failing messages instead of retrying them. Default false. */
   discardOnFailure?: boolean;
   /** Window (ms) in which an unreachable registry or broker is retried at startup. Default 0 (fail fast). */
@@ -93,12 +102,19 @@ export class Messaging {
       prefetch: options.prefetch ?? 16,
       maxConsumerAttempts: options.maxConsumerAttempts ?? 5,
       discardOnFailure: options.discardOnFailure ?? false,
+      retryInitialDelayMs: options.retryInitialDelayMs ?? 1_000,
+      retryMaxDelayMs: options.retryMaxDelayMs ?? 60_000,
+      retryBackoffFactor: options.retryBackoffFactor ?? 2,
+      retryJitter: options.retryJitter ?? true,
       startupRetryTimeoutMs: options.startupRetryTimeoutMs ?? 0,
       shutdownTimeoutMs: options.shutdownTimeoutMs ?? 30_000,
       networkRecoveryIntervalMs: options.networkRecoveryIntervalMs ?? 1_000,
       confirmTimeoutMs: options.confirmTimeoutMs ?? 30_000,
       failOnUnroutable: options.failOnUnroutable ?? false,
     };
+    this.schedule = new RetrySchedule(
+      this.o.maxConsumerAttempts, this.o.retryInitialDelayMs / 1000, this.o.retryMaxDelayMs / 1000, this.o.retryBackoffFactor, this.o.retryJitter,
+    );
   }
 
   // -- declaration -----------------------------------------------------------------------------------------
@@ -189,7 +205,7 @@ export class Messaging {
     const ch = await model.createConfirmChannel();
     ch.on("error", (e: Error) => this.log.warn(`RabbitMQ channel error: ${e.message}`));
     ch.on("return", (msg) => {
-      if (msg.properties.messageId) this.returned.add(msg.properties.messageId);
+      if (msg.properties.correlationId) this.returned.add(msg.properties.correlationId);
     });
     await ch.prefetch(this.o.prefetch);
     for (const id of this.pubs.values()) await ch.assertExchange(topology.exchangeName(id.name), "fanout", { durable: true });
@@ -199,12 +215,23 @@ export class Messaging {
     this.connected = true;
   }
 
+  private readonly schedule: RetrySchedule;
+
   private async startConsumer(ch: ConfirmChannel, identity: ContractIdentity, handler: Handler): Promise<void> {
     const exchange = topology.exchangeName(identity.name);
     const queue = topology.queueName(this.o.applicationName, identity.name);
     await ch.assertExchange(exchange, "fanout", { durable: true });
     for (const q of [queue, topology.invalidQueueName(queue), topology.errorQueueName(queue)]) await ch.assertQueue(q, { durable: true });
     await ch.bindQueue(queue, exchange, "");
+    // One uniform-TTL wait queue per retry delay; expiry dead-letters back to the consumer queue (docs/adr/001).
+    for (const delayMs of this.schedule.tiers()) {
+      await ch.assertQueue(topology.retryQueueName(queue, delayMs), {
+        durable: true,
+        arguments: {
+          "x-queue-type": "quorum", "x-dead-letter-strategy": "at-least-once", "x-overflow": "reject-publish",
+          "x-message-ttl": delayMs, "x-dead-letter-exchange": "", "x-dead-letter-routing-key": queue },
+      });
+    }
 
     const pipeline = new ConsumerPipeline(
       this.contracts.get(identity.toString())!, handler, this.o.maxConsumerAttempts, this.o.discardOnFailure,
@@ -227,7 +254,7 @@ export class Messaging {
           ch.ack(msg);
           break;
         case "invalid":
-          await this.republish(ch, topology.invalidQueueName(queue), msg, {
+          await this.republish(ch, topology.invalidQueueName(queue), queue, msg, {
             [H.invalidReason]: result.reason ?? "invalid message",
             [H.invalidErrors]: JSON.stringify(result.errors.map((e) => ({ path: e.path, message: e.message }))),
             [H.invalidTimestamp]: utcNow(),
@@ -236,11 +263,19 @@ export class Messaging {
           ch.ack(msg);
           break;
         case "retry":
-          await this.republish(ch, queue, msg, { [H.retryCount]: String(readRetryCount(headers) + 1) });
+        {
+          const failed = readRetryCount(headers) + 1;
+          const delayMs = this.schedule.delayMs(failed);
+          await this.republish(ch, delayMs === 0 ? queue : topology.retryQueueName(queue, delayMs), queue, msg, {
+            [H.retryCount]: String(failed),
+            [H.retryReason]: result.reason ?? "consumer failed",
+            [H.retryTimestamp]: utcNow(),
+          });
+        }
           ch.ack(msg);
           break;
         case "fault":
-          await this.republish(ch, topology.errorQueueName(queue), msg, {
+          await this.republish(ch, topology.errorQueueName(queue), queue, msg, {
             [H.errorReason]: result.reason ?? "consumer failed",
             [H.errorTimestamp]: utcNow(),
             [H.errorConsumer]: this.o.applicationName,
@@ -254,6 +289,7 @@ export class Messaging {
     } catch (ex) {
       // Never lose a message: give it back to the broker. If the channel is gone the broker redelivers anyway.
       this.log.error(`Could not settle message; requeueing: ${(ex as Error).message}`);
+      await new Promise((r) => setTimeout(r, 1000)); // avoid a hot redelivery loop when the retry/error queue is broken
       try {
         ch.nack(msg, false, true);
       } catch {
@@ -262,13 +298,25 @@ export class Messaging {
     }
   }
 
-  private republish(ch: ConfirmChannel, queue: string, original: ConsumeMessage, extra: Record<string, string>): Promise<void> {
+  /**
+   * Confirmed, mandatory copy via the default exchange: a missing target queue fails (the original is requeued), never drops.
+   * The broker's own x-death bookkeeping is dropped; x-retry-* replaces it.
+   */
+  private republish(ch: ConfirmChannel, queue: string, originalQueue: string, original: ConsumeMessage, extra: Record<string, string>): Promise<void> {
     const p = original.properties;
-    return new Promise((resolve, reject) => {
+    const headers: Record<string, unknown> = { ...p.headers };
+    for (const k of Object.keys(headers)) if (k === "x-death" || k.startsWith("x-first-death-")) delete headers[k];
+    Object.assign(headers, { [H.originalQueue]: originalQueue }, extra);
+    const transferId = randomUUID();   // returns carry the properties back; correlate per transfer, not by the optional message id
+    return new Promise<void>((resolve, reject) => {
       ch.sendToQueue(
         queue, original.content,
-        { contentType: p.contentType, messageId: p.messageId, persistent: true, headers: { ...p.headers, ...extra } },
-        (err) => (err ? reject(err) : resolve()),
+        { contentType: p.contentType, messageId: p.messageId, correlationId: transferId, persistent: true, mandatory: true, headers },
+        (err) => {
+          if (err) return reject(err);
+          if (this.returned.delete(transferId)) return reject(new Error(`queue '${queue}' does not exist (message returned)`));
+          resolve();
+        },
       );
     });
   }
@@ -348,7 +396,8 @@ export class Messaging {
     const mandatory = this.o.failOnUnroutable;
     const exchange = topology.exchangeName(identity.name);
     const content = Buffer.from(JSON.stringify(envelope), "utf8");
-    const props = { contentType: "application/json", messageId, persistent: true, headers, mandatory };
+    const transferId = randomUUID();
+    const props = { contentType: "application/json", messageId, correlationId: transferId, persistent: true, headers, mandatory };
 
     let timer: NodeJS.Timeout | undefined;
     let onAbort: (() => void) | undefined;
@@ -385,7 +434,7 @@ export class Messaging {
       clearTimeout(timer);
       if (onAbort) opts.signal?.removeEventListener("abort", onAbort);
     }
-    if (mandatory && this.returned.delete(messageId))
+    if (mandatory && this.returned.delete(transferId))
       throw new UnroutableMessageError(
         `RabbitMQ accepted the message for ${identity} but no queue is bound to its exchange (nobody is subscribed), so it was dropped.`,
       );

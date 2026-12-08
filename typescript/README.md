@@ -26,7 +26,7 @@ await m.stop(); // lets in-flight handlers finish
 
 Payloads are validated locally against the contract (JSON Schema 2020-12, `format` asserted) before publishing, and
 inbound messages are validated before your handler runs. Invalid messages go to `<queue>._invalid`; a handler that
-throws is retried (`x-retry-count`) up to `maxConsumerAttempts`, then moved to `<queue>._error`. The broker connection
+throws is retried after a delay (`retryInitialDelayMs`, `retryMaxDelayMs`, `retryBackoffFactor`, `retryJitter`; `x-retry-count`) up to `maxConsumerAttempts`, then moved to `<queue>._error`. The broker connection
 recovers automatically (amqplib recovery); `m.isReady` is false while it is down.
 
 Publishing is at-least-once: a resolved `publish()` means the broker confirmed it. Failures are typed (`TransportUnavailableError` = not sent, `PublishRejectedError`, `UnroutableMessageError` with `failOnUnroutable: true`, `PublishOutcomeUnknownError` = sent but unconfirmed, retrying may duplicate). Pass `{ signal }` to cancel. See [`docs/delivery-semantics.md`](../docs/delivery-semantics.md).

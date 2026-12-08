@@ -26,7 +26,7 @@ asyncio.run(main())
 
 Payloads are validated locally against the contract (JSON Schema 2020-12, `format` asserted) before publishing, and
 inbound messages are validated before your handler runs. Invalid messages go to `<queue>._invalid`; a handler that keeps
-raising is retried (`x-retry-count`) up to `max_consumer_attempts`, then moved to `<queue>._error`.
+raising is retried after a delay (`retry_initial_delay`, `retry_max_delay`, `retry_backoff_factor`, `retry_jitter`; `x-retry-count`) up to `max_consumer_attempts`, then moved to `<queue>._error`.
 
 Publishing is at-least-once: a returned `publish()` means the broker confirmed it. Failures are typed (`TransportUnavailableError` = not sent, `PublishRejectedError`, `UnroutableMessageError` with `fail_on_unroutable=True`, `PublishOutcomeUnknownError` = sent but unconfirmed, retrying may duplicate). See [`docs/delivery-semantics.md`](../docs/delivery-semantics.md).
 

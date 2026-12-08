@@ -37,6 +37,25 @@ public sealed class MessagingOptions
     public int MaxConsumerAttempts { get; set; } = 5;
 
     /// <summary>
+    /// How long to wait before the first retry of a failing message. The wait happens in the broker (a TTL queue that
+    /// dead-letters back), not in the process. <c>TimeSpan.Zero</c> redelivers immediately.
+    /// </summary>
+    public TimeSpan RetryInitialDelay { get; set; } = TimeSpan.FromSeconds(1);
+
+    /// <summary>The longest wait between retries (the exponential backoff is capped here).</summary>
+    public TimeSpan RetryMaxDelay { get; set; } = TimeSpan.FromMinutes(1);
+
+    /// <summary>Multiplier applied to the delay after each failed attempt.</summary>
+    public double RetryBackoffFactor { get; set; } = 2.0;
+
+    /// <summary>Spread retries: each waits either its full delay or half of it, chosen at random (avoids synchronized retry storms).</summary>
+    public bool RetryJitter { get; set; } = true;
+
+    /// <summary>The configured retry policy. Validates the settings.</summary>
+    public PolyTransit.Transport.RetrySchedule CreateRetrySchedule() =>
+        new(MaxConsumerAttempts, RetryInitialDelay, RetryMaxDelay, RetryBackoffFactor, RetryJitter);
+
+    /// <summary>
     /// How long startup keeps retrying when the registry or broker is not reachable yet (for example while containers
     /// boot). Zero (the default) fails immediately. Only transient unavailability is retried; a missing contract or an
     /// invalid schema always fails at once.

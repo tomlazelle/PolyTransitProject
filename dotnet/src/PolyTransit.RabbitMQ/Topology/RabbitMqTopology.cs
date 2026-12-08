@@ -16,6 +16,12 @@ public static class RabbitMqTopology
     /// <summary><c>&lt;consumer-queue&gt;._error</c>: messages whose consumer kept throwing.</summary>
     public static string ErrorQueueName(string queueName) => queueName + ErrorQueueSuffix;
 
+    /// <summary>
+    /// <c>&lt;consumer-queue&gt;._retry.&lt;delay-ms&gt;</c>: a wait queue whose messages all expire after exactly that delay and
+    /// dead-letter back to the consumer queue. One queue per distinct delay, so expiry order equals arrival order.
+    /// </summary>
+    public static string RetryQueueName(string queueName, long delayMs) => $"{queueName}._retry.{delayMs}";
+
     /// <summary><c>&lt;consumer-queue&gt;._invalid</c></summary>
     public static string InvalidQueueName(string queueName) => queueName + InvalidQueueSuffix;
 }

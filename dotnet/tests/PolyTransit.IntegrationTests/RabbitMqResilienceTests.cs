@@ -273,6 +273,26 @@ public class RabbitMqResilienceTests(TestRegistry registry, RabbitMqFixture rabb
     }
 
     [Fact]
+    public async Task Retries_wait_in_the_broker_for_the_configured_delay_and_the_message_comes_back_unchanged()
+    {
+        var received = new Received { FailFirst = 1 };
+        var consumer = await ConsumerAsync(received, options: o =>
+        {
+            o.RetryInitialDelay = TimeSpan.FromSeconds(2);
+            o.RetryMaxDelay = TimeSpan.FromSeconds(2);
+            o.RetryJitter = false;
+        });
+        var started = DateTimeOffset.UtcNow;
+
+        await Raw.PublishAsync(_raw, Contract, Raw.ValidEnvelope(), Raw.Headers());
+
+        Assert.True(await Raw.UntilAsync(() => received.Messages.Count == 1, TimeSpan.FromSeconds(15)));
+        Assert.True(DateTimeOffset.UtcNow - started >= TimeSpan.FromSeconds(1.8), "the retry must not arrive before the delay");
+        Assert.Equal(2, received.Attempts);
+        Assert.Equal(0u, await CountAsync($"{consumer.Name}.{Contract}._retry.2000"));
+    }
+
+    [Fact]
     public async Task A_message_that_fails_twice_then_succeeds_is_delivered_once_with_no_error_queue_entry()
     {
         var received = new Received { FailFirst = 2 };

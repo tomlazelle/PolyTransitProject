@@ -1,0 +1,32 @@
+{
+  "description": "Initial delay 0: legacy immediate redelivery, no wait queues.",
+  "config": {
+    "maxAttempts": 4,
+    "initialDelaySeconds": 0,
+    "maxDelaySeconds": 0,
+    "backoffFactor": 2,
+    "jitter": false
+  },
+  "plan": [
+    {
+      "failedAttempt": 1,
+      "action": "retry-immediate",
+      "delayMs": 0
+    },
+    {
+      "failedAttempt": 2,
+      "action": "retry-immediate",
+      "delayMs": 0
+    },
+    {
+      "failedAttempt": 3,
+      "action": "retry-immediate",
+      "delayMs": 0
+    },
+    {
+      "failedAttempt": 4,
+      "action": "error-queue"
+    }
+  ],
+  "tiersMs": []
+}

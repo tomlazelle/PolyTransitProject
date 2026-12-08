@@ -87,6 +87,7 @@ What happens to a message in each failure, for all three SDKs (all behaviours ar
 | Cancelled before the send | Not sent | No |
 | Cancelled while waiting for the confirm | **May be accepted** | Yes, if you retry |
 | Broker restarts after the confirm | Kept (persistent message, durable queue) | No |
+| Consumer handler fails | Parked in `<queue>._retry.<delay>` for an exponentially growing delay, then redelivered; after the last attempt in `_error` | Yes (at-least-once) |
 | No queue bound (nobody subscribed) | Dropped by the broker (error only if `FailOnUnroutable`) | No |
 | Handler throws | Re-published with `x-retry-count + 1`, up to the limit, then moved to the error queue | Yes (same `messageId`) |
 | Consumer crashes mid-handler | Redelivered by the broker | Yes (same `messageId`) |

@@ -129,6 +129,49 @@ describe.skipIf(!enabled)("integration (real RabbitMQ)", () => {
     expect(h["x-error-reason"]).toBeTruthy();
   });
 
+  it("retry waits in the broker for the configured delay", async () => {
+    const name = app();
+    const times: number[] = [];
+    const m = make(name, { retryInitialDelayMs: 1500, retryMaxDelayMs: 1500, retryJitter: false });
+    m.publishes(SUBMITTED);
+    m.consumes(SUBMITTED, () => {
+      times.push(Date.now());
+      if (times.length === 1) throw new Error("boom");
+    });
+    await m.start();
+    try {
+      await m.publish(NAME, order());
+      expect(await until(() => times.length >= 2)).toBe(true);
+    } finally {
+      await m.stop();
+    }
+    expect(times[1]! - times[0]!).toBeGreaterThanOrEqual(1400);
+  });
+
+  it("an exhausted message keeps its origin and retry metadata", async () => {
+    const name = app();
+    const m = make(name, { maxConsumerAttempts: 2, retryInitialDelayMs: 200, retryMaxDelayMs: 200, retryJitter: false });
+    m.publishes(SUBMITTED);
+    m.consumes(SUBMITTED, () => {
+      throw new Error("boom");
+    });
+    await m.start();
+    try {
+      await m.publish(NAME, order());
+      await new Promise((r) => setTimeout(r, 2500));
+    } finally {
+      await m.stop();
+    }
+    const errors = await drain(`${name}.${NAME}._error`);
+    expect(errors).toHaveLength(1);
+    const h = errors[0]!.properties.headers!;
+    expect(h["x-original-queue"]).toBe(`${name}.${NAME}`);
+    expect(h["x-retry-count"]).toBe("1");
+    expect(h["x-retry-reason"]).toBeTruthy();
+    expect(h["x-retry-timestamp"]).toBeTruthy();
+    expect(h["x-death"]).toBeUndefined();
+  });
+
   it("invalid inbound goes to the invalid queue and the handler is not called", async () => {
     const name = app();
     let called = 0;

@@ -1,0 +1,17 @@
+{
+  "description": "One attempt: nothing is ever retried, no wait queues.",
+  "config": {
+    "maxAttempts": 1,
+    "initialDelaySeconds": 1,
+    "maxDelaySeconds": 60,
+    "backoffFactor": 2,
+    "jitter": true
+  },
+  "plan": [
+    {
+      "failedAttempt": 1,
+      "action": "error-queue"
+    }
+  ],
+  "tiersMs": []
+}
