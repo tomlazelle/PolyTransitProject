@@ -1,0 +1,293 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import random
+import uuid
+from datetime import datetime, timezone
+from typing import Any
+
+import aio_pika
+import aiormq
+import httpx
+from aio_pika.abc import AbstractIncomingMessage
+
+from . import topology
+from .contracts import Contract, ContractIdentity, SchemaValidator
+from .envelope import (
+    H_CONTRACT_VERSION, H_ERROR_CONSUMER, H_ERROR_REASON, H_ERROR_TIMESTAMP, H_INVALID_CONSUMER, H_INVALID_ERRORS,
+    H_INVALID_REASON, H_INVALID_TIMESTAMP, H_MESSAGE_ID, H_MESSAGE_TYPE, H_PROTOCOL, H_RETRY_COUNT, H_SOURCE,
+    PROTOCOL_VERSION,
+)
+from .errors import ContractValidationError, StartupError, TransportUnavailableError
+from .pipeline import ConsumerPipeline, Disposition, Handler, read_retry_count
+from .registry import RegistryClient
+
+log = logging.getLogger("polytransit")
+
+_TRANSIENT = (aiormq.exceptions.AMQPConnectionError, ConnectionError, OSError, asyncio.TimeoutError, httpx.TransportError)
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def _normalize_headers(raw: Any) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for k, v in (raw or {}).items():
+        if v is None:
+            continue
+        out[str(k)] = v.decode("utf-8", "replace") if isinstance(v, (bytes, bytearray)) else str(v)
+    return out
+
+
+class Messaging:
+    """One application's connection to the framework.
+
+    >>> m = Messaging("py-app", registry_url="http://localhost:5050", amqp_url="amqp://guest:guest@localhost/")
+    >>> m.publishes("orders.order-submitted:1.0")
+    >>> m.consumes("orders.order-submitted:1.0", handler)
+    >>> async with m:
+    ...     await m.publish("orders.order-submitted", {...})
+    """
+
+    def __init__(
+        self,
+        application_name: str,
+        *,
+        registry_url: str,
+        amqp_url: str,
+        prefetch: int = 16,
+        max_consumer_attempts: int = 5,
+        discard_on_failure: bool = False,
+        startup_retry_timeout: float = 0.0,
+        shutdown_timeout: float = 30.0,
+    ):
+        if not application_name or not application_name.strip():
+            raise ValueError("application_name is required")
+        self.application_name = application_name
+        self._registry_url, self._amqp_url = registry_url, amqp_url
+        self._prefetch, self._max_attempts, self._discard = prefetch, max_consumer_attempts, discard_on_failure
+        self._startup_retry, self._shutdown_timeout = startup_retry_timeout, shutdown_timeout
+        self._publishes: dict[str, ContractIdentity] = {}
+        self._consumes: list[tuple[ContractIdentity, Handler]] = []
+        self._contracts: dict[ContractIdentity, Contract] = {}
+        self._connection: aio_pika.abc.AbstractRobustConnection | None = None
+        self._channel: aio_pika.abc.AbstractRobustChannel | None = None
+        self._consumer_tags: list[tuple[aio_pika.abc.AbstractQueue, str]] = []
+        self._inflight: set[asyncio.Task[None]] = set()
+        self._ready = False
+
+    # -- declaration ----------------------------------------------------------------------------------------
+    def publishes(self, contract: str) -> None:
+        identity = ContractIdentity.parse(contract)
+        existing = self._publishes.get(identity.name)
+        if existing and existing != identity:
+            raise ValueError(f"{identity.name} is already registered for publishing as version {existing.version}.")
+        self._publishes[identity.name] = identity
+
+    def consumes(self, contract: str, handler: Handler) -> None:
+        identity = ContractIdentity.parse(contract)
+        if any(i.name == identity.name for i, _ in self._consumes):
+            raise ValueError(f"{identity.name} already has a consumer in this application.")
+        self._consumes.append((identity, handler))
+
+    @property
+    def is_ready(self) -> bool:
+        return self._ready and self._connection is not None and not self._connection.is_closed
+
+    # -- lifecycle ------------------------------------------------------------------------------------------
+    async def start(self) -> None:
+        deadline = asyncio.get_running_loop().time() + self._startup_retry
+        delay = 0.5
+        while True:
+            try:
+                await self._start_once()
+                return
+            except StartupError as ex:
+                if not isinstance(ex.__cause__, _TRANSIENT) or asyncio.get_running_loop().time() >= deadline:
+                    await self._close_transport()
+                    raise
+                wait = min(delay, 10.0) * (0.5 + random.random())
+                log.warning("Startup dependency unavailable (%s); retrying in %.1fs", ex, wait)
+                await self._close_transport()
+                await asyncio.sleep(wait)
+                delay *= 2
+
+    async def _start_once(self) -> None:
+        wanted = {i for i in self._publishes.values()} | {i for i, _ in self._consumes}
+        registry = RegistryClient(self._registry_url)
+        problems: list[str] = []
+        transient: BaseException | None = None
+        try:
+            for identity in sorted(wanted, key=str):
+                if identity in self._contracts:
+                    continue
+                try:
+                    body = await registry.get(identity)
+                    self._contracts[identity] = Contract(identity, body["hash"], SchemaValidator(body["schema"]))
+                except StartupError as ex:
+                    problems.append(str(ex))
+                    transient = transient or (ex.__cause__ if isinstance(ex.__cause__, _TRANSIENT) else None)
+                except ValueError as ex:
+                    problems.append(f"Contract {identity} has an invalid schema: {ex}")
+        finally:
+            await registry.aclose()
+        if problems:
+            err = StartupError("Messaging startup failed:\n  - " + "\n  - ".join(problems))
+            err.__cause__ = transient
+            raise err
+
+        try:
+            self._connection = await aio_pika.connect_robust(self._amqp_url, timeout=15)
+            self._channel = await self._connection.channel(publisher_confirms=True)
+            await self._channel.set_qos(prefetch_count=self._prefetch)
+            for identity in self._publishes.values():
+                await self._channel.declare_exchange(topology.exchange_name(identity.name), aio_pika.ExchangeType.FANOUT, durable=True)
+            for identity, handler in self._consumes:
+                await self._start_consumer(identity, handler)
+        except _TRANSIENT as ex:
+            raise StartupError(f"RabbitMQ unavailable: {ex}") from ex
+        self._ready = True
+        log.info("Messaging runtime ready (%d contract(s))", len(self._contracts))
+
+    async def _start_consumer(self, identity: ContractIdentity, handler: Handler) -> None:
+        assert self._channel is not None
+        queue_name = topology.queue_name(self.application_name, identity.name)
+        exchange = await self._channel.declare_exchange(topology.exchange_name(identity.name), aio_pika.ExchangeType.FANOUT, durable=True)
+        queues = {}
+        for q in (queue_name, topology.invalid_queue_name(queue_name), topology.error_queue_name(queue_name)):
+            queues[q] = await self._channel.declare_queue(q, durable=True)
+        await queues[queue_name].bind(exchange, routing_key="")
+        pipeline = ConsumerPipeline(self._contracts[identity], handler, self._max_attempts, self._discard)
+
+        async def on_message(message: AbstractIncomingMessage) -> None:
+            task = asyncio.current_task()
+            assert task is not None
+            self._inflight.add(task)
+            try:
+                await self._process(message, pipeline, queue_name)
+            finally:
+                self._inflight.discard(task)
+
+        tag = await queues[queue_name].consume(on_message, no_ack=False)
+        self._consumer_tags.append((queues[queue_name], tag))
+
+    async def _process(self, message: AbstractIncomingMessage, pipeline: ConsumerPipeline, queue_name: str) -> None:
+        headers = _normalize_headers(message.headers)
+        result = await pipeline.handle(message.body, headers)
+        try:
+            match result.disposition:
+                case Disposition.ACK:
+                    await message.ack()
+                case Disposition.INVALID:
+                    await self._republish(topology.invalid_queue_name(queue_name), message, {
+                        H_INVALID_REASON: result.reason or "invalid message",
+                        H_INVALID_ERRORS: json.dumps([{"path": e.path, "message": e.message} for e in result.errors], ensure_ascii=False),
+                        H_INVALID_TIMESTAMP: _utc_now(),
+                        H_INVALID_CONSUMER: self.application_name,
+                    })
+                    await message.ack()
+                case Disposition.RETRY:
+                    await self._republish(queue_name, message, {H_RETRY_COUNT: str(read_retry_count(headers) + 1)})
+                    await message.ack()
+                case Disposition.FAULT:
+                    await self._republish(topology.error_queue_name(queue_name), message, {
+                        H_ERROR_REASON: result.reason or "consumer failed",
+                        H_ERROR_TIMESTAMP: _utc_now(),
+                        H_ERROR_CONSUMER: self.application_name,
+                    })
+                    await message.ack()
+                case Disposition.DISCARD:
+                    await message.reject(requeue=False)
+        except Exception:  # noqa: BLE001 - never lose a message: give it back to the broker
+            log.exception("Could not settle message; requeueing")
+            try:
+                await message.nack(requeue=True)
+            except Exception:  # noqa: BLE001 - connection is gone; the broker redelivers on its own
+                pass
+
+    async def _republish(self, queue: str, original: AbstractIncomingMessage, extra: dict[str, str]) -> None:
+        assert self._channel is not None
+        headers = {**(original.headers or {}), **extra}
+        await self._channel.default_exchange.publish(
+            aio_pika.Message(original.body, content_type=original.content_type, message_id=original.message_id,
+                             delivery_mode=aio_pika.DeliveryMode.PERSISTENT, headers=headers),
+            routing_key=queue)
+
+    async def _close_transport(self) -> None:
+        self._ready = False
+        conn, self._connection, self._channel = self._connection, None, None
+        if conn is not None:
+            try:
+                await conn.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+    async def stop(self) -> None:
+        """Stop taking deliveries, let in-flight handlers finish (bounded), then close."""
+        self._ready = False
+        for queue, tag in self._consumer_tags:
+            try:
+                await queue.cancel(tag)
+            except Exception:  # noqa: BLE001
+                pass
+        self._consumer_tags.clear()
+        if self._inflight:
+            _, pending = await asyncio.wait(set(self._inflight), timeout=self._shutdown_timeout)
+            for t in pending:
+                t.cancel()  # message stays unacknowledged and is redelivered
+            if pending:
+                log.warning("Shutdown timeout: cancelled %d in-flight handler(s)", len(pending))
+        await self._close_transport()
+        log.info("Messaging runtime stopped")
+
+    async def __aenter__(self) -> "Messaging":
+        await self.start()
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        await self.stop()
+
+    # -- publishing -----------------------------------------------------------------------------------------
+    async def publish(self, contract_name: str, payload: Any, *, correlation_id: str | None = None,
+                      causation_id: str | None = None) -> uuid.UUID:
+        """Validate ``payload`` locally against the contract, wrap in the envelope and publish with a broker confirm."""
+        if not self.is_ready or self._channel is None:
+            raise TransportUnavailableError("Cannot publish: messaging is not ready (not started, or the broker connection is down).")
+        identity = self._publishes.get(contract_name)
+        if identity is None:
+            raise ValueError(f"{contract_name} is not declared for publishing. Call publishes('{contract_name}:<version>').")
+        contract = self._contracts[identity]
+
+        # Validate exactly the JSON that will be sent.
+        payload_json = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+        errors = contract.validator.validate(json.loads(payload_json))
+        if errors:
+            log.warning("Contract validation failed for %s (%d error(s)); message not published", identity, len(errors))
+            raise ContractValidationError(str(identity), errors)
+
+        message_id = uuid.uuid4()
+        envelope = {
+            "messageId": str(message_id), "messageType": identity.name, "contractVersion": identity.version,
+            "timestamp": _utc_now(), "correlationId": correlation_id, "causationId": causation_id,
+            "source": self.application_name, "payload": json.loads(payload_json),
+        }
+        headers = {H_MESSAGE_ID: str(message_id), H_MESSAGE_TYPE: identity.name, H_CONTRACT_VERSION: identity.version,
+                   H_PROTOCOL: PROTOCOL_VERSION, H_SOURCE: self.application_name}
+        if correlation_id:
+            headers["x-correlation-id"] = correlation_id
+        if causation_id:
+            headers["x-causation-id"] = causation_id
+        try:
+            exchange = await self._channel.get_exchange(topology.exchange_name(identity.name), ensure=False)
+            await exchange.publish(
+                aio_pika.Message(json.dumps(envelope, ensure_ascii=False, separators=(",", ":")).encode("utf-8"),
+                                 content_type="application/json", message_id=str(message_id),
+                                 delivery_mode=aio_pika.DeliveryMode.PERSISTENT, headers=headers),
+                routing_key="")
+        except _TRANSIENT as ex:
+            raise TransportUnavailableError(f"Publish failed: {ex}") from ex
+        log.info("Published message %s for contract %s", message_id, identity)
+        return message_id

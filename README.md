@@ -60,6 +60,11 @@ dotnet pack -c Release -o artifacts          # the four NuGet packages
 
 The target framework, version and shared package metadata are set in one place, [`dotnet/Directory.Build.props`](dotnet/Directory.Build.props).
 
+## Other languages
+
+* **.NET** (`dotnet/`): reference implementation.
+* **Python** (`python/`, alpha): `pip install -e python`; see [`python/README.md`](python/README.md). Passes the conformance suite and is tested against the .NET sample in both directions.
+
 ## Programming model
 
 ```csharp

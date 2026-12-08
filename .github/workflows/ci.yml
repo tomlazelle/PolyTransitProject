@@ -28,7 +28,7 @@ jobs:
       - name: Pack (verifies the four packages build)
         run: dotnet pack dotnet/PolyTransit.slnx --configuration Release --no-build --output artifacts
 
-  compose:
+  compose-and-python:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -39,6 +39,18 @@ jobs:
         run: |
           curl -sf localhost:5051/health/ready
           curl -sf -X POST localhost:5051/orders -H 'content-type: application/json' -d '{"total":10}'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Python SDK tests (conformance + integration + .NET to Python)
+        working-directory: python
+        env:
+          POLYTRANSIT_AMQP_URL: amqp://guest:guest@localhost:5672/
+          POLYTRANSIT_REGISTRY_URL: http://localhost:5050
+          POLYTRANSIT_SAMPLE_PRODUCER_URL: http://localhost:5051
+        run: |
+          pip install -e ".[test]"
+          pytest -q
       - name: Logs on failure
         if: failure()
         run: docker compose logs

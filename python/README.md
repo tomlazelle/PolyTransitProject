@@ -1,0 +1,31 @@
+# polytransit (Python)
+
+Python SDK for [PolyTransit](https://github.com/OWNER/REPO): contract-governed, language-neutral messaging over RabbitMQ.
+It speaks protocol v1 ([`docs/protocol.md`](../docs/protocol.md)) and passes the shared [`conformance/`](../conformance/README.md) suite,
+so it interoperates with the .NET SDK.
+
+```python
+import asyncio
+from polytransit import Messaging
+
+async def on_order(ctx):
+    print("order", ctx.payload["orderId"], "from", ctx.source)
+
+async def main():
+    m = Messaging("py-app", registry_url="http://localhost:5050", amqp_url="amqp://guest:guest@localhost/")
+    m.publishes("orders.order-submitted:1.0")
+    m.consumes("orders.order-submitted:1.0", on_order)
+    async with m:   # fetches contracts, connects, declares topology, starts consumers
+        await m.publish("orders.order-submitted",
+                        {"orderId": "f779d3b7-7792-4e25-b93f-90eac0658ef4", "total": 125.5,
+                         "submittedAt": "2026-10-02T20:30:00Z"})
+        await asyncio.sleep(2)
+
+asyncio.run(main())
+```
+
+Payloads are validated locally against the contract (JSON Schema 2020-12, `format` asserted) before publishing, and
+inbound messages are validated before your handler runs. Invalid messages go to `<queue>._invalid`; a handler that keeps
+raising is retried (`x-retry-count`) up to `max_consumer_attempts`, then moved to `<queue>._error`.
+
+Status: alpha. Python 3.11+.
