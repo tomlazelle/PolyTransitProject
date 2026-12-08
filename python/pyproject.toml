@@ -24,6 +24,9 @@ dependencies = [
   "rfc3339-validator>=0.1.4",
 ]
 
+[project.scripts]
+polytransit-admin = "polytransit.admin:main"
+
 [project.urls]
 Homepage = "https://github.com/tomlazelle/PolyTransitProject"
 Issues = "https://github.com/tomlazelle/PolyTransitProject/issues"

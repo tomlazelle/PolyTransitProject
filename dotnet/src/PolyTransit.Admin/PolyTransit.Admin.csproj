@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>polytransit-admin</AssemblyName>
+    <RootNamespace>PolyTransit.Admin</RootNamespace>
+    <IsPackable>true</IsPackable>
+    <PackAsTool>true</PackAsTool>
+    <ToolCommandName>polytransit-admin</ToolCommandName>
+    <Description>Operator CLI for PolyTransit: inspect and replay the error and invalid queues.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\PolyTransit.RabbitMQ\PolyTransit.RabbitMQ.csproj" />
+  </ItemGroup>
+
+</Project>

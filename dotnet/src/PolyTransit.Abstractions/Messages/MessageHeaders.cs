@@ -17,6 +17,10 @@ public static class MessageHeaders
     public const string RetryTimestamp = "x-retry-timestamp";
     /// <summary>The consumer queue a message was originally delivered to; set on every copy moved to a retry, error or invalid queue.</summary>
     public const string OriginalQueue = "x-original-queue";
+    // Added by the operator tools when a message is replayed from the error or invalid queue.
+    public const string ReplayCount = "x-replay-count";
+    public const string ReplayedAt = "x-replayed-at";
+    public const string ReplayedFrom = "x-replayed-from";
     public const string ErrorReason = "x-error-reason";
     public const string ErrorTimestamp = "x-error-timestamp";
     public const string ErrorConsumer = "x-error-consumer";

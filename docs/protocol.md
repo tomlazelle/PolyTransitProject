@@ -160,6 +160,19 @@ original headers untouched, plus:
 | `x-retry-reason`, `x-retry-timestamp` | Reason and time of the last retry (absent if the first attempt was also the last) |
 | `x-original-queue` | The consumer queue it came from |
 
+### 6.4 Replay metadata (operator tools)
+
+Replaying a message from `_error` or `_invalid` ([operations.md](operations.md)) republishes it, confirmed, to the queue named by
+`x-original-queue` (the source queue name without its `._error` / `._invalid` suffix if the header is absent) **before** removing
+the original. The message id and all other headers are kept; `x-error-*`, `x-invalid-*`, `x-retry-*` and `x-death*` are removed
+(the retry counter resets, so the message gets its full attempts); these are added:
+
+| Header | Value |
+| --- | --- |
+| `x-replay-count` | Number of times the message was replayed (previous + 1) |
+| `x-replayed-at` | ISO-8601 replay time |
+| `x-replayed-from` | The error or invalid queue it was replayed from |
+
 ## 7. Operational behaviour
 
 These are protocol-level expectations so that SDKs behave the same way, not implementation details.
