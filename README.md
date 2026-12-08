@@ -63,7 +63,9 @@ The target framework, version and shared package metadata are set in one place, 
 ## Other languages
 
 * **.NET** (`dotnet/`): reference implementation.
-* **Python** (`python/`, alpha): `pip install -e python`; see [`python/README.md`](python/README.md). Passes the conformance suite and is tested against the .NET sample in both directions.
+* **Python** (`python/`, alpha): `pip install -e python`; see [`python/README.md`](python/README.md). Passes the conformance suite and is tested against the .NET sample.
+
+* **TypeScript / Node** (`typescript/`, alpha): see [`typescript/README.md`](typescript/README.md). Same conformance suite and cross-language tests; Node 20+.
 
 ## Programming model
 

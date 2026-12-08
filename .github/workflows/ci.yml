@@ -28,7 +28,7 @@ jobs:
       - name: Pack (verifies the four packages build)
         run: dotnet pack dotnet/PolyTransit.slnx --configuration Release --no-build --output artifacts
 
-  compose-and-python:
+  compose-and-sdks:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -51,6 +51,20 @@ jobs:
         run: |
           pip install -e ".[test]"
           pytest -q
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: TypeScript SDK tests (conformance + integration + .NET to TypeScript)
+        working-directory: typescript
+        env:
+          POLYTRANSIT_AMQP_URL: amqp://guest:guest@localhost:5672/
+          POLYTRANSIT_REGISTRY_URL: http://localhost:5050
+          POLYTRANSIT_SAMPLE_PRODUCER_URL: http://localhost:5051
+        run: |
+          npm ci
+          npm run typecheck
+          npm run build
+          npm test
       - name: Logs on failure
         if: failure()
         run: docker compose logs

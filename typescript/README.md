@@ -1,0 +1,32 @@
+# polytransit (TypeScript / Node)
+
+TypeScript SDK for [PolyTransit](https://github.com/OWNER/REPO): contract-governed, language-neutral messaging over
+RabbitMQ. It speaks protocol v1 ([`docs/protocol.md`](../docs/protocol.md)) and passes the shared
+[`conformance/`](../conformance/README.md) suite, so it interoperates with the .NET and Python SDKs.
+
+```ts
+import { Messaging } from "polytransit";
+
+const m = new Messaging({
+  applicationName: "ts-app",
+  registryUrl: "http://localhost:5050",
+  amqpUrl: "amqp://guest:guest@localhost/",
+});
+m.publishes("orders.order-submitted:1.0");
+m.consumes("orders.order-submitted:1.0", async (ctx) => {
+  console.log("order", ctx.payload.orderId, "from", ctx.source);
+});
+
+await m.start(); // fetches contracts, connects, declares topology, starts consumers
+await m.publish("orders.order-submitted", {
+  orderId: "f779d3b7-7792-4e25-b93f-90eac0658ef4", total: 125.5, submittedAt: "2026-10-02T20:30:00Z",
+});
+await m.stop(); // lets in-flight handlers finish
+```
+
+Payloads are validated locally against the contract (JSON Schema 2020-12, `format` asserted) before publishing, and
+inbound messages are validated before your handler runs. Invalid messages go to `<queue>._invalid`; a handler that
+throws is retried (`x-retry-count`) up to `maxConsumerAttempts`, then moved to `<queue>._error`. The broker connection
+recovers automatically (amqplib recovery); `m.isReady` is false while it is down.
+
+Status: alpha. Node 20+, ESM only.
