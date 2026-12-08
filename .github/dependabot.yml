@@ -1,11 +1,38 @@
 version: 2
 updates:
+  # .NET packages. We target .NET 10 (LTS): stay on the 10.0.x line. Major bumps of the Microsoft packages are .NET 11
+  # upgrades, which are a deliberate project decision (the libraries' dependencies reach consumers), not a routine bump.
   - package-ecosystem: nuget
     directory: /dotnet
     schedule: { interval: weekly }
+    groups:
+      microsoft:
+        patterns: ["Microsoft.*"]
+      test-tooling:
+        patterns: ["xunit*", "coverlet*", "Microsoft.NET.Test.Sdk", "Testcontainers*"]
+    ignore:
+      - dependency-name: "Microsoft.*"
+        update-types: ["version-update:semver-major"]
+
   - package-ecosystem: github-actions
     directory: /
     schedule: { interval: weekly }
+    groups:
+      actions:
+        patterns: ["*"]
+
+  # Base images: keep the .NET 10 tag. Moving to 11 goes together with the target framework.
   - package-ecosystem: docker
     directory: /
+    schedule: { interval: weekly }
+    ignore:
+      - dependency-name: "dotnet/*"
+        update-types: ["version-update:semver-major"]
+
+  - package-ecosystem: pip
+    directory: /python
+    schedule: { interval: weekly }
+
+  - package-ecosystem: npm
+    directory: /typescript
     schedule: { interval: weekly }
