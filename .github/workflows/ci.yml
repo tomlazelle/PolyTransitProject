@@ -17,8 +17,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: 10.0.x
       - name: Build
@@ -32,14 +32,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Build and start the stack
         run: docker compose up -d --build --wait
       - name: Smoke test
         run: |
           curl -sf localhost:5051/health/ready
           curl -sf -X POST localhost:5051/orders -H 'content-type: application/json' -d '{"total":10}'
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - name: Python SDK tests (conformance + integration + .NET to Python)
@@ -55,7 +55,7 @@ jobs:
         run: |
           pip install -e ".[test]"
           pytest -q
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
       - name: TypeScript SDK tests (conformance + integration + .NET to TypeScript)
