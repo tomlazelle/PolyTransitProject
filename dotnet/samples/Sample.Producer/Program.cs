@@ -2,6 +2,7 @@ using PolyTransit.Client.Hosting;
 using PolyTransit.Contracts;
 using PolyTransit.Publishing;
 using PolyTransit.RabbitMQ.Configuration;
+using PolyTransit.Transport;
 using Sample.Contracts;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -31,6 +32,11 @@ app.MapPost("/orders", async (CreateOrder request, IMessagePublisher publisher, 
         await publisher.PublishAsync(message, ct);
         return Results.Accepted($"/orders/{message.OrderId}", message);
     }
+    catch (TransportUnavailableException ex)
+    {
+        // The broker connection is recovering: tell the caller to retry rather than reporting a server bug.
+        return Results.Problem(ex.Message, statusCode: StatusCodes.Status503ServiceUnavailable);
+    }
     catch (ContractValidationException ex)
     {
         return Results.UnprocessableEntity(new
@@ -50,6 +56,11 @@ app.MapPost("/orders/{orderId:guid}/cancel", async (Guid orderId, CancelOrder re
     {
         await publisher.PublishAsync(message, ct);
         return Results.Accepted($"/orders/{orderId}", message);
+    }
+    catch (TransportUnavailableException ex)
+    {
+        // The broker connection is recovering: tell the caller to retry rather than reporting a server bug.
+        return Results.Problem(ex.Message, statusCode: StatusCodes.Status503ServiceUnavailable);
     }
     catch (ContractValidationException ex)
     {

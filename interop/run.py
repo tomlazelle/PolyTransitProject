@@ -46,7 +46,22 @@ def http(method, path, body=None):
         return json.loads(r.read())
 
 
+def wait_for_producer() -> None:
+    """The stack may have just been disturbed (e.g. a broker restart): wait until the .NET producer reports ready."""
+    end = time.time() + 90
+    while time.time() < end:
+        try:
+            with urllib.request.urlopen(PRODUCER_URL + "/health/ready", timeout=5) as r:
+                if r.status == 200:
+                    return
+        except OSError:
+            pass
+        time.sleep(1)
+    raise SystemExit("sample producer did not become ready")
+
+
 def main() -> int:
+    wait_for_producer()
     run_id = uuid.uuid4().hex[:6]
     py_c = child([PY, "python/examples/interop.py", "consume", f"interop-py-c-{run_id}"], ROOT)
     ts_c = child(["node", "examples/interop.mjs", "consume", f"interop-ts-c-{run_id}"], ROOT / "typescript")
