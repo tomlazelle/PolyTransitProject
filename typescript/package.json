@@ -10,6 +10,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./admin": {
+      "types": "./dist/admin.d.ts",
+      "import": "./dist/admin.js"
     }
   },
   "files": [
@@ -49,5 +53,8 @@
   "homepage": "https://github.com/tomlazelle/PolyTransitProject#readme",
   "bugs": {
     "url": "https://github.com/tomlazelle/PolyTransitProject/issues"
+  },
+  "bin": {
+    "polytransit-admin": "./dist/cli.js"
   }
 }
