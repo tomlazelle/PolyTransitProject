@@ -39,7 +39,7 @@ jobs:
         run: |
           curl -sf localhost:5051/health/ready
           curl -sf -X POST localhost:5051/orders -H 'content-type: application/json' -d '{"total":10}'
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - name: Python SDK tests (conformance + integration + .NET to Python)
