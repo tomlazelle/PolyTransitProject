@@ -52,7 +52,7 @@ jobs:
         run: |
           pip install -e ".[test]"
           pytest -q
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
       - name: TypeScript SDK tests (conformance + integration + .NET to TypeScript)
