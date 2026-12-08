@@ -3,8 +3,9 @@
 [Apache-2.0](LICENSE)
 
 A messaging framework with the developer experience of MassTransit, but whose **contracts and wire protocol are
-language-neutral from day one**. This repository is the .NET reference implementation (RabbitMQ transport). Python,
-TypeScript, Java or Go clients are meant to interoperate by following [docs/protocol.md](docs/protocol.md) alone.
+language-neutral from day one**. This repository holds the wire protocol, a shared conformance suite, and SDKs for **.NET**
+(the reference implementation), **Python** and **TypeScript**, all over RabbitMQ. Any other language can interoperate by
+following [docs/protocol.md](docs/protocol.md) and passing [`conformance/`](conformance/README.md).
 
 ```text
 Contract Registry ──(contracts fetched once, at startup)──┐
@@ -46,6 +47,25 @@ To see invalid-message handling, publish garbage straight to the exchange from t
 (exchange `message.orders.order-submitted`) and inspect queue `sample-consumer.orders.order-submitted._invalid`: the
 original body and headers are preserved with `x-invalid-*` headers explaining why.
 
+### Try the coffee shop
+
+A fuller example: order a drink and watch it flow through four services in three languages (.NET order and pickup,
+Python payment, TypeScript barista), over seven contracts, with a declined-payment branch and contract rejection at the edge.
+
+```bash
+docker compose --profile coffee up -d --build --wait
+
+curl -s -X POST localhost:5060/orders -H 'content-type: application/json' -d '{
+  "customerName": "Ada", "paymentToken": "tok_visa",
+  "items": [{"drink":"latte","size":"grande","milk":"oat","extraShots":1}] }'
+
+curl -s localhost:5060/orders/<orderId>        # status, per-drink state and the event timeline
+python3 samples/coffee-shop/smoke.py            # end-to-end check (CI runs it too)
+docker compose --profile coffee down
+```
+
+Details, the architecture diagram and things to try: [`samples/coffee-shop/README.md`](samples/coffee-shop/README.md).
+
 ## Develop
 
 Requires the .NET 10 SDK. The integration tests start a real RabbitMQ with Testcontainers, so Docker must be running.
@@ -60,18 +80,15 @@ dotnet pack -c Release -o artifacts          # the four NuGet packages
 
 The target framework, version and shared package metadata are set in one place, [`dotnet/Directory.Build.props`](dotnet/Directory.Build.props).
 
-## Other languages
+## Language SDKs
 
-* **.NET** (`dotnet/`): reference implementation.
-* **Python** (`python/`, alpha): `pip install -e python`; see [`python/README.md`](python/README.md). Passes the conformance suite and is tested against the .NET sample.
+| SDK | Path | Install / use | Status |
+| --- | --- | --- | --- |
+| .NET (reference) | [`dotnet/`](dotnet) | four NuGet packages (`PolyTransit.*`), see below | alpha |
+| Python 3.11+ | [`python/`](python/README.md) | `pip install -e python` (aio-pika, jsonschema) | alpha |
+| TypeScript / Node 20+ | [`typescript/`](typescript/README.md) | `npm ci && npm run build` in `typescript/` (amqplib, ajv) | alpha |
 
-* **TypeScript / Node** (`typescript/`, alpha): see [`typescript/README.md`](typescript/README.md). Same conformance suite and cross-language tests; Node 20+.
-
-### Sample: coffee shop
-
-[`samples/coffee-shop`](samples/coffee-shop/README.md) is a larger worked example: place a drink order and it flows through
-payment (Python), barista (TypeScript) and pickup (.NET) services, with seven contracts, a declined-payment branch and
-contract rejection at the edge. `docker compose --profile coffee up -d --build --wait`, then `python3 samples/coffee-shop/smoke.py`.
+All three pass the same conformance suite and are tested against each other.
 
 ### Cross-language interop
 
@@ -149,14 +166,17 @@ Stopping, Stopped`. The health check is healthy only in `Ready`.
 ## Layout
 
 One repository, one language-neutral core, one folder per language SDK. `contracts/` and `docs/` are shared by all SDKs;
-`dotnet/` is the reference implementation (`python/` and `typescript/` will sit beside it).
+`dotnet/` is the reference implementation, with `python/` and `typescript/` beside it.
 
 | Path | Purpose |
 | --- | --- |
 | `contracts/` | Canonical JSON Schemas (`<domain>/<name>/<version>.json`), the source of truth for every language |
 | `docs/protocol.md` | The language-neutral wire protocol |
-| `dotnet/` | .NET reference implementation, below |
-| `docker-compose.yml`, `Dockerfile` | Local environment: RabbitMQ, registry, sample producer and consumer |
+| `conformance/` | Language-neutral test vectors every SDK must pass |
+| `interop/` | Cross-language matrix (every SDK publishes, every SDK consumes) |
+| `dotnet/`, `python/`, `typescript/` | The SDKs (.NET projects listed below) |
+| `samples/coffee-shop/` | Multi-language worked example: payment (Python) and barista (TypeScript) services, README, smoke test |
+| `docker-compose.yml`, `Dockerfile` | Local environment: RabbitMQ, registry, the basic sample and (profile `coffee`) the coffee shop |
 
 .NET projects:
 
@@ -167,7 +187,7 @@ One repository, one language-neutral core, one folder per language SDK. `contrac
 | `dotnet/src/PolyTransit.RabbitMQ` | Transport: topology naming, confirmed publishing, consuming, invalid queue |
 | `dotnet/src/PolyTransit.ContractRegistry.Client` | HTTP client used at startup |
 | `dotnet/src/PolyTransit.ContractRegistry.Api` | Registry: register/get/list, immutability, hashing, SQLite, seeding |
-| `dotnet/samples/` | `Sample.Contracts`, `Sample.Producer`, `Sample.Consumer` |
+| `dotnet/samples/` | `Sample.*` (basic producer and consumer) and `Coffee.*` (contracts, order service, pickup service) |
 
 ## Testing
 
@@ -179,7 +199,12 @@ One repository, one language-neutral core, one folder per language SDK. `contrac
   unknown-version and wrong-protocol inbound messages never reach the handler and land in the invalid queue with body
   and headers preserved; poison messages do not block later ones; independent subscribers each receive a copy;
   bounded retry then error queue / discard on consumer failure; broker outage and connection kill recovery; graceful shutdown; startup waits for a late broker; concurrency; two contracts side by side; missing contract / registry down / RabbitMQ down all fail startup.
-* **Conformance:** [`conformance/`](conformance/README.md) holds language-neutral vectors (39 consumer-pipeline cases and contract payload cases) that every SDK must pass; the .NET suite runs them.
+* **Conformance:** [`conformance/`](conformance/README.md) holds language-neutral vectors (38 consumer-pipeline cases and contract payload cases) that every SDK must pass; the .NET, Python and TypeScript suites all run them.
+* **Python and TypeScript SDKs:** conformance, integration against a real broker (round trip, wire format, retry then error
+  queue, invalid queue, startup failure, graceful stop, broker restart) and .NET producer to each SDK's consumer.
+* **Interop matrix:** [`interop/run.py`](interop/run.py), 3 producers x 3 consumers x 2 contracts.
+* **Coffee shop:** [`samples/coffee-shop/smoke.py`](samples/coffee-shop/smoke.py), the full order flow across four services,
+  a declined payment, and contract rejection.
 * **Wire interoperability (section 43):** a message hand-written like a foreign producer is consumed; a framework
   message is verified using only raw JSON and the schema file, with an exact header whitelist and a scan for any .NET
   identity (found and fixed a leaked `x-dotnet-pub-seq-no` header this way).
@@ -195,7 +220,7 @@ One repository, one language-neutral core, one folder per language SDK. `contrac
 
 ## Not implemented (by design, see the spec's non-goals)
 
-Other-language SDKs and transports, sagas, outbox, request/response, scheduling, delayed (backoff) retries, replay tooling
+Transports other than RabbitMQ, SDKs for further languages (Java, Go), sagas, outbox, request/response, scheduling, delayed (backoff) retries, replay tooling
 for the error queue, compatibility analysis, code generation, registry auth/UI, automatic contract refresh (the
 architecture leaves room: a refresh would build a new validator and swap the cache atomically), OpenTelemetry.
 
