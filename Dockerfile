@@ -8,7 +8,7 @@ COPY dotnet/src ./src
 COPY dotnet/samples ./samples
 RUN dotnet publish "${PROJECT}" -c Release -o /app
 
-FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS runtime
+FROM mcr.microsoft.com/dotnet/aspnet:11.0 AS runtime
 ARG ASSEMBLY
 ENV APP_ASSEMBLY=${ASSEMBLY}
 WORKDIR /app
