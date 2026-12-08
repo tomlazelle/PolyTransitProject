@@ -2,6 +2,7 @@
 
   <PropertyGroup>
     <OutputType>Exe</OutputType>
+    <PackageId>PolyTransit.Admin</PackageId>
     <AssemblyName>polytransit-admin</AssemblyName>
     <RootNamespace>PolyTransit.Admin</RootNamespace>
     <IsPackable>true</IsPackable>

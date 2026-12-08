@@ -24,9 +24,12 @@ try {
   if (command === "inspect") {
     console.log(JSON.stringify(await inspect(url, queue, { limit, showPayload: values["show-payload"] }), null, 2));
   } else {
-    const r = await replay(url, queue, { ids: values.id, limit, dryRun: values["dry-run"] });
+    // Ctrl+C stops between messages: the current transfer settles (publish confirmed, then ack) before the run ends.
+    const abort = new AbortController();
+    process.once("SIGINT", () => abort.abort());
+    const r = await replay(url, queue, { ids: values.id, limit, dryRun: values["dry-run"], signal: abort.signal });
     console.log(JSON.stringify(r, null, 2));
-    process.exitCode = r.failed ? 1 : 0;
+    process.exitCode = r.failed || r.incomplete ? 1 : 0;
   }
 } catch (ex) {
   console.error(`error: ${(ex as Error).message}`);

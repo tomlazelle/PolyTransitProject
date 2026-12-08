@@ -140,3 +140,26 @@ broker("admin: against a broker", () => {
     await expect(replay(AMQP!, "some.regular.queue")).rejects.toThrow(AdminError);
   });
 });
+
+suite("admin: diagnostics", () => {
+  it("hides validation text unless the payload is requested", () => {
+    const m = { content: Buffer.from("{}"), properties: { messageId: "m", headers: { "x-invalid-errors": '[{"path":"$.card","message":"4111 is bad"}]' } } };
+    expect(describe("a.q._invalid", m).errors).toEqual([{ path: "$.card" }]);
+    expect((describe("a.q._invalid", m, true).errors as { message: string }[])[0]!.message).toContain("4111");
+  });
+});
+
+broker("admin: bounce back", () => {
+  it("an id bounced back is replayed only once per run", async () => {
+    const b = base();
+    const ids = await seed(b, "error", 1);
+    const conn = await connect(AMQP!);
+    const ch = await conn.createChannel();
+    ch.sendToQueue(`${b}._error`, Buffer.from("{}"), { messageId: ids[0]!, headers: { "x-original-queue": b } });
+    await ch.close();
+    await conn.close();
+    const r = await replay(AMQP!, `${b}._error`, { ids, limit: 10 });
+    expect(r.replayed).toHaveLength(1);
+    expect(await drain(`${b}._error`)).toHaveLength(1);
+  });
+});

@@ -10,6 +10,7 @@ export const REPLAY_COUNT = "x-replay-count";
 export const REPLAYED_AT = "x-replayed-at";
 export const REPLAYED_FROM = "x-replayed-from";
 export const MAX_BATCH = 1000;
+export const MAX_SCAN = 10_000;
 
 export class AdminError extends Error {}
 
@@ -52,7 +53,11 @@ export function describe(queue: string, msg: { content: Buffer; properties: { me
   };
   if (kind === "invalid") {
     const raw = text(h["x-invalid-errors"]);
-    try { out.errors = raw ? JSON.parse(raw) : []; } catch { out.errors = raw; }
+    let parsed: unknown;
+    try { parsed = raw ? JSON.parse(raw) : []; } catch { parsed = raw; }
+    // The validation text can quote payload values: by default only say where it failed.
+    if (showPayload) out.errors = parsed;
+    else out.errors = Array.isArray(parsed) ? parsed.map((e) => ({ path: (e as { path?: unknown })?.path })) : [];
   }
   if (showPayload) out.payload = msg.content.toString("utf8");
   return out;
@@ -76,6 +81,8 @@ export interface ReplayReport {
   notFound: string[];
   failed: { messageId: string | null; target: string; error: string } | null;
   cancelled: boolean;
+  /** The scan limit was reached before the whole queue was searched. */
+  incomplete: boolean;
 }
 
 const checkLimit = (limit: number) => {
@@ -126,7 +133,7 @@ export async function replay(
   const limit = opts.limit ?? 10;
   checkLimit(limit);
   const wanted = opts.ids?.length ? new Set(opts.ids) : null;
-  const report: ReplayReport = { dryRun: !!opts.dryRun, replayed: [], notFound: [], failed: null, cancelled: false };
+  const report: ReplayReport = { dryRun: !!opts.dryRun, replayed: [], notFound: [], failed: null, cancelled: false, incomplete: false };
   return withChannel(amqpUrl, async (ch) => {
     await ch.checkQueue(queue);
     const returned = new Set<string>();
@@ -135,13 +142,14 @@ export async function replay(
     const seen = new Set<string>();
     let budget = limit;
     let exhausted = false;
-    for (let scanned = 0; budget > 0 && scanned < MAX_BATCH * 10; scanned++) {
+    for (let scanned = 0; budget > 0; scanned++) {
+      if (scanned >= MAX_SCAN) { report.incomplete = true; break; }
       if (opts.signal?.aborted) { report.cancelled = true; break; }
       const m = await ch.get(queue, { noAck: false });
       if (!m) { exhausted = true; break; }
       held.push(m);
       const id = m.properties.messageId ?? text((m.properties.headers ?? {})["x-message-id"]) ?? "";
-      if (wanted && !wanted.has(id)) continue;
+      if ((wanted && !wanted.has(id)) || seen.has(id)) continue;   // seen: a running consumer bounced it straight back
       budget--;
       seen.add(id);
       const summary = describe(queue, m);

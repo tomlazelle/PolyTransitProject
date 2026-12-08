@@ -20,7 +20,7 @@ polytransit-admin inspect orders-service.orders.order-submitted._error --limit 2
 ```
 
 Prints, per message: `messageId`, `kind`, `queue`, `originalQueue`, `contract`, `contractVersion`, `reason`, `failedAt`,
-`consumer`, `retryCount`, `replayCount`, `sizeBytes` (and `errors` for invalid messages). **The payload is not shown** because it
+`consumer`, `retryCount`, `replayCount`, `sizeBytes`. For invalid messages `errors` lists only the failing paths; the validation text can quote payload values, so it appears with `--show-payload` only. **The payload is not shown** because it
 may contain personal or secret data; add `--show-payload` when you need it. Inspecting does not consume: messages are read and
 put straight back (they may change position in the queue).
 
@@ -41,7 +41,7 @@ polytransit-admin replay orders-service.orders.order-submitted._error --limit 50
   `x-error-*`, `x-invalid-*` and `x-retry-*`, so it gets its full set of attempts again (the retry counter is reset
   deliberately: an operator replays after fixing the cause). It gains `x-replay-count` (incremented on every replay),
   `x-replayed-at` and `x-replayed-from`.
-* A batch is capped (`--limit`, default 10, at most 1000). `Ctrl+C` stops between messages; whatever was not replayed stays put.
+* A batch is capped (`--limit`, default 10, at most 1000). `Ctrl+C` stops between messages (the current one finishes first); whatever was not replayed stays put. A message id is replayed at most once per run, even if a running consumer sends it straight back. If the scan limit (10,000 messages) is hit before the queue was fully searched, the report says `incomplete` and the exit code is 1.
 * Replaying an `_invalid` message sends it back to the consumer, which validates it again. Do that after fixing the consumer's
   contract version or the data, otherwise it returns to `_invalid` with `x-replay-count` increased.
 * Replaying is at-least-once: if the tool is killed after the broker confirmed the copy but before the original was acknowledged,

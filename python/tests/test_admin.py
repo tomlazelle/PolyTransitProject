@@ -160,3 +160,24 @@ async def test_invalid_messages_replay_to_their_consumer_queue():
 async def test_rejects_a_non_failure_queue():
     with pytest.raises(AdminError):
         await admin.replay(AMQP, "some.regular.queue")
+
+
+def test_describe_hides_validation_text_unless_payload_requested():
+    errs = '[{"path": "$.card", "message": "4111 is not a valid card"}]'
+    m = _Msg({"x-invalid-errors": errs})
+    assert describe("a.q._invalid", m)["errors"] == [{"path": "$.card"}]
+    assert describe("a.q._invalid", m, True)["errors"][0]["message"].startswith("4111")
+
+
+@needs_broker
+async def test_an_id_bounced_back_is_replayed_only_once_per_run():
+    base = "pt-admin-" + uuid.uuid4().hex[:8]
+    ids = await _seed(base, "error", 1)
+    conn = await aio_pika.connect_robust(AMQP)
+    async with conn:                                    # a second copy with the same id, as a still-invalid replay would be
+        ch = await conn.channel()
+        await ch.default_exchange.publish(aio_pika.Message(b"{}", message_id=ids[0], headers={"x-original-queue": base}),
+                                          routing_key=f"{base}._error")
+    report = await admin.replay(AMQP, f"{base}._error", ids=ids, limit=10)
+    assert len(report.replayed) == 1
+    assert len(await _drain(f"{base}._error")) == 1

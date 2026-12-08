@@ -157,4 +157,27 @@ public class FailedMessageAdminTests(RabbitMqFixture rabbit) : IAsyncLifetime
         Assert.Single(await DrainAsync(b));
         await Assert.ThrowsAsync<AdminException>(() => Admin.ReplayAsync("some.regular.queue"));
     }
+
+    [Fact]
+    public void Describe_hides_validation_text_unless_the_payload_is_requested()
+    {
+        var headers = new Dictionary<string, object?> { ["x-invalid-errors"] = "[{\"path\":\"$.card\",\"message\":\"4111 is bad\"}]" };
+        var hidden = FailedMessageAdmin.Describe("a.q._invalid", "m", headers, Encoding.UTF8.GetBytes("{}"));
+        Assert.DoesNotContain("4111", hidden.Errors!.Value.GetRawText());
+        Assert.Contains("$.card", hidden.Errors!.Value.GetRawText());
+        Assert.Contains("4111", FailedMessageAdmin.Describe("a.q._invalid", "m", headers, Encoding.UTF8.GetBytes("{}"), true).Errors!.Value.GetRawText());
+    }
+
+    [Fact]
+    public async Task An_id_bounced_back_is_replayed_only_once_per_run()
+    {
+        var b = Base();
+        var ids = await SeedAsync(b, "error", 1);
+        await using (var ch = await _raw.CreateChannelAsync())
+            await ch.BasicPublishAsync(string.Empty, $"{b}._error", mandatory: false, new BasicProperties
+            { MessageId = ids[0], Headers = new Dictionary<string, object?> { ["x-original-queue"] = b } }, "{}"u8.ToArray());
+        var r = await Admin.ReplayAsync($"{b}._error", ids, limit: 10);
+        Assert.Single(r.Replayed);
+        Assert.Single(await DrainAsync($"{b}._error"));
+    }
 }

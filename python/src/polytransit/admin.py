@@ -22,6 +22,7 @@ H_REPLAY_COUNT = "x-replay-count"
 H_REPLAYED_AT = "x-replayed-at"
 H_REPLAYED_FROM = "x-replayed-from"
 MAX_BATCH = 1000
+MAX_SCAN = 10_000
 _SUFFIXES = {"._error": "error", "._invalid": "invalid"}
 
 
@@ -77,9 +78,14 @@ def describe(queue: str, message: Any, show_payload: bool = False) -> dict[str, 
     if kind == "invalid":
         errors = _text(h.get("x-invalid-errors"))
         try:
-            out["errors"] = json.loads(errors) if errors else []
+            parsed = json.loads(errors) if errors else []
         except ValueError:
-            out["errors"] = errors
+            parsed = errors
+        # The validation text can quote payload values: by default only say *where* it failed.
+        if show_payload or not isinstance(parsed, list):
+            out["errors"] = parsed if show_payload else []
+        else:
+            out["errors"] = [{"path": e.get("path")} for e in parsed if isinstance(e, dict)]
     if show_payload:
         out["payload"] = message.body.decode("utf-8", "replace")
     return out
@@ -104,10 +110,11 @@ class ReplayReport:
     not_found: list[str] = field(default_factory=list)
     failed: dict[str, Any] | None = None
     cancelled: bool = False
+    incomplete: bool = False   # the scan limit was reached before the whole queue was searched
 
     def to_json(self) -> dict[str, Any]:
         return {"dryRun": self.dry_run, "replayed": self.replayed, "notFound": self.not_found,
-                "failed": self.failed, "cancelled": self.cancelled}
+                "failed": self.failed, "cancelled": self.cancelled, "incomplete": self.incomplete}
 
 
 def _check_limit(limit: int) -> None:
@@ -160,7 +167,10 @@ async def replay(
             # Scan the queue once; messages we don't want go back untouched when the channel is done.
             scanned = 0
             exhausted = False
-            while budget > 0 and scanned < MAX_BATCH * 10:
+            while budget > 0:
+                if scanned >= MAX_SCAN:
+                    report.incomplete = True
+                    break
                 if cancel is not None and cancel.is_set():
                     report.cancelled = True
                     break
@@ -171,7 +181,7 @@ async def replay(
                 scanned += 1
                 held.append(m)
                 mid = m.message_id or _text((m.headers or {}).get("x-message-id")) or ""
-                if wanted is not None and mid not in wanted:
+                if (wanted is not None and mid not in wanted) or mid in seen:   # seen: a running consumer bounced it straight back
                     continue
                 budget -= 1
                 seen.add(mid)
@@ -205,6 +215,24 @@ async def replay(
     return report
 
 
+async def _replay_with_sigint(url: str, args: argparse.Namespace) -> ReplayReport:
+    """Ctrl+C asks the replay to stop *between* messages (never between the confirmed publish and the ack)."""
+    import signal
+    cancel = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    try:
+        loop.add_signal_handler(signal.SIGINT, cancel.set)
+    except (NotImplementedError, RuntimeError):   # e.g. Windows: fall back to the default behaviour
+        pass
+    try:
+        return await replay(url, args.queue, ids=args.ids, limit=args.limit, dry_run=args.dry_run, cancel=cancel)
+    finally:
+        try:
+            loop.remove_signal_handler(signal.SIGINT)
+        except (NotImplementedError, RuntimeError):
+            pass
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="polytransit-admin", description="Inspect and replay PolyTransit error/invalid queues.")
     p.add_argument("--amqp-url", default=None, help="default: $POLYTRANSIT_AMQP_URL")
@@ -229,8 +257,8 @@ def main(argv: list[str] | None = None) -> int:
             result: Any = asyncio.run(inspect(url, args.queue, limit=args.limit, show_payload=args.show_payload))
             code = 0
         else:
-            report = asyncio.run(replay(url, args.queue, ids=args.ids, limit=args.limit, dry_run=args.dry_run))
-            result, code = report.to_json(), (1 if report.failed else 0)
+            report = asyncio.run(_replay_with_sigint(url, args))
+            result, code = report.to_json(), (1 if report.failed or report.incomplete else 0)
     except AdminError as ex:
         print(f"error: {ex}", file=sys.stderr)
         return 2

@@ -53,7 +53,7 @@ try
     Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts.Cancel(); };
     var report = await admin.ReplayAsync(positional[1], ids, limit ?? 10, dryRun, cts.Token);
     Console.WriteLine(JsonSerializer.Serialize(report, json));
-    return report.Failed is null ? 0 : 1;
+    return report.Failed is null && !report.Incomplete ? 0 : 1;
 }
 catch (AdminException ex)
 {

@@ -17,7 +17,7 @@ public sealed record ReplayedMessage(FailedMessage Message, string Target);
 
 public sealed record ReplayFailure(string? MessageId, string Target, string Error);
 
-public sealed record ReplayReport(bool DryRun, IReadOnlyList<ReplayedMessage> Replayed, IReadOnlyList<string> NotFound, ReplayFailure? Failed, bool Cancelled);
+public sealed record ReplayReport(bool DryRun, IReadOnlyList<ReplayedMessage> Replayed, IReadOnlyList<string> NotFound, ReplayFailure? Failed, bool Cancelled, bool Incomplete = false);
 
 /// <summary>
 /// Operator tools: inspect and replay the <c>_error</c> / <c>_invalid</c> queues (protocol section 6.4, docs/operations.md).
@@ -27,6 +27,7 @@ public sealed record ReplayReport(bool DryRun, IReadOnlyList<ReplayedMessage> Re
 public sealed class FailedMessageAdmin(Uri amqpUri)
 {
     public const int MaxBatch = 1000;
+    public const int MaxScan = 10_000;
 
     public static string KindOf(string queue) =>
         queue.EndsWith("._error", StringComparison.Ordinal) ? "error"
@@ -43,7 +44,13 @@ public sealed class FailedMessageAdmin(Uri amqpUri)
         JsonElement? errors = null;
         if (kind == "invalid" && Text(h, MessageHeaders.InvalidErrors) is { } raw)
         {
-            try { errors = JsonDocument.Parse(raw).RootElement.Clone(); } catch (JsonException) { errors = JsonSerializer.SerializeToElement(raw); }
+            JsonElement parsed;
+            try { parsed = JsonDocument.Parse(raw).RootElement.Clone(); } catch (JsonException) { parsed = JsonSerializer.SerializeToElement(raw); }
+            // The validation text can quote payload values: by default only say where it failed.
+            errors = showPayload ? parsed : JsonSerializer.SerializeToElement(
+                parsed.ValueKind == JsonValueKind.Array
+                    ? parsed.EnumerateArray().Select(e => new { path = e.ValueKind == JsonValueKind.Object && e.TryGetProperty("path", out var p) ? p.Clone() : default }).ToArray()
+                    : []);
         }
         return new FailedMessage(
             messageId ?? Text(h, MessageHeaders.MessageId), kind, queue, TargetQueue(queue, h),
@@ -103,6 +110,7 @@ public sealed class FailedMessageAdmin(Uri amqpUri)
         ReplayFailure? failure = null;
         var cancelled = false;
         var exhausted = false;
+        var incomplete = false;
 
         await using var connection = await ConnectAsync(CancellationToken.None);
         await using var channel = await connection.CreateChannelAsync(new CreateChannelOptions(publisherConfirmationsEnabled: true, publisherConfirmationTrackingEnabled: true), CancellationToken.None);
@@ -114,14 +122,15 @@ public sealed class FailedMessageAdmin(Uri amqpUri)
         try
         {
             var budget = limit;
-            for (var scanned = 0; budget > 0 && scanned < MaxBatch * 10; scanned++)
+            for (var scanned = 0; budget > 0; scanned++)
             {
+                if (scanned >= MaxScan) { incomplete = true; break; }
                 if (ct.IsCancellationRequested) { cancelled = true; break; }
                 var m = await channel.BasicGetAsync(queue, autoAck: false, CancellationToken.None);
                 if (m is null) { exhausted = true; break; }
                 held.Add(m);
                 var id = m.BasicProperties.MessageId ?? Text(m.BasicProperties.Headers, MessageHeaders.MessageId) ?? "";
-                if (wanted is not null && !wanted.Contains(id)) continue;
+                if ((wanted is not null && !wanted.Contains(id)) || seen.Contains(id)) continue;   // seen: a running consumer bounced it straight back
                 budget--;
                 seen.Add(id);
                 var summary = Describe(queue, m.BasicProperties.MessageId, m.BasicProperties.Headers, m.Body);
@@ -157,7 +166,7 @@ public sealed class FailedMessageAdmin(Uri amqpUri)
             }
         }
         var notFound = wanted is not null && exhausted ? wanted.Except(seen).Order().ToList() : [];
-        return new ReplayReport(dryRun, replayed, notFound, failure, cancelled);
+        return new ReplayReport(dryRun, replayed, notFound, failure, cancelled, incomplete);
     }
 
     private static void CheckLimit(int limit)
