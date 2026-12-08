@@ -1,5 +1,8 @@
 <Solution>
   <Folder Name="/samples/">
+    <Project Path="samples/Coffee.Contracts/Coffee.Contracts.csproj" />
+    <Project Path="samples/Coffee.OrderService/Coffee.OrderService.csproj" />
+    <Project Path="samples/Coffee.PickupService/Coffee.PickupService.csproj" />
     <Project Path="samples/Sample.Consumer/Sample.Consumer.csproj" />
     <Project Path="samples/Sample.Contracts/Sample.Contracts.csproj" />
     <Project Path="samples/Sample.Producer/Sample.Producer.csproj" />

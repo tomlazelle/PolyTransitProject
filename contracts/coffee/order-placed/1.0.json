@@ -1,0 +1,86 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "coffee.order-placed:1.0",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "orderId",
+    "customerName",
+    "items",
+    "paymentToken",
+    "total",
+    "placedAt"
+  ],
+  "properties": {
+    "orderId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "customerName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 50
+    },
+    "items": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 10,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "drink",
+          "size",
+          "milk",
+          "extraShots"
+        ],
+        "properties": {
+          "drink": {
+            "type": "string",
+            "enum": [
+              "latte",
+              "cappuccino",
+              "americano",
+              "mocha",
+              "cold-brew"
+            ]
+          },
+          "size": {
+            "type": "string",
+            "enum": [
+              "tall",
+              "grande",
+              "venti"
+            ]
+          },
+          "milk": {
+            "type": "string",
+            "enum": [
+              "whole",
+              "oat",
+              "almond",
+              "none"
+            ]
+          },
+          "extraShots": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4
+          }
+        }
+      }
+    },
+    "paymentToken": {
+      "type": "string",
+      "minLength": 1
+    },
+    "total": {
+      "type": "number",
+      "minimum": 0
+    },
+    "placedAt": {
+      "type": "string",
+      "format": "date-time"
+    }
+  }
+}

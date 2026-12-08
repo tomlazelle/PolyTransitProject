@@ -1,0 +1,67 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "coffee.drink-requested:1.0",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "orderId",
+    "drinkId",
+    "customerName",
+    "drink",
+    "size",
+    "milk",
+    "extraShots",
+    "requestedAt"
+  ],
+  "properties": {
+    "orderId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "drinkId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "customerName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 50
+    },
+    "drink": {
+      "type": "string",
+      "enum": [
+        "latte",
+        "cappuccino",
+        "americano",
+        "mocha",
+        "cold-brew"
+      ]
+    },
+    "size": {
+      "type": "string",
+      "enum": [
+        "tall",
+        "grande",
+        "venti"
+      ]
+    },
+    "milk": {
+      "type": "string",
+      "enum": [
+        "whole",
+        "oat",
+        "almond",
+        "none"
+      ]
+    },
+    "extraShots": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 4
+    },
+    "requestedAt": {
+      "type": "string",
+      "format": "date-time"
+    }
+  }
+}

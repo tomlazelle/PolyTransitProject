@@ -67,6 +67,12 @@ The target framework, version and shared package metadata are set in one place, 
 
 * **TypeScript / Node** (`typescript/`, alpha): see [`typescript/README.md`](typescript/README.md). Same conformance suite and cross-language tests; Node 20+.
 
+### Sample: coffee shop
+
+[`samples/coffee-shop`](samples/coffee-shop/README.md) is a larger worked example: place a drink order and it flows through
+payment (Python), barista (TypeScript) and pickup (.NET) services, with seven contracts, a declined-payment branch and
+contract rejection at the edge. `docker compose --profile coffee up -d --build --wait`, then `python3 samples/coffee-shop/smoke.py`.
+
 ### Cross-language interop
 
 [`interop/run.py`](interop/run.py) runs a 3 x 3 matrix against the Compose stack: the .NET sample, the Python SDK and the

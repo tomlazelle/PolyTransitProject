@@ -1,0 +1,11 @@
+{
+  "name": "coffee-barista-service",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Barista service for the PolyTransit coffee-shop sample (TypeScript SDK).",
+  "scripts": { "start": "node index.mjs" },
+  "dependencies": {
+    "polytransit": "file:../../../typescript"
+  }
+}

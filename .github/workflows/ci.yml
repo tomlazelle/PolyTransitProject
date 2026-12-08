@@ -69,9 +69,13 @@ jobs:
           npm test
       - name: Cross-language interop matrix (3 producers x 3 consumers)
         run: python interop/run.py
+      - name: Coffee shop sample (4 services, 3 languages)
+        run: |
+          docker compose --profile coffee up -d --build --wait
+          python samples/coffee-shop/smoke.py
       - name: Logs on failure
         if: failure()
-        run: docker compose logs
+        run: docker compose --profile coffee logs
       - name: Stop
         if: always()
-        run: docker compose down -v
+        run: docker compose --profile coffee down -v

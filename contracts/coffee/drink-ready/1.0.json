@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "coffee.drink-ready:1.0",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "orderId",
+    "drinkId",
+    "readyAt"
+  ],
+  "properties": {
+    "orderId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "drinkId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "readyAt": {
+      "type": "string",
+      "format": "date-time"
+    }
+  }
+}

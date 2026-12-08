@@ -77,5 +77,65 @@ services:
       rabbitmq: { condition: service_healthy }
       contract-registry: { condition: service_healthy }
 
+  # ---- Coffee-shop sample (docker compose --profile coffee up --build) -------------------------------------------
+  order-service:
+    profiles: [coffee]
+    build:
+      context: .
+      args:
+        PROJECT: samples/Coffee.OrderService
+        ASSEMBLY: Coffee.OrderService.dll
+    environment:
+      Messaging__ApplicationName: order-service
+      Messaging__ContractRegistry__BaseUrl: http://contract-registry:8080
+      Messaging__RabbitMq__Host: rabbitmq
+    depends_on:
+      rabbitmq: { condition: service_healthy }
+      contract-registry: { condition: service_healthy }
+    ports:
+      - "5060:8080"
+    healthcheck:
+      <<: *tcp-health
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/8080 && printf \"GET /health/ready HTTP/1.0\\r\\n\\r\\n\" >&3 && head -n1 <&3 | grep -q 200'"]
+
+  pickup-service:
+    profiles: [coffee]
+    build:
+      context: .
+      args:
+        PROJECT: samples/Coffee.PickupService
+        ASSEMBLY: Coffee.PickupService.dll
+    environment:
+      Messaging__ApplicationName: pickup-service
+      Messaging__ContractRegistry__BaseUrl: http://contract-registry:8080
+      Messaging__RabbitMq__Host: rabbitmq
+    depends_on:
+      rabbitmq: { condition: service_healthy }
+      contract-registry: { condition: service_healthy }
+
+  payment-service:
+    profiles: [coffee]
+    build:
+      context: .
+      dockerfile: samples/coffee-shop/payment-service/Dockerfile
+    environment:
+      POLYTRANSIT_REGISTRY_URL: http://contract-registry:8080
+      POLYTRANSIT_AMQP_URL: amqp://guest:guest@rabbitmq:5672/
+    depends_on:
+      rabbitmq: { condition: service_healthy }
+      contract-registry: { condition: service_healthy }
+
+  barista-service:
+    profiles: [coffee]
+    build:
+      context: .
+      dockerfile: samples/coffee-shop/barista-service/Dockerfile
+    environment:
+      POLYTRANSIT_REGISTRY_URL: http://contract-registry:8080
+      POLYTRANSIT_AMQP_URL: amqp://guest:guest@rabbitmq:5672/
+    depends_on:
+      rabbitmq: { condition: service_healthy }
+      contract-registry: { condition: service_healthy }
+
 volumes:
   registry-data:
