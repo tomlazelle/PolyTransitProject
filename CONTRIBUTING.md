@@ -33,7 +33,7 @@ dotnet test                                  # everything, needs Docker
 ## Adding a language SDK
 
 Implement protocol v1 as written, pass every case in `conformance/`, and add a cross-language test against the .NET
-sample. Ambiguities you hit are protocol bugs: fix `docs/protocol.md` and add a conformance case.
+sample, and extend `interop/run.py` so the new SDK joins the matrix. Ambiguities you hit are protocol bugs: fix `docs/protocol.md` and add a conformance case.
 
 ## License
 

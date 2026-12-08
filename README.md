@@ -67,6 +67,13 @@ The target framework, version and shared package metadata are set in one place, 
 
 * **TypeScript / Node** (`typescript/`, alpha): see [`typescript/README.md`](typescript/README.md). Same conformance suite and cross-language tests; Node 20+.
 
+### Cross-language interop
+
+[`interop/run.py`](interop/run.py) runs a 3 x 3 matrix against the Compose stack: the .NET sample, the Python SDK and the
+TypeScript SDK each publish both sample contracts, and each consumes what all three published, checking the message and its
+`source`. CI runs it on every push. Releases (NuGet, PyPI, npm) go through [`release.yml`](.github/workflows/release.yml),
+which uses OIDC trusted publishing behind a protected `release` environment and only runs when a GitHub Release is published.
+
 ## Programming model
 
 ```csharp

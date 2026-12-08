@@ -193,4 +193,35 @@ describe.skipIf(!enabled)("integration (real RabbitMQ)", () => {
       await m.stop();
     }
   });
+
+  it.skipIf(!process.env["POLYTRANSIT_RESTART_BROKER_CMD"])("survives a broker restart", async () => {
+    const { execSync } = await import("node:child_process");
+    const { dirname, join } = await import("node:path");
+    const { fileURLToPath } = await import("node:url");
+    const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
+    const got: MessageContext[] = [];
+    const m = make(app(), { networkRecoveryIntervalMs: 500 });
+    m.publishes(SUBMITTED);
+    m.consumes(SUBMITTED, (ctx) => void got.push(ctx));
+    await m.start();
+    try {
+      await m.publish(NAME, order());
+      expect(await until(() => got.length === 1)).toBe(true);
+
+      execSync(process.env["POLYTRANSIT_RESTART_BROKER_CMD"]!, { cwd: repoRoot, stdio: "ignore" });
+      let recovered = false;
+      for (let i = 0; i < 120 && !recovered; i++) {
+        try {
+          await m.publish(NAME, order());
+          recovered = true;
+        } catch {
+          await new Promise((r) => setTimeout(r, 500));
+        }
+      }
+      expect(recovered, "publisher did not recover after the broker restart").toBe(true);
+      expect(await until(() => got.length >= 2, 30_000), "consumer did not resume").toBe(true);
+    } finally {
+      await m.stop();
+    }
+  }, 120_000);
 });

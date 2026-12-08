@@ -1,0 +1,98 @@
+#!/usr/bin/env python3
+"""Cross-language interop matrix: every SDK publishes both sample contracts and every SDK consumes them.
+
+Needs the Compose stack running (`docker compose up -d --build --wait`), the Python SDK installed and the TypeScript SDK
+built (`npm ci && npm run build` in typescript/). Python 3 standard library only here; the Python SDK is run as a child.
+
+Producers : .NET sample producer (HTTP), Python SDK, TypeScript SDK
+Consumers : .NET sample consumer (container logs), Python SDK, TypeScript SDK
+Pass: all 3 consumers saw all 3 producers' messages, for both contracts, with the right `source`.
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+import urllib.request
+import uuid
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+PY = os.environ.get("POLYTRANSIT_PYTHON", sys.executable)
+PRODUCER_URL = os.environ.get("POLYTRANSIT_SAMPLE_PRODUCER_URL", "http://localhost:5051")
+SOURCES = {"dotnet": "sample-producer", "python": "interop-py", "typescript": "interop-ts"}
+
+
+def child(cmd, cwd):
+    return subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+
+
+def wait_ready(p, label):
+    end = time.time() + 60
+    while time.time() < end:
+        line = p.stdout.readline()
+        if line.strip() == "READY":
+            return
+        if not line and p.poll() is not None:
+            raise SystemExit(f"{label} consumer exited early")
+    raise SystemExit(f"{label} consumer did not become ready")
+
+
+def http(method, path, body=None):
+    req = urllib.request.Request(PRODUCER_URL + path, method=method, data=json.dumps(body).encode(),
+                                 headers={"content-type": "application/json"})
+    with urllib.request.urlopen(req, timeout=15) as r:
+        return json.loads(r.read())
+
+
+def main() -> int:
+    run_id = uuid.uuid4().hex[:6]
+    py_c = child([PY, "python/examples/interop.py", "consume", f"interop-py-c-{run_id}"], ROOT)
+    ts_c = child(["node", "examples/interop.mjs", "consume", f"interop-ts-c-{run_id}"], ROOT / "typescript")
+    try:
+        wait_ready(py_c, "python")
+        wait_ready(ts_c, "typescript")
+
+        orders = {}
+        o = http("POST", "/orders", {"total": 19.99})
+        http("POST", f"/orders/{o['orderId']}/cancel", {"reason": "interop"})
+        orders["dotnet"] = o["orderId"]
+        out = subprocess.run([PY, "python/examples/interop.py", "produce", SOURCES["python"]], cwd=ROOT, check=True, capture_output=True, text=True).stdout
+        orders["python"] = json.loads(out.strip().splitlines()[-1])["orderId"]
+        out = subprocess.run(["node", "examples/interop.mjs", "produce", SOURCES["typescript"]], cwd=ROOT / "typescript", check=True, capture_output=True, text=True).stdout
+        orders["typescript"] = json.loads(out.strip().splitlines()[-1])["orderId"]
+
+        time.sleep(3)
+        py_c.terminate(); ts_c.terminate()
+        received = {
+            "python": set(re.findall(r"RECEIVED (\S+) (\S+) (\S+)", py_c.communicate(timeout=20)[0])),
+            "typescript": set(re.findall(r"RECEIVED (\S+) (\S+) (\S+)", ts_c.communicate(timeout=20)[0])),
+        }
+        logs = subprocess.run(["docker", "compose", "logs", "--no-color", "sample-consumer"], cwd=ROOT, capture_output=True, text=True).stdout
+        dn = set()
+        for m in re.finditer(r"Received order (\S+) message \S+ \((\S+):\d[\d.]*\) from (\S+)", logs):
+            dn.add((m.group(2), m.group(1), m.group(3)))
+        for m in re.finditer(r"Order (\S+) cancelled \(message \S+, (\S+):\d[\d.]*\) from (\S+)", logs):
+            dn.add((m.group(2), m.group(1), m.group(3)))
+        received["dotnet"] = dn
+
+        ok = True
+        print(f"{'consumer \\ producer':22}" + "".join(f"{p:>14}" for p in SOURCES))
+        for c, got in received.items():
+            cells = []
+            for p, src in SOURCES.items():
+                both = {("orders.order-submitted", orders[p], src), ("orders.order-cancelled", orders[p], src)} <= got
+                ok &= both
+                cells.append("ok" if both else "MISSING")
+            print(f"{c:22}" + "".join(f"{x:>14}" for x in cells))
+        print("PASS" if ok else "FAIL")
+        return 0 if ok else 1
+    finally:
+        for p in (py_c, ts_c):
+            if p.poll() is None:
+                p.kill()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

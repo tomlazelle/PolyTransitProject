@@ -1,0 +1,92 @@
+# Publishes packages when a GitHub Release is published. Nothing runs until you create a release.
+#
+# One-time setup (all three use OIDC "trusted publishing", so there are no long-lived API keys in this repo):
+#   * GitHub: create an environment named `release` (Settings > Environments) and add required reviewers.
+#   * NuGet:  nuget.org > Trusted Publishing > add this repo + workflow `release.yml` + environment `release`;
+#             set the repository variable NUGET_USER to the nuget.org profile name that owns the packages.
+#   * PyPI:   pypi.org > the project's Publishing > add a trusted publisher (this repo, `release.yml`, env `release`).
+#   * npm:    npmjs.com > the package's Settings > Trusted Publisher (this repo, `release.yml`, env `release`).
+# Tag format: v0.1.0-alpha.1 (the tag, minus `v`, must equal every package's version; the check below enforces it).
+name: Release
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tag matches package versions
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          net=$(grep -oP '(?<=<Version>)[^<]+' dotnet/Directory.Build.props)
+          js=$(node -p "require('./typescript/package.json').version")
+          py=$(grep -oP '(?<=^version = ")[^"]+' python/pyproject.toml)
+          echo "tag=$tag dotnet=$net npm=$js python=$py"
+          # PEP 440 spells 0.1.0-alpha.1 as 0.1.0a1
+          py_expected=$(echo "$tag" | sed -E 's/-alpha\./a/; s/-beta\./b/; s/-rc\./rc/')
+          [ "$net" = "$tag" ] && [ "$js" = "$tag" ] && [ "$py" = "$py_expected" ] || { echo "version mismatch"; exit 1; }
+
+  nuget:
+    needs: verify
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - run: dotnet test dotnet/PolyTransit.slnx --configuration Release
+      - run: dotnet pack dotnet/PolyTransit.slnx --configuration Release --no-build --output artifacts
+      - uses: NuGet/login@v1
+        id: login
+        with:
+          user: ${{ vars.NUGET_USER }}
+      - run: dotnet nuget push "artifacts/*.nupkg" --source https://api.nuget.org/v3/index.json --api-key "${{ steps.login.outputs.NUGET_API_KEY }}" --skip-duplicate
+
+  pypi:
+    needs: verify
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: |
+          python -m pip install build
+          python -m build python --outdir dist
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist
+
+  npm:
+    needs: verify
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+      - working-directory: typescript
+        run: |
+          npm ci
+          npm run typecheck
+          npm run build
+          npm publish --provenance --access public --tag next

@@ -48,6 +48,7 @@ jobs:
           POLYTRANSIT_AMQP_URL: amqp://guest:guest@localhost:5672/
           POLYTRANSIT_REGISTRY_URL: http://localhost:5050
           POLYTRANSIT_SAMPLE_PRODUCER_URL: http://localhost:5051
+          POLYTRANSIT_RESTART_BROKER_CMD: docker compose restart rabbitmq
         run: |
           pip install -e ".[test]"
           pytest -q
@@ -60,11 +61,14 @@ jobs:
           POLYTRANSIT_AMQP_URL: amqp://guest:guest@localhost:5672/
           POLYTRANSIT_REGISTRY_URL: http://localhost:5050
           POLYTRANSIT_SAMPLE_PRODUCER_URL: http://localhost:5051
+          POLYTRANSIT_RESTART_BROKER_CMD: docker compose restart rabbitmq
         run: |
           npm ci
           npm run typecheck
           npm run build
           npm test
+      - name: Cross-language interop matrix (3 producers x 3 consumers)
+        run: python interop/run.py
       - name: Logs on failure
         if: failure()
         run: docker compose logs

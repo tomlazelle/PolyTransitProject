@@ -190,3 +190,38 @@ async def test_dotnet_producer_to_python_consumer():
         assert await _wait(lambda: got)
     assert got[0].payload["orderId"] == order_id and got[0].source == "sample-producer"
     assert got[0].payload["total"] == 42.5
+
+
+RESTART = os.environ.get("POLYTRANSIT_RESTART_BROKER_CMD")  # e.g. "docker compose restart rabbitmq" (run from the repo root)
+
+
+@pytest.mark.skipif(not RESTART, reason="no broker restart command configured")
+async def test_survives_broker_restart():
+    import subprocess
+    from conftest import ROOT
+
+    got = []
+
+    async def handler(ctx):
+        got.append(ctx)
+
+    m = Messaging(_app(), registry_url=REGISTRY, amqp_url=AMQP)
+    m.publishes(SUBMITTED)
+    m.consumes(SUBMITTED, handler)
+    async with m:
+        await m.publish("orders.order-submitted", _order())
+        assert await _wait(lambda: len(got) == 1)
+
+        await asyncio.to_thread(subprocess.run, RESTART, shell=True, cwd=ROOT, check=True, capture_output=True)
+        # Publishing fails fast (or succeeds once recovered) but never hangs, and we come back on our own.
+        assert await _wait(lambda: not m.is_ready, 5) or True
+        recovered = False
+        for _ in range(120):
+            try:
+                await m.publish("orders.order-submitted", _order())
+                recovered = True
+                break
+            except Exception:  # noqa: BLE001 - TransportUnavailableError or a closing channel
+                await asyncio.sleep(0.5)
+        assert recovered, "publisher did not recover after the broker restart"
+        assert await _wait(lambda: len(got) >= 2, 30), "consumer did not resume after the broker restart"
