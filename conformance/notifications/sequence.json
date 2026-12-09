@@ -1,0 +1,232 @@
+{
+ "description": "Deduplication by eventId over a bounded window (capacity = how many most-recent distinct event ids are remembered). Each delivery is a notification already parsed as valid. A conforming listener hands the handler exactly the `delivered` ids, in order.",
+ "cases": [
+  {
+   "name": "distinct notifications are all delivered, in arrival order",
+   "capacity": 10,
+   "deliveries": [
+    {
+     "eventId": "a",
+     "name": "orders.order-submitted",
+     "version": "1.0",
+     "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
+     "eventId": "b",
+     "name": "orders.order-submitted",
+     "version": "1.0",
+     "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
+     "eventId": "c",
+     "name": "orders.order-submitted",
+     "version": "1.0",
+     "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    }
+   ],
+   "delivered": [
+    "a",
+    "b",
+    "c"
+   ]
+  },
+  {
+   "name": "a duplicate event id is delivered once",
+   "capacity": 10,
+   "deliveries": [
+    {
+     "eventId": "a",
+     "name": "orders.order-submitted",
+     "version": "1.0",
+     "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
+     "eventId": "a",
+     "name": "orders.order-submitted",
+     "version": "1.0",
+     "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
+     "eventId": "b",
+     "name": "orders.order-submitted",
+     "version": "1.0",
+     "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
+     "eventId": "a",
+     "name": "orders.order-submitted",
+     "version": "1.0",
+     "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    }
+   ],
+   "delivered": [
+    "a",
+    "b"
+   ]
+  },
+  {
+   "name": "out-of-order versions are delivered as they arrive (no ordering is promised)",
+   "capacity": 10,
+   "deliveries": [
+    {
+     "eventId": "a",
+     "name": "orders.order-submitted",
+     "version": "2.0",
+     "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
+     "eventId": "b",
+     "name": "orders.order-submitted",
+     "version": "1.0",
+     "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    }
+   ],
+   "delivered": [
+    "a",
+    "b"
+   ]
+  },
+  {
+   "name": "a late notification for an older version is still delivered",
+   "capacity": 10,
+   "deliveries": [
+    {
+     "eventId": "a",
+     "name": "orders.order-submitted",
+     "version": "3.0",
+     "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
+     "eventId": "b",
+     "name": "orders.order-submitted",
+     "version": "2.0",
+     "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
+     "eventId": "c",
+     "name": "orders.order-submitted",
+     "version": "1.0",
+     "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    }
+   ],
+   "delivered": [
+    "a",
+    "b",
+    "c"
+   ]
+  },
+  {
+   "name": "the same contract with a new event id is a new notification",
+   "capacity": 10,
+   "deliveries": [
+    {
+     "eventId": "a",
+     "name": "orders.order-submitted",
+     "version": "1.0",
+     "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
+     "eventId": "b",
+     "name": "orders.order-submitted",
+     "version": "1.0",
+     "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    }
+   ],
+   "delivered": [
+    "a",
+    "b"
+   ]
+  },
+  {
+   "name": "the oldest event id is forgotten when capacity is exceeded",
+   "capacity": 3,
+   "deliveries": [
+    {
+     "eventId": "a",
+     "name": "orders.order-submitted",
+     "version": "1.0",
+     "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
+     "eventId": "b",
+     "name": "orders.order-submitted",
+     "version": "1.0",
+     "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
+     "eventId": "c",
+     "name": "orders.order-submitted",
+     "version": "1.0",
+     "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
+     "eventId": "d",
+     "name": "orders.order-submitted",
+     "version": "1.0",
+     "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
+     "eventId": "a",
+     "name": "orders.order-submitted",
+     "version": "1.0",
+     "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
+     "eventId": "d",
+     "name": "orders.order-submitted",
+     "version": "1.0",
+     "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    }
+   ],
+   "delivered": [
+    "a",
+    "b",
+    "c",
+    "d",
+    "a"
+   ]
+  },
+  {
+   "name": "a repeat does not refresh its position",
+   "capacity": 2,
+   "deliveries": [
+    {
+     "eventId": "a",
+     "name": "orders.order-submitted",
+     "version": "1.0",
+     "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
+     "eventId": "b",
+     "name": "orders.order-submitted",
+     "version": "1.0",
+     "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
+     "eventId": "a",
+     "name": "orders.order-submitted",
+     "version": "1.0",
+     "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
+     "eventId": "c",
+     "name": "orders.order-submitted",
+     "version": "1.0",
+     "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
+     "eventId": "a",
+     "name": "orders.order-submitted",
+     "version": "1.0",
+     "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    }
+   ],
+   "delivered": [
+    "a",
+    "b",
+    "c",
+    "a"
+   ]
+  }
+ ]
+}

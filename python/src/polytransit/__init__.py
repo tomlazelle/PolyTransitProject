@@ -6,12 +6,13 @@ from .errors import (
     ContractValidationError, PolyTransitError, PublishOutcomeUnknownError, PublishRejectedError, StartupError,
     TransportUnavailableError, UnroutableMessageError, ValidationError,
 )
+from .notifications import ContractPublished
 from .pipeline import ConsumerPipeline, Disposition, InboundResult, MessageContext
 
 __all__ = [
     "Messaging", "Contract", "ContractIdentity", "SchemaValidator", "ConsumerPipeline", "Disposition", "InboundResult",
     "MessageContext", "ContractValidationError", "PolyTransitError", "StartupError", "TransportUnavailableError",
-    "ValidationError", "PublishRejectedError", "UnroutableMessageError", "PublishOutcomeUnknownError",
+    "ContractPublished", "ValidationError", "PublishRejectedError", "UnroutableMessageError", "PublishOutcomeUnknownError",
 ]
 __version__ = "0.1.0a1"
 from .inbox import BeginResult, InboxGuard, InboxOptions, InboxStore, InMemoryInboxStore, PostgresInboxStore  # noqa: E402

@@ -1,6 +1,7 @@
 using System.Text.Json;
 using PolyTransit.ContractRegistry.Api.Compatibility;
 using PolyTransit.ContractRegistry.Api.Models;
+using PolyTransit.ContractRegistry.Api.Notifications;
 using PolyTransit.ContractRegistry.Api.Persistence;
 using PolyTransit.ContractRegistry.Api.Validation;
 using PolyTransit.Contracts;
@@ -16,12 +17,22 @@ public sealed record RegisterResult(
     CompatibilityReport? Compatibility = null);
 
 public sealed class ContractService(
-    IContractRepository repository, ISchemaValidator schemaValidator, CompatibilityPolicy policy)
+    IContractRepository repository, ISchemaValidator schemaValidator, CompatibilityPolicy policy,
+    IContractNotifier? notifier = null)
 {
     public const string SupportedSchemaType = "json-schema";
     public const string SupportedSchemaVersion = "2020-12";
 
     public async Task<RegisterResult> RegisterAsync(RegisterContractRequest request, CancellationToken ct, bool dryRun = false)
+    {
+        var result = await RegisterCoreAsync(request, ct, dryRun);
+        // Announced after the registration lock is released, so a slow broker never delays other registrations.
+        if (result.Outcome == RegisterOutcome.Created && !dryRun && result.Contract is not null && notifier is not null)
+            await notifier.PublishedAsync(result.Contract, ct);
+        return result;
+    }
+
+    private async Task<RegisterResult> RegisterCoreAsync(RegisterContractRequest request, CancellationToken ct, bool dryRun)
     {
         var errors = new List<string>();
         ContractIdentity? identity = null;

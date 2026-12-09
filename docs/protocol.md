@@ -226,6 +226,15 @@ called per message. Only `json-schema` / `2020-12` is supported in protocol v1.
 This is close to, but **not identical to**, RFC 8785; treat the hash as an opaque content identity, not something to
 recompute for validation.
 
+
+### 8.1 Contract notifications
+
+After a successful registration the registry may announce it on the broker's control exchange `polytransit.contracts` (durable fanout):
+a JSON body `{eventId, type: "contract.published", name, version, hash, publishedAt}` that references the contract and never
+carries the schema. Every running instance listens on its own exclusive queue. Notifications are best effort (duplicated, delayed,
+reordered or lost), so a receiver deduplicates by `eventId` and reconciles with the registry. See
+[contract-notifications.md](contract-notifications.md) and [`conformance/notifications/`](../conformance/notifications).
+
 ## 9. Interoperability checklist for a new language
 
 * [ ] Reads/writes the envelope exactly as in section 2.1, ignoring unknown fields.

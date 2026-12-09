@@ -9,6 +9,9 @@ import {
 } from "./errors.js";
 import { ConsumerPipeline, readRetryCount, type Handler } from "./pipeline.js";
 import { RegistryClient, type RegistryToken } from "./registry.js";
+import {
+  NOTIFICATION_EXCHANGE, NotificationDeduper, parseNotification, type ContractPublished, type NotificationHandler, type ResyncHandler,
+} from "./notifications.js";
 import * as topology from "./topology.js";
 import { RetrySchedule } from "./retry.js";
 import { InboxGuard, type InboxOptions, type InboxStore } from "./inbox.js";
@@ -224,7 +227,60 @@ export class Messaging {
     this.consumerTags.length = 0;
     for (const { identity, handler } of this.cons) await this.startConsumer(ch, identity, handler);
     this.channel = ch;
+    if (this.notifyHandler) {
+      await this.startNotifications(model as any);
+      if (this.started && this.notifyResync) void Promise.resolve(this.notifyResync()).catch((e: Error) => this.log.error(`Reconciling contracts after a reconnect failed: ${e.message}`));
+    }
     this.connected = true;
+  }
+
+  private notifyHandler?: NotificationHandler;
+  private notifyResync?: ResyncHandler;
+  private readonly deduper = new NotificationDeduper();
+  private notifyChannel?: { cancel(tag: string): Promise<unknown> };
+  private notifyTag?: string;
+
+  /**
+   * Hear "contract published" notifications from the registry (docs/contract-notifications.md); call before `start()`.
+   *
+   * Each running instance receives every notification. They are hints, never schema bytes: fetch the authoritative contract from the
+   * registry. Duplicates and malformed bodies are dropped; delayed, reordered or lost ones are possible, so `onResync` runs after every
+   * broker reconnect for you to reconcile with the registry.
+   */
+  onContractPublished(handler: NotificationHandler, onResync?: ResyncHandler): void {
+    this.notifyHandler = handler;
+    this.notifyResync = onResync;
+  }
+
+  /** Handle one received body: parse, drop malformed and duplicates, call the handler. Public so tests can feed bodies. */
+  async processNotification(body: Buffer | string): Promise<void> {
+    const parsed = parseNotification(body);
+    if (parsed.result === "invalid") {
+      this.log.warn(`Ignored a malformed contract notification: ${parsed.error}`);
+      return;
+    }
+    if (parsed.result === "ignored" || !this.notifyHandler) return;
+    const event: ContractPublished = parsed.event;
+    if (!this.deduper.tryAdd(event.eventId)) return;
+    try {
+      await this.notifyHandler(event);
+    } catch (ex) {
+      this.log.error(`The contract notification handler failed for ${event.name}:${event.version}: ${(ex as Error).message}`);
+    }
+  }
+
+  private async startNotifications(model: { createChannel(): Promise<any> }): Promise<void> {
+    const ch = await model.createChannel();
+    ch.on("error", (e: Error) => this.log.warn(`RabbitMQ notification channel error: ${e.message}`));
+    await ch.assertExchange(NOTIFICATION_EXCHANGE, "fanout", { durable: true });
+    // Exclusive and auto-delete: this instance's own copy of every notification (no competing consumers). A fresh name on every
+    // (re)connect, because the old queue went away with the old connection.
+    const queue = `${this.o.applicationName}.contract-events.${randomUUID().replaceAll("-", "")}`;
+    await ch.assertQueue(queue, { durable: false, exclusive: true, autoDelete: true });
+    await ch.bindQueue(queue, NOTIFICATION_EXCHANGE, "");
+    const { consumerTag } = await ch.consume(queue, (msg: ConsumeMessage | null) => { if (msg) void this.processNotification(msg.content); }, { noAck: true }); // best effort: nothing is redelivered
+    this.notifyChannel = ch;
+    this.notifyTag = consumerTag;
   }
 
   private readonly schedule: RetrySchedule;
@@ -359,6 +415,7 @@ export class Messaging {
   /** Stop taking deliveries, let in-flight handlers finish (bounded), then close. */
   async stop(): Promise<void> {
     this.stopping = true;
+    if (this.notifyChannel && this.notifyTag) await this.notifyChannel.cancel(this.notifyTag).catch(() => undefined);
     const ch = this.channel;
     for (const tag of this.consumerTags.splice(0)) {
       try {
