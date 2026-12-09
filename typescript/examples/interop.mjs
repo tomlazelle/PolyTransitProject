@@ -1,6 +1,7 @@
 // Tiny CLI used by the cross-language interop matrix (interop/run.py). Requires `npm run build`.
 //   interop.mjs consume <application-name>   prints READY, then one 'RECEIVED <contract> <orderId> <source>' per message
 //   interop.mjs produce <source-name>        publishes one order-submitted and one order-cancelled, prints the order id
+//   interop.mjs trace <application-name>     prints READY; consumes order-cancelled and prints this SDK's spans as 'SPAN <json>' lines
 import { randomUUID } from "node:crypto";
 import { Messaging } from "../dist/index.js";
 
@@ -10,8 +11,36 @@ const SUBMITTED = "orders.order-submitted:1.0";
 const CANCELLED = "orders.order-cancelled:1.0";
 const [mode, name] = process.argv.slice(2);
 
+if (mode === "trace") {
+  const { context, trace } = await import("@opentelemetry/api");
+  const { AsyncLocalStorageContextManager } = await import("@opentelemetry/context-async-hooks");
+  const { BasicTracerProvider, SimpleSpanProcessor } = await import("@opentelemetry/sdk-trace-base");
+  context.setGlobalContextManager(new AsyncLocalStorageContextManager().enable());
+  const exporter = {
+    export(spans, done) {
+      for (const s of spans) {
+        if (s.instrumentationScope.name !== "polytransit") continue;
+        const a = s.attributes;
+        console.log("SPAN " + JSON.stringify({
+          sdk: "typescript", kind: ["internal", "server", "client", "producer", "consumer"][s.kind], name: s.name,
+          trace: s.spanContext().traceId, span: s.spanContext().spanId, parent: s.parentSpanContext?.spanId ?? null,
+          message: a["messaging.message.id"], correlation: a["messaging.message.conversation_id"], causation: a["polytransit.message.causation_id"],
+        }));
+      }
+      done({ code: 0 });
+    },
+    shutdown: async () => {},
+  };
+  trace.setGlobalTracerProvider(new BasicTracerProvider({ spanProcessors: [new SimpleSpanProcessor(exporter)] }));
+}
+
 const m = new Messaging({ applicationName: name, registryUrl, amqpUrl });
-if (mode === "consume") {
+if (mode === "trace") {
+  m.consumes(CANCELLED, async () => {});
+  await m.start();
+  console.log("READY");
+  process.on("SIGTERM", async () => { await m.stop(); process.exit(0); });
+} else if (mode === "consume") {
   const on = (ctx) => console.log("RECEIVED", ctx.contract.name, ctx.payload.orderId, ctx.source);
   m.consumes(SUBMITTED, on);
   m.consumes(CANCELLED, on);

@@ -84,6 +84,13 @@ public sealed class MessagingOptions
     /// </summary>
     public TimeSpan ContractRefreshInterval { get; set; } = TimeSpan.Zero;
 
+    /// <summary>
+    /// Emit publish / receive / handler spans (<c>ActivitySource</c> "PolyTransit.Client") and write and read the W3C <c>traceparent</c>
+    /// header. <c>false</c> turns all of it off; correlation and causation ids still work (docs/observability.md). With the default
+    /// (<c>true</c>) nothing happens unless something listens to the source.
+    /// </summary>
+    public bool Tracing { get; set; } = true;
+
     private readonly Dictionary<Type, List<string>> _acceptedVersions = [];
 
     /// <summary>Extra contract versions each consumed message type also accepts (see <see cref="AcceptContractVersions{TMessage}"/>).</summary>

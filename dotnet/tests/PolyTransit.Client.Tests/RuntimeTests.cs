@@ -58,7 +58,14 @@ public sealed class FakeTransport : IMessageTransport, IConsumerTransport, ITran
     }
     public Task StopAsync(CancellationToken ct) { Stopped = true; return Task.CompletedTask; }
     public List<OutboundTransportMessage> Sent { get; } = [];
-    public Task PublishAsync(OutboundTransportMessage m, CancellationToken ct) { Sent.Add(m); return Task.CompletedTask; }
+    /// <summary>When set, publishing throws it (after the message would have been handed to the broker).</summary>
+    public Exception? PublishFailure { get; set; }
+    public Task PublishAsync(OutboundTransportMessage m, CancellationToken ct)
+    {
+        if (PublishFailure is not null) throw PublishFailure;
+        Sent.Add(m);
+        return Task.CompletedTask;
+    }
 }
 
 public sealed class CloneConsumer : IMessageConsumer<OrderSubmittedClone>

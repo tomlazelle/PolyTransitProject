@@ -13,6 +13,7 @@ from .contracts import Contract, ContractIdentity
 from .envelope import H_RETRY_COUNT, read_envelope
 from .errors import ValidationError
 from .inbox import BeginResult, InboxGuard
+from . import telemetry
 
 log = logging.getLogger("polytransit.consumer")
 
@@ -75,16 +76,25 @@ class ConsumerPipeline:
 
     def __init__(self, contract: Contract, handler: Handler, max_attempts: int = 5, discard_on_failure: bool = False,
                  inbox: InboxGuard | None = None, consumer_key: str = "",
-                 accepted: AcceptedVersions | None = None):
+                 accepted: AcceptedVersions | None = None, tracing: bool = True):
         self.contract, self.handler, self.accepted = contract, handler, accepted
+        self.tracing = tracing
         self.inbox, self.consumer_key = inbox, consumer_key
         self.max_attempts, self.discard_on_failure = max_attempts, discard_on_failure
 
     async def handle(self, body: bytes, headers: dict[str, str]) -> InboundResult:
+        with telemetry.process_span(self.tracing, headers) as span:
+            result = await self._handle(body, headers, span)
+            telemetry.set_outcome(span, result.disposition.value)
+            return result
+
+    async def _handle(self, body: bytes, headers: dict[str, str], span: Any) -> InboundResult:
         read = read_envelope(body, headers)
         if read.envelope is None:
             return self._invalid(read.reason or "invalid envelope", read.errors, None)
         env = read.envelope
+        telemetry.describe_process(span, env.contract.name, env.contract.version, self.consumer_key, env.message_id,
+                                   env.correlation_id, env.causation_id, read_retry_count(headers) + 1)
         contract = self.contract
         if env.contract != contract.identity:
             contract = self.accepted.lookup(env.contract) if self.accepted is not None else None
@@ -120,7 +130,9 @@ class ConsumerPipeline:
                     # the whole retry budget, and the message must not reach the error queue for that.
                     return InboundResult(Disposition.DEFER, "Being processed by another worker.")
                 token = claim.token
-            await self.handler(ctx)
+            with telemetry.message_scope(telemetry.CurrentMessage(env.message_id, env.correlation_id, env.causation_id)), \
+                    telemetry.handler_span(self.tracing, env.contract.name, env.contract.version):
+                await self.handler(ctx)
             if token is not None:
                 await self.inbox.store.complete(self.consumer_key, message_key)   # type: ignore[union-attr]
             return InboundResult(Disposition.ACK)

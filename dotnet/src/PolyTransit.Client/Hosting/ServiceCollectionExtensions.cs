@@ -37,6 +37,7 @@ public static class ServiceCollectionExtensions
                 options.StartupRetryTimeout = retry;
             if (TimeSpan.TryParse(configuration["ContractRefreshInterval"], System.Globalization.CultureInfo.InvariantCulture, out var refresh))
                 options.ContractRefreshInterval = refresh;
+            if (bool.TryParse(configuration["Tracing"], out var tracing)) options.Tracing = tracing;
             if (int.TryParse(configuration["MaxConsumerAttempts"], out var attempts)) options.MaxConsumerAttempts = attempts;
             var inv = System.Globalization.CultureInfo.InvariantCulture;
             if (TimeSpan.TryParse(configuration["RetryInitialDelay"], inv, out var initial)) options.RetryInitialDelay = initial;

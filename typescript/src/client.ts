@@ -14,6 +14,7 @@ import {
   NOTIFICATION_EXCHANGE, NotificationDeduper, parseNotification, type ContractPublished, type NotificationHandler, type ResyncHandler,
 } from "./notifications.js";
 import * as topology from "./topology.js";
+import * as telemetry from "./telemetry.js";
 import { RetrySchedule } from "./retry.js";
 import { InboxGuard, type InboxOptions, type InboxStore } from "./inbox.js";
 
@@ -58,6 +59,12 @@ export interface MessagingOptions {
   contractRefreshIntervalMs?: number;
   /** Refresh a configured contract when the registry announces it (notifications are started for you). Default false. */
   refreshOnNotification?: boolean;
+  /**
+   * Emit publish / receive / handler spans and write and read the W3C `traceparent` header (needs `@opentelemetry/api`; see
+   * docs/observability.md). `false` turns all of it off; correlation and causation ids still work. Default true: nothing happens
+   * unless an OpenTelemetry tracer provider is registered.
+   */
+  tracing?: boolean;
   /** Delay between automatic reconnect attempts (ms, with backoff). Default 1000. */
   networkRecoveryIntervalMs?: number;
   logger?: Logger;
@@ -136,6 +143,7 @@ export class Messaging {
       failOnUnroutable: options.failOnUnroutable ?? false,
       contractRefreshIntervalMs: options.contractRefreshIntervalMs ?? 0,
       refreshOnNotification: options.refreshOnNotification ?? false,
+      tracing: options.tracing ?? true,
     };
     if (this.o.contractRefreshIntervalMs < 0) throw new Error("contractRefreshIntervalMs cannot be negative");
     this.inboxGuard = options.inbox ? new InboxGuard(options.inbox, options.inboxOptions) : undefined;
@@ -418,7 +426,7 @@ export class Messaging {
 
     const pipeline = new ConsumerPipeline(
       this.store.get(identity)!, handler, this.o.maxConsumerAttempts, this.o.discardOnFailure,
-      (level, msg) => this.log[level](msg), this.inboxGuard, queue, this.acceptedFor(identity),
+      (level, msg) => this.log[level](msg), this.inboxGuard, queue, this.acceptedFor(identity), this.o.tracing,
     );
     const { consumerTag } = await ch.consume(queue, (msg) => {
       if (!msg) return;
@@ -563,7 +571,14 @@ export class Messaging {
     if (!this.isReady || !ch) throw new TransportUnavailableError("Cannot publish: messaging is not ready (not started, or the broker connection is down).");
     const identity = this.pubs.get(contractName);
     if (!identity) throw new Error(`${contractName} is not declared for publishing. Call publishes('${contractName}:<version>').`);
+    return telemetry.withPublishSpan(this.o.tracing, identity, topology.exchangeName(identity.name), (span) =>
+      this.publishNow(ch, identity, payload, opts, span));
+  }
 
+  private async publishNow(
+    ch: ConfirmChannel, identity: ContractIdentity, payload: unknown,
+    opts: { correlationId?: string; causationId?: string; signal?: AbortSignal }, span: Parameters<typeof telemetry.describePublish>[0],
+  ): Promise<string> {
     // Validate exactly the JSON that will be sent.
     const payloadJson = JSON.stringify(payload);
     if (payloadJson === undefined) throw new Error("payload is not JSON-serializable");
@@ -575,17 +590,20 @@ export class Messaging {
     }
 
     const messageId = randomUUID();
+    const { correlationId, causationId } = telemetry.resolveCorrelation(telemetry.currentMessage(), opts.correlationId, opts.causationId);
+    telemetry.describePublish(span, messageId, correlationId, causationId);
     const envelope = {
       messageId, messageType: identity.name, contractVersion: identity.version, timestamp: utcNow(),
-      correlationId: opts.correlationId ?? null, causationId: opts.causationId ?? null,
+      correlationId, causationId,
       source: this.o.applicationName, payload: parsed,
     };
     const headers: Record<string, string> = {
       [H.messageId]: messageId, [H.messageType]: identity.name, [H.contractVersion]: identity.version,
       [H.protocol]: PROTOCOL_VERSION, [H.source]: this.o.applicationName,
     };
-    if (opts.correlationId) headers[H.correlationId] = opts.correlationId;
-    if (opts.causationId) headers[H.causationId] = opts.causationId;
+    if (correlationId) headers[H.correlationId] = correlationId;
+    if (causationId) headers[H.causationId] = causationId;
+    telemetry.inject(this.o.tracing, headers);
 
     opts.signal?.throwIfAborted();   // aborted before the send: nothing was sent
     const mandatory = this.o.failOnUnroutable;

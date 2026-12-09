@@ -2,6 +2,8 @@
 
   interop.py consume <application-name>   prints READY, then one 'RECEIVED <contract> <orderId> <source>' per message
   interop.py produce <source-name>        publishes one order-submitted and one order-cancelled, prints the order id
+  interop.py relay <application-name>     prints READY; for every order-submitted publishes an order-cancelled from inside the
+                                          handler and prints this SDK's spans as 'SPAN <json>' lines (the trace proof)
 """
 import asyncio
 import json
@@ -29,6 +31,40 @@ async def consume(app: str) -> None:
         await asyncio.Event().wait()
 
 
+async def relay(app: str) -> None:
+    from opentelemetry import trace
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor, SpanExporter, SpanExportResult
+
+    class PrintSpans(SpanExporter):
+        def export(self, spans):
+            for s in spans:
+                if s.instrumentation_scope.name != "polytransit":
+                    continue
+                a = s.attributes or {}
+                print("SPAN", json.dumps({
+                    "sdk": "python", "kind": s.kind.name.lower(), "name": s.name, "trace": format(s.context.trace_id, "032x"),
+                    "span": format(s.context.span_id, "016x"), "parent": format(s.parent.span_id, "016x") if s.parent else None,
+                    "message": a.get("messaging.message.id"), "correlation": a.get("messaging.message.conversation_id"),
+                    "causation": a.get("polytransit.message.causation_id")}), flush=True)
+            return SpanExportResult.SUCCESS
+
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(PrintSpans()))
+    trace.set_tracer_provider(provider)
+
+    m = Messaging(app, registry_url=REGISTRY, amqp_url=AMQP)
+    m.publishes(CANCELLED)
+
+    async def on(ctx):   # no correlation or causation passed: they come from the message being handled
+        await m.publish("orders.order-cancelled", {"orderId": ctx.payload["orderId"], "reason": "relay", "cancelledAt": "2026-10-02T21:00:00Z"})
+
+    m.consumes(SUBMITTED, on)
+    async with m:
+        print("READY", flush=True)
+        await asyncio.Event().wait()
+
+
 async def produce(source: str) -> None:
     m = Messaging(source, registry_url=REGISTRY, amqp_url=AMQP)
     m.publishes(SUBMITTED)
@@ -42,4 +78,4 @@ async def produce(source: str) -> None:
 
 if __name__ == "__main__":
     mode, name = sys.argv[1], sys.argv[2]
-    asyncio.run(consume(name) if mode == "consume" else produce(name))
+    asyncio.run({"consume": consume, "relay": relay}.get(mode, produce)(name))

@@ -45,7 +45,7 @@ Three separate version dimensions exist and are unrelated:
 | `timestamp` | yes | RFC 3339 / ISO-8601 string | Producers write UTC with `Z`; consumers accept any offset |
 | `source` | yes | non-empty string | Publishing application name |
 | `payload` | yes | JSON value | Validated against the contract's JSON Schema |
-| `correlationId`, `causationId` | no | string or `null` | Reserved; producers currently send `null` |
+| `correlationId`, `causationId` | no | non-empty string or `null` | Business correlation and the `messageId` of the causing message; never a trace id. See [observability.md](observability.md) |
 
 Consumers **ignore unknown envelope fields** (forward compatibility). The envelope is owned by this protocol; **never**
 repeat envelope fields inside a payload schema.
@@ -56,7 +56,8 @@ repeat envelope fields inside a payload schema.
 | --- | --- | --- |
 | `x-messaging-protocol-version` | **yes** | `1`. A consumer routes any other value to the invalid queue |
 | `x-message-id`, `x-message-type`, `x-contract-version`, `x-source` | producers send | Diagnostics/routing copies of the envelope fields |
-| `x-correlation-id`, `x-causation-id` | when set | Copies of the reserved fields |
+| `x-correlation-id`, `x-causation-id` | when set | Copies of the envelope fields |
+| `traceparent`, `tracestate` | when a trace is active | W3C Trace Context, written by the producer when tracing is on. Optional, ignored when absent or invalid; it never makes a message invalid ([observability.md](observability.md)) |
 
 The **envelope is authoritative**; headers are conveniences. A producer must not add library-specific headers
 (the reference implementation has a test asserting the exact header set). AMQP properties used: `content-type:
@@ -254,3 +255,4 @@ which case it is retried (and ends in the error queue, never lost) until the ver
 * [ ] Implements the consumer pipeline and ACK rules of section 6, including `x-retry-count`, the delayed-retry wait queues (retry vectors in `conformance/retry`) and the error queue.
 * [ ] Behaves as described in section 7 on connection loss, startup and shutdown.
 * [ ] If it refreshes contracts at runtime, follows section 8.2 and passes `conformance/refresh`.
+* [ ] Writes and reads `correlationId`/`causationId` and the W3C `traceparent` header as in [observability.md](observability.md), and passes `conformance/tracing`.

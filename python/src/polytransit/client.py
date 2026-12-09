@@ -14,7 +14,7 @@ import httpx
 from aiormq.abc import DeliveredMessage
 from aio_pika.abc import AbstractIncomingMessage
 
-from . import topology
+from . import telemetry, topology
 from .contracts import Contract, ContractIdentity, SchemaValidator
 from .envelope import (
     H_CONTRACT_VERSION, H_ERROR_CONSUMER, H_ERROR_REASON, H_ERROR_TIMESTAMP, H_INVALID_CONSUMER, H_INVALID_ERRORS,
@@ -98,6 +98,7 @@ class Messaging:
         inbox_options: InboxOptions | None = None,
         contract_refresh_interval: float = 0.0,
         refresh_on_notification: bool = False,
+        tracing: bool = True,
     ):
         if not application_name or not application_name.strip():
             raise ValueError("application_name is required")
@@ -115,6 +116,8 @@ class Messaging:
         self._confirm_timeout, self._fail_on_unroutable = confirm_timeout, fail_on_unroutable
         # Opt-in duplicate suppression by message id (docs/idempotency.md).
         self._inbox = InboxGuard(inbox, inbox_options) if inbox is not None else None
+        # tracing=False: no spans, no traceparent written, an incoming one ignored. Correlation ids still work (docs/observability.md).
+        self._tracing = tracing
         self._publishes: dict[str, ContractIdentity] = {}
         self._consumes: list[tuple[ContractIdentity, Handler]] = []
         self._store = ContractStore()
@@ -372,7 +375,8 @@ class Messaging:
                 "x-queue-type": "quorum", "x-dead-letter-strategy": "at-least-once", "x-overflow": "reject-publish",
                 "x-message-ttl": delay_ms, "x-dead-letter-exchange": "", "x-dead-letter-routing-key": queue_name})
         pipeline = ConsumerPipeline(self._store.items[identity], handler, self._max_attempts, self._discard, self._inbox, queue_name,
-                                    accepted=_Accepted(self._store, self._accepts.get(identity.name, []), self._nudge) if self._accepts.get(identity.name) else None)
+                                    accepted=_Accepted(self._store, self._accepts.get(identity.name, []), self._nudge) if self._accepts.get(identity.name) else None,
+                                    tracing=self._tracing)
 
         async def on_message(message: AbstractIncomingMessage) -> None:
             task = asyncio.current_task()
@@ -508,6 +512,11 @@ class Messaging:
         identity = self._publishes.get(contract_name)
         if identity is None:
             raise ValueError(f"{contract_name} is not declared for publishing. Call publishes('{contract_name}:<version>').")
+        with telemetry.publish_span(self._tracing, identity.name, identity.version, topology.exchange_name(identity.name)) as span:
+            return await self._publish(identity, payload, correlation_id, causation_id, span)
+
+    async def _publish(self, identity: ContractIdentity, payload: Any, correlation_id: str | None, causation_id: str | None,
+                       span: Any) -> uuid.UUID:
         contract = self._store.items[identity]
 
         # Validate exactly the JSON that will be sent.
@@ -518,6 +527,8 @@ class Messaging:
             raise ContractValidationError(str(identity), errors)
 
         message_id = uuid.uuid4()
+        correlation_id, causation_id = telemetry.resolve_correlation(telemetry.current_message(), correlation_id, causation_id)
+        telemetry.describe_publish(span, message_id, correlation_id, causation_id)
         envelope = {
             "messageId": str(message_id), "messageType": identity.name, "contractVersion": identity.version,
             "timestamp": _utc_now(), "correlationId": correlation_id, "causationId": causation_id,
@@ -529,6 +540,7 @@ class Messaging:
             headers["x-correlation-id"] = correlation_id
         if causation_id:
             headers["x-causation-id"] = causation_id
+        telemetry.inject(self._tracing, headers)
         body = json.dumps(envelope, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         message = aio_pika.Message(body, content_type="application/json", message_id=str(message_id),
                                    delivery_mode=aio_pika.DeliveryMode.PERSISTENT, headers=headers)

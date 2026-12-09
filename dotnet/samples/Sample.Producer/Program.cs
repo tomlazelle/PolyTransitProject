@@ -1,9 +1,32 @@
+using System.Diagnostics;
+using System.Text.Json;
 using PolyTransit.Client.Hosting;
 using PolyTransit.Contracts;
 using PolyTransit.Publishing;
 using PolyTransit.RabbitMQ.Configuration;
 using PolyTransit.Transport;
 using Sample.Contracts;
+
+// Tracing (docs/observability.md). A real service would register OpenTelemetry (`AddSource("PolyTransit.Client")`); this sample
+// listens directly so a W3C `traceparent` sent with a request continues through the messages, and prints the SDK's spans as JSON
+// lines for the cross-language proof in interop/run.py.
+ActivitySource.AddActivityListener(new ActivityListener
+{
+    ShouldListenTo = source => source.Name is "Microsoft.AspNetCore" or "PolyTransit.Client",
+    Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllDataAndRecorded,
+    ActivityStopped = activity =>
+    {
+        if (activity.Source.Name != "PolyTransit.Client") return;
+        Console.WriteLine("SPAN " + JsonSerializer.Serialize(new
+        {
+            sdk = "dotnet", kind = activity.Kind.ToString().ToLowerInvariant(), name = activity.DisplayName,
+            trace = activity.TraceId.ToHexString(), span = activity.SpanId.ToHexString(),
+            parent = activity.ParentSpanId == default ? null : activity.ParentSpanId.ToHexString(),
+            message = activity.GetTagItem("messaging.message.id"), correlation = activity.GetTagItem("messaging.message.conversation_id"),
+            causation = activity.GetTagItem("polytransit.message.causation_id"),
+        }));
+    },
+});
 
 var builder = WebApplication.CreateBuilder(args);
 

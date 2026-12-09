@@ -32,4 +32,9 @@ raising is retried after a delay (`retry_initial_delay`, `retry_max_delay`, `ret
 
 Publishing is at-least-once: a returned `publish()` means the broker confirmed it. Failures are typed (`TransportUnavailableError` = not sent, `PublishRejectedError`, `UnroutableMessageError` with `fail_on_unroutable=True`, `PublishOutcomeUnknownError` = sent but unconfirmed, retrying may duplicate). See [`docs/delivery-semantics.md`](../docs/delivery-semantics.md).
 
+Inside a handler, `publish()` fills `correlation_id` / `causation_id` from the message being handled (override them explicitly if you like), and
+`current_message()` returns it. With `opentelemetry-api` installed (`pip install polytransit[otel]`) publish, receive and handler spans are
+emitted and the W3C `traceparent` header continues the trace across services and SDKs; without it nothing changes. `tracing=False` turns spans
+and trace headers off. See [`docs/observability.md`](../docs/observability.md).
+
 Status: alpha. Python 3.11+.

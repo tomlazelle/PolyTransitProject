@@ -72,3 +72,11 @@ answered for `identity`; `loadedHash` is the hash of the entry already loaded (`
 notification announced. The decision (checked in this order: identity, schema type and version, hash form, notification hash, then
 loaded-versus-registry, then compiling) must be `loaded`, `unchanged`, `conflict`, `rejected` or `invalidSchema`; everything but
 `loaded` leaves the loaded set as it was. See [docs/contract-refresh.md](../docs/contract-refresh.md).
+
+## `tracing/` – trace context and correlation
+
+`traceparent.json`: `{ cases: [{ name, header, valid, traceId?, parentId?, sampled? }] }`. Reading the `traceparent` header of a
+delivery must give `valid`; a valid header yields a remote parent with that trace id, parent id and sampled flag, an invalid or
+absent one is ignored (a new trace starts; the message is **not** rejected). `correlation.json`: `{ cases: [{ name, inbound,
+explicit, expect }] }`: the `correlationId`/`causationId` a publish gets from the message being handled (`inbound`, or `null`) and
+the caller's explicit values; empty strings mean "not set". See [docs/observability.md](../docs/observability.md).
