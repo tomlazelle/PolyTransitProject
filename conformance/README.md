@@ -56,3 +56,11 @@ of finding `codes`. Only the Contract Registry decides compatibility; see [docs/
 registry with two seeded contracts (`orders.order-submitted:1.0`, `payments.payment-authorized:1.0`) must answer each request with
 `status`; for lists, `visible` is the exact set of contract names returned. Only the registry implements this; see
 [docs/registry-security.md](../docs/registry-security.md).
+
+## `notifications/` – contract-change notifications
+
+`parse.json`: `{ cases: [{ name, body | bodyText, expect: { result, event?, reasonContains? } }] }`. Parsing a notification body must
+give `result` (`event`, `ignored` for an unknown `type`, or `invalid`); for `event`, `eventId`, `name`, `version` and `hash`
+must match; an `invalid` result's reason mentions the offending field. `sequence.json`: `{ capacity, deliveries, delivered }`:
+feeding the (already parsed) deliveries through a deduper that remembers the last `capacity` distinct event ids must hand the
+handler exactly `delivered`, in order. See [docs/contract-notifications.md](../docs/contract-notifications.md).

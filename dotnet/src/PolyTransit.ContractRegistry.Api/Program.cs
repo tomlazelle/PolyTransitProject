@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using PolyTransit.ContractRegistry.Api.Compatibility;
+using PolyTransit.ContractRegistry.Api.Notifications;
 using PolyTransit.ContractRegistry.Api.Security;
 using PolyTransit.ContractRegistry.Api.Endpoints;
 using PolyTransit.ContractRegistry.Api.Persistence;
@@ -16,6 +17,10 @@ builder.Services.AddSingleton<IContractRepository>(sp =>
     new SqliteContractRepository(
         builder.Configuration.GetConnectionString("Registry") ?? "Data Source=contracts.db"));
 builder.Services.AddSingleton(sp => new CompatibilityPolicy(sp.GetRequiredService<IConfiguration>()));
+builder.Services.AddSingleton<IContractNotifier>(sp =>
+    sp.GetRequiredService<IConfiguration>()["Notifications:AmqpUrl"] is { Length: > 0 } url
+        ? new RabbitMqContractNotifier(new Uri(url), sp.GetRequiredService<ILogger<RabbitMqContractNotifier>>())
+        : new NoopContractNotifier());
 builder.Services.AddSingleton<ContractService>();
 builder.Services.AddSingleton<ContractSeeder>();
 
@@ -31,6 +36,7 @@ var app = builder.Build();
 var auth = app.Services.GetRequiredService<RegistryAuthOptions>(); // an invalid Auth setting fails startup
 if (auth.Mode == AuthMode.Jwt) // also initializes the bearer options now (e.g. an http Authority without RequireHttpsMetadata=false), not on the first request
     _ = app.Services.GetRequiredService<Microsoft.Extensions.Options.IOptionsMonitor<JwtBearerOptions>>().Get(JwtBearerDefaults.AuthenticationScheme);
+_ = app.Services.GetRequiredService<IContractNotifier>(); // an invalid Notifications:AmqpUrl fails startup (it does not connect)
 _ = app.Services.GetRequiredService<CompatibilityPolicy>(); // an invalid Compatibility setting fails startup, not the first request
 
 // Optional bootstrap: Seeding:Directory points at a folder of canonical schemas (see ContractSeeder).

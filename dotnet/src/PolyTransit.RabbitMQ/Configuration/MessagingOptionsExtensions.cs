@@ -35,4 +35,17 @@ public static class MessagingOptionsExtensions
             services.TryAddSingleton<IMessageTransport>(sp => sp.GetRequiredService<RabbitMqTransport>());
         });
     }
+
+    /// <summary>
+    /// Subscribes this instance to contract-published notifications from the registry (docs/contract-notifications.md). Each running
+    /// instance receives every notification. They are hints, never schema bytes: fetch the authoritative contract from the registry.
+    /// Notifications can be duplicated (dropped here), delayed, out of order or lost; <paramref name="onResync"/> is called after every
+    /// broker reconnect so you can reconcile anything missed.
+    /// </summary>
+    public static MessagingOptions UseContractNotifications(this MessagingOptions options,
+        Func<PolyTransit.Notifications.ContractPublished, CancellationToken, Task> handler,
+        Func<CancellationToken, Task>? onResync = null) =>
+        options.ConfigureServices(services => services.TryAddSingleton(sp =>
+            new ContractNotificationListener(handler, onResync,
+                sp.GetRequiredService<Microsoft.Extensions.Logging.ILogger<ContractNotificationListener>>())));
 }

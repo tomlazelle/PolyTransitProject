@@ -27,6 +27,7 @@ from .errors import (
 )
 from .pipeline import ConsumerPipeline, Disposition, Handler, read_retry_count
 from .registry import RegistryClient, RegistryToken
+from . import notifications as _notifications
 from .inbox import InboxGuard, InboxOptions, InboxStore
 from .retry import RetrySchedule
 
@@ -103,6 +104,10 @@ class Messaging:
         self._consumer_tags: list[tuple[aio_pika.abc.AbstractQueue, str]] = []
         self._inflight: set[asyncio.Task[None]] = set()
         self._ready = False
+        self._notify_handler: _notifications.NotificationHandler | None = None
+        self._notify_resync: _notifications.ResyncHandler | None = None
+        self._deduper = _notifications.NotificationDeduper()
+        self._notify_consumer: tuple[aio_pika.abc.AbstractQueue, str] | None = None
 
     # -- declaration ----------------------------------------------------------------------------------------
     def publishes(self, contract: str) -> None:
@@ -117,6 +122,17 @@ class Messaging:
         if any(i.name == identity.name for i, _ in self._consumes):
             raise ValueError(f"{identity.name} already has a consumer in this application.")
         self._consumes.append((identity, handler))
+
+    def on_contract_published(
+        self, handler: _notifications.NotificationHandler, on_resync: _notifications.ResyncHandler | None = None
+    ) -> None:
+        """Hear "contract published" notifications from the registry (docs/contract-notifications.md); call before ``start()``.
+
+        Each running instance receives every notification. They are hints, never schema bytes: fetch the authoritative contract from
+        the registry. Duplicates and malformed bodies are dropped; delayed, reordered or lost ones are possible, so ``on_resync`` is
+        awaited after every broker reconnect for you to reconcile with the registry.
+        """
+        self._notify_handler, self._notify_resync = handler, on_resync
 
     @property
     def is_ready(self) -> bool:
@@ -172,10 +188,57 @@ class Messaging:
                 await self._channel.declare_exchange(topology.exchange_name(identity.name), aio_pika.ExchangeType.FANOUT, durable=True)
             for identity, handler in self._consumes:
                 await self._start_consumer(identity, handler)
+            if self._notify_handler is not None:
+                await self._start_notifications()
         except _TRANSIENT as ex:
             raise StartupError(f"RabbitMQ unavailable: {ex}") from ex
         self._ready = True
         log.info("Messaging runtime ready (%d contract(s))", len(self._contracts))
+
+    async def _start_notifications(self) -> None:
+        assert self._channel is not None and self._connection is not None
+        exchange = await self._channel.declare_exchange(_notifications.EXCHANGE_NAME, aio_pika.ExchangeType.FANOUT, durable=True)
+        # Exclusive and auto-delete: this instance's own copy of every notification (no competing consumers), gone when it is.
+        queue = await self._channel.declare_queue(
+            f"{self.application_name}.contract-events.{uuid.uuid4().hex}", durable=False, exclusive=True, auto_delete=True)
+        await queue.bind(exchange, routing_key="")
+        tag = await queue.consume(self._on_notification, no_ack=True)   # best effort: nothing is redelivered
+        self._notify_consumer = (queue, tag)
+        if self._notify_resync is not None:
+            self._connection.reconnect_callbacks.add(self._after_reconnect)
+
+    async def _after_reconnect(self, *_: object) -> None:
+        if self._notify_resync is None:
+            return
+        try:
+            await self._notify_resync()
+        except Exception:  # noqa: BLE001
+            log.exception("Reconciling contracts after a reconnect failed")
+
+    async def _on_notification(self, message: AbstractIncomingMessage) -> None:
+        task = asyncio.current_task()
+        if task is not None:
+            self._inflight.add(task)   # stop() waits for a running handler, like any consumer
+        try:
+            await self.process_notification(message.body)
+        finally:
+            if task is not None:
+                self._inflight.discard(task)
+
+    async def process_notification(self, body: bytes) -> None:
+        """Handle one received body: parse, drop malformed and duplicates, call the handler. Public so tests can feed bodies."""
+        result, event, error = _notifications.parse_notification(body)
+        if result == "invalid":
+            log.warning("Ignored a malformed contract notification: %s", error)
+            return
+        if result == "ignored" or event is None or self._notify_handler is None:
+            return
+        if not self._deduper.try_add(event.event_id):
+            return
+        try:
+            await self._notify_handler(event)
+        except Exception:  # noqa: BLE001 - a failing handler must not break the listener
+            log.exception("The contract notification handler failed for %s:%s", event.name, event.version)
 
     async def _start_consumer(self, identity: ContractIdentity, handler: Handler) -> None:
         assert self._channel is not None
@@ -286,6 +349,12 @@ class Messaging:
             except Exception:  # noqa: BLE001
                 pass
         self._consumer_tags.clear()
+        if self._notify_consumer is not None:
+            try:
+                await self._notify_consumer[0].cancel(self._notify_consumer[1])
+            except Exception:  # noqa: BLE001
+                pass
+            self._notify_consumer = None
         if self._inflight:
             _, pending = await asyncio.wait(set(self._inflight), timeout=self._shutdown_timeout)
             for t in pending:

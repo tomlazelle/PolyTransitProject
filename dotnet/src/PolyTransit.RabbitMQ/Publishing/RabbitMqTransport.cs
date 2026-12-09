@@ -22,7 +22,8 @@ public sealed class RabbitMqTransport(
     MessagingOptions messagingOptions,
     RabbitMqOptions rabbitOptions,
     RabbitMqConnection connection,
-    ILogger<RabbitMqTransport> logger) : IMessageTransport, IConsumerTransport, ITransportStatus
+    ILogger<RabbitMqTransport> logger,
+    ContractNotificationListener? notifications = null) : IMessageTransport, IConsumerTransport, ITransportStatus
 {
     private readonly SemaphoreSlim _publishLock = new(1, 1);
     private readonly HashSet<string> _declaredContracts = [];
@@ -74,6 +75,8 @@ public sealed class RabbitMqTransport(
                 cancellationToken: cancellationToken);
             logger.LogInformation("Topology created: exchange {Exchange}", exchange);
         }
+
+        if (notifications is not null) await notifications.StartAsync(connection, ApplicationName, cancellationToken);
     }
 
     /// <summary>
@@ -83,6 +86,7 @@ public sealed class RabbitMqTransport(
     /// </summary>
     public async Task StopAsync(CancellationToken cancellationToken)
     {
+        if (notifications is not null) await notifications.StopAsync();
         foreach (var (channel, tag) in _consumers)
         {
             try { await channel.BasicCancelAsync(tag, cancellationToken: cancellationToken); }

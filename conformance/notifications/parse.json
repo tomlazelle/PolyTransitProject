@@ -1,0 +1,371 @@
+{
+ "description": "Parsing a contract notification body. result: event | ignored (unknown type) | invalid. Unknown extra fields are ignored; a receiver never uses an embedded schema.",
+ "cases": [
+  {
+   "name": "a well-formed notification",
+   "body": {
+    "eventId": "11111111-1111-4111-8111-111111111111",
+    "type": "contract.published",
+    "name": "orders.order-submitted",
+    "version": "1.0",
+    "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "publishedAt": "2026-12-10T10:00:00Z"
+   },
+   "expect": {
+    "result": "event",
+    "event": {
+     "eventId": "11111111-1111-4111-8111-111111111111",
+     "name": "orders.order-submitted",
+     "version": "1.0",
+     "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    }
+   }
+  },
+  {
+   "name": "unknown extra fields are ignored",
+   "body": {
+    "eventId": "11111111-1111-4111-8111-111111111111",
+    "type": "contract.published",
+    "name": "orders.order-submitted",
+    "version": "1.0",
+    "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "publishedAt": "2026-12-10T10:00:00Z",
+    "extra": {
+     "a": 1
+    }
+   },
+   "expect": {
+    "result": "event",
+    "event": {
+     "eventId": "11111111-1111-4111-8111-111111111111",
+     "name": "orders.order-submitted",
+     "version": "1.0",
+     "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    }
+   }
+  },
+  {
+   "name": "an embedded schema is never used",
+   "body": {
+    "eventId": "11111111-1111-4111-8111-111111111111",
+    "type": "contract.published",
+    "name": "orders.order-submitted",
+    "version": "1.0",
+    "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "publishedAt": "2026-12-10T10:00:00Z",
+    "schema": {
+     "type": "string"
+    }
+   },
+   "expect": {
+    "result": "event",
+    "event": {
+     "eventId": "11111111-1111-4111-8111-111111111111",
+     "name": "orders.order-submitted",
+     "version": "1.0",
+     "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    }
+   }
+  },
+  {
+   "name": "an unknown type is ignored, not an error",
+   "body": {
+    "eventId": "11111111-1111-4111-8111-111111111111",
+    "type": "contract.deprecated",
+    "name": "orders.order-submitted",
+    "version": "1.0",
+    "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "publishedAt": "2026-12-10T10:00:00Z"
+   },
+   "expect": {
+    "result": "ignored"
+   }
+  },
+  {
+   "name": "a missing type is invalid",
+   "body": {
+    "eventId": "11111111-1111-4111-8111-111111111111",
+    "name": "orders.order-submitted",
+    "version": "1.0",
+    "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "publishedAt": "2026-12-10T10:00:00Z"
+   },
+   "expect": {
+    "result": "invalid",
+    "reasonContains": "type"
+   }
+  },
+  {
+   "name": "missing eventId is invalid",
+   "body": {
+    "type": "contract.published",
+    "name": "orders.order-submitted",
+    "version": "1.0",
+    "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "publishedAt": "2026-12-10T10:00:00Z"
+   },
+   "expect": {
+    "result": "invalid",
+    "reasonContains": "eventId"
+   }
+  },
+  {
+   "name": "missing name is invalid",
+   "body": {
+    "eventId": "11111111-1111-4111-8111-111111111111",
+    "type": "contract.published",
+    "version": "1.0",
+    "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "publishedAt": "2026-12-10T10:00:00Z"
+   },
+   "expect": {
+    "result": "invalid",
+    "reasonContains": "name"
+   }
+  },
+  {
+   "name": "missing version is invalid",
+   "body": {
+    "eventId": "11111111-1111-4111-8111-111111111111",
+    "type": "contract.published",
+    "name": "orders.order-submitted",
+    "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "publishedAt": "2026-12-10T10:00:00Z"
+   },
+   "expect": {
+    "result": "invalid",
+    "reasonContains": "version"
+   }
+  },
+  {
+   "name": "missing hash is invalid",
+   "body": {
+    "eventId": "11111111-1111-4111-8111-111111111111",
+    "type": "contract.published",
+    "name": "orders.order-submitted",
+    "version": "1.0",
+    "publishedAt": "2026-12-10T10:00:00Z"
+   },
+   "expect": {
+    "result": "invalid",
+    "reasonContains": "hash"
+   }
+  },
+  {
+   "name": "missing publishedAt is invalid",
+   "body": {
+    "eventId": "11111111-1111-4111-8111-111111111111",
+    "type": "contract.published",
+    "name": "orders.order-submitted",
+    "version": "1.0",
+    "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   },
+   "expect": {
+    "result": "invalid",
+    "reasonContains": "publishedAt"
+   }
+  },
+  {
+   "name": "event id must be a uuid",
+   "body": {
+    "eventId": "not-a-uuid",
+    "type": "contract.published",
+    "name": "orders.order-submitted",
+    "version": "1.0",
+    "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "publishedAt": "2026-12-10T10:00:00Z"
+   },
+   "expect": {
+    "result": "invalid",
+    "reasonContains": "eventId"
+   }
+  },
+  {
+   "name": "contract name must be valid",
+   "body": {
+    "eventId": "11111111-1111-4111-8111-111111111111",
+    "type": "contract.published",
+    "name": "Orders",
+    "version": "1.0",
+    "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "publishedAt": "2026-12-10T10:00:00Z"
+   },
+   "expect": {
+    "result": "invalid",
+    "reasonContains": "name"
+   }
+  },
+  {
+   "name": "version must be dotted numeric",
+   "body": {
+    "eventId": "11111111-1111-4111-8111-111111111111",
+    "type": "contract.published",
+    "name": "orders.order-submitted",
+    "version": "v1",
+    "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "publishedAt": "2026-12-10T10:00:00Z"
+   },
+   "expect": {
+    "result": "invalid",
+    "reasonContains": "version"
+   }
+  },
+  {
+   "name": "hash must be sha256 with 64 hex digits",
+   "body": {
+    "eventId": "11111111-1111-4111-8111-111111111111",
+    "type": "contract.published",
+    "name": "orders.order-submitted",
+    "version": "1.0",
+    "hash": "sha256:abc",
+    "publishedAt": "2026-12-10T10:00:00Z"
+   },
+   "expect": {
+    "result": "invalid",
+    "reasonContains": "hash"
+   }
+  },
+  {
+   "name": "hash prefix is required",
+   "body": {
+    "eventId": "11111111-1111-4111-8111-111111111111",
+    "type": "contract.published",
+    "name": "orders.order-submitted",
+    "version": "1.0",
+    "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "publishedAt": "2026-12-10T10:00:00Z"
+   },
+   "expect": {
+    "result": "invalid",
+    "reasonContains": "hash"
+   }
+  },
+  {
+   "name": "publishedAt must be a date-time",
+   "body": {
+    "eventId": "11111111-1111-4111-8111-111111111111",
+    "type": "contract.published",
+    "name": "orders.order-submitted",
+    "version": "1.0",
+    "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "publishedAt": "yesterday"
+   },
+   "expect": {
+    "result": "invalid",
+    "reasonContains": "publishedAt"
+   }
+  },
+  {
+   "name": "non-string field is invalid",
+   "body": {
+    "eventId": "11111111-1111-4111-8111-111111111111",
+    "type": "contract.published",
+    "name": "orders.order-submitted",
+    "version": 1.0,
+    "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "publishedAt": "2026-12-10T10:00:00Z"
+   },
+   "expect": {
+    "result": "invalid",
+    "reasonContains": "version"
+   }
+  },
+  {
+   "name": "not an object",
+   "body": [
+    1,
+    2
+   ],
+   "expect": {
+    "result": "invalid",
+    "reasonContains": "object"
+   }
+  },
+  {
+   "name": "not json",
+   "bodyText": "{nope",
+   "expect": {
+    "result": "invalid",
+    "reasonContains": "JSON"
+   }
+  },
+  {
+   "name": "empty body",
+   "bodyText": "",
+   "expect": {
+    "result": "invalid",
+    "reasonContains": "JSON"
+   }
+  },
+  {
+   "name": "publishedAt with a numeric offset is valid",
+   "body": {
+    "eventId": "11111111-1111-4111-8111-111111111111",
+    "type": "contract.published",
+    "name": "orders.order-submitted",
+    "version": "1.0",
+    "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "publishedAt": "2026-12-10T10:00:00+02:00"
+   },
+   "expect": {
+    "result": "event",
+    "event": {
+     "eventId": "11111111-1111-4111-8111-111111111111",
+     "name": "orders.order-submitted",
+     "version": "1.0",
+     "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    }
+   }
+  },
+  {
+   "name": "publishedAt with fractional seconds is valid",
+   "body": {
+    "eventId": "11111111-1111-4111-8111-111111111111",
+    "type": "contract.published",
+    "name": "orders.order-submitted",
+    "version": "1.0",
+    "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "publishedAt": "2026-12-10T10:00:00.123Z"
+   },
+   "expect": {
+    "result": "event",
+    "event": {
+     "eventId": "11111111-1111-4111-8111-111111111111",
+     "name": "orders.order-submitted",
+     "version": "1.0",
+     "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    }
+   }
+  },
+  {
+   "name": "publishedAt without an offset is invalid (RFC 3339 requires one)",
+   "body": {
+    "eventId": "11111111-1111-4111-8111-111111111111",
+    "type": "contract.published",
+    "name": "orders.order-submitted",
+    "version": "1.0",
+    "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "publishedAt": "2026-12-10T10:00:00"
+   },
+   "expect": {
+    "result": "invalid",
+    "reasonContains": "publishedAt"
+   }
+  },
+  {
+   "name": "publishedAt as a bare date is invalid",
+   "body": {
+    "eventId": "11111111-1111-4111-8111-111111111111",
+    "type": "contract.published",
+    "name": "orders.order-submitted",
+    "version": "1.0",
+    "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "publishedAt": "2026-12-10"
+   },
+   "expect": {
+    "result": "invalid",
+    "reasonContains": "publishedAt"
+   }
+  }
+ ]
+}

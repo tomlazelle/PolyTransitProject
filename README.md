@@ -195,6 +195,7 @@ One repository, one language-neutral core, one folder per language SDK. `contrac
 | `docs/quickstart/` | Short define / publish / consume examples for .NET, Python and TypeScript |
 | `docs/protocol.md` | The language-neutral wire protocol |
 | `docs/compatibility.md` | Compatibility modes, the check API and enforcement in the registry |
+| `docs/contract-notifications.md` | Registry announcements of new contract versions and how instances subscribe |
 | `docs/registry-security.md` | Registry authentication (JWT), scopes, namespaces, TLS and rotation guidance |
 | `docs/contract-ci.md` | `polytransit-contracts`: lint, validate, diff, compatibility and publish in CI, with a GitHub Actions example |
 | `docs/idempotency.md` | Optional duplicate suppression (inbox) with PostgreSQL |

@@ -52,6 +52,9 @@ services:
       # Production. For anything shared use Auth__Mode=Jwt (docs/registry-security.md).
       ASPNETCORE_ENVIRONMENT: Development
       Auth__Mode: Disabled
+      # Announce published contracts on the broker's control exchange (docs/contract-notifications.md). Best effort: the registry
+      # starts and registers contracts whether or not the broker is up.
+      Notifications__AmqpUrl: amqp://guest:guest@rabbitmq:5672/
       ConnectionStrings__Registry: "Data Source=/data/contracts.db"
       # Canonical schemas are seeded from ./contracts at startup (idempotent; a changed existing version fails loudly).
       Seeding__Directory: /contracts

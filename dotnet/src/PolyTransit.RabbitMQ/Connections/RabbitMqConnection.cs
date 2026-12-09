@@ -10,6 +10,9 @@ public sealed class RabbitMqConnection(RabbitMqOptions options, ILogger<RabbitMq
 {
     private IConnection? _connection;
 
+    /// <summary>Raised after automatic recovery reconnects. Anything announced while the connection was down was missed.</summary>
+    internal event Func<Task>? Recovered;
+
     internal IConnection Connection =>
         _connection ?? throw new InvalidOperationException("RabbitMQ connection has not been established.");
 
@@ -57,10 +60,11 @@ public sealed class RabbitMqConnection(RabbitMqOptions options, ILogger<RabbitMq
                 e.Initiator, e.ReplyText);
             return Task.CompletedTask;
         };
-        _connection.RecoverySucceededAsync += (_, _) =>
+        _connection.RecoverySucceededAsync += async (_, _) =>
         {
             logger.LogInformation("RabbitMQ connection recovered");
-            return Task.CompletedTask;
+            if (Recovered is { } handlers)
+                foreach (var h in handlers.GetInvocationList().Cast<Func<Task>>()) await h();
         };
         _connection.ConnectionRecoveryErrorAsync += (_, e) =>
         {
