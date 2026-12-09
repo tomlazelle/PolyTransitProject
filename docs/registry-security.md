@@ -68,6 +68,7 @@ The repository's `docker-compose.yml` sets `Development` and `Disabled` for the 
 | TypeScript | `new Messaging({ ..., registryToken: "..." or () => token })` |
 | `polytransit-contracts` | environment `POLYTRANSIT_REGISTRY_TOKEN`, or `--token-file PATH`. There is deliberately no `--token` option |
 
+Surrounding whitespace (a mounted secret's trailing newline) is trimmed; a token with interior whitespace or non-ASCII characters is rejected with a message that never contains it.
 A provider or callable is asked before **every** request, so a rotated token is used without restarting the service. An SDK service
 needs only `contracts:read` for the namespaces it uses. A CI job that publishes needs `contracts:publish` (and `contracts:read` for
 `compatibility`) for its namespaces. A `401` or `403` at startup fails with a clear, non-retried error that never contains the token.

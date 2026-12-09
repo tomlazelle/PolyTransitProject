@@ -29,6 +29,8 @@ builder.Services.AddAuthorization();
 
 var app = builder.Build();
 var auth = app.Services.GetRequiredService<RegistryAuthOptions>(); // an invalid Auth setting fails startup
+if (auth.Mode == AuthMode.Jwt) // also initializes the bearer options now (e.g. an http Authority without RequireHttpsMetadata=false), not on the first request
+    _ = app.Services.GetRequiredService<Microsoft.Extensions.Options.IOptionsMonitor<JwtBearerOptions>>().Get(JwtBearerDefaults.AuthenticationScheme);
 _ = app.Services.GetRequiredService<CompatibilityPolicy>(); // an invalid Compatibility setting fails startup, not the first request
 
 // Optional bootstrap: Seeding:Directory points at a folder of canonical schemas (see ContractSeeder).

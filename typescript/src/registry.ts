@@ -25,7 +25,10 @@ export class RegistryClient {
 
   async get(identity: ContractIdentity): Promise<RegistryContract> {
     let res: Response;
-    const token = typeof this.token === "function" ? await this.token() : this.token;
+    const token = (typeof this.token === "function" ? await this.token() : this.token)?.trim(); // a mounted secret usually ends in a newline
+    // Checked here so fetch never sees (and reports) a bad value: the message must not contain the token.
+    if (token && !/^[\x21-\x7e]+$/.test(token))
+      throw new StartupError("The configured registry token contains whitespace or non-ASCII characters and is not a valid bearer token.");
     const headers: Record<string, string> = token ? { authorization: `Bearer ${token}` } : {};
     try {
       res = await fetch(`${this.base}/contracts/${identity.name}/${identity.version}`, { headers, signal: AbortSignal.timeout(this.timeoutMs) });

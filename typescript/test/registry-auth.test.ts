@@ -50,4 +50,18 @@ describe("registry token", () => {
     expect(err.message).not.toContain("secret-token-value");
     expect(err.transient).toBe(false);
   });
+
+  it("trims surrounding whitespace but rejects unsafe tokens without leaking them", async () => {
+    const seen = stubFetch(() => Response.json(ok));
+    await new RegistryClient("http://registry", 1000, "abc.def.ghi\n").get(id);
+    expect(seen).toEqual(["Bearer abc.def.ghi"]);
+    for (const bad of ["abc\r\nX-Evil: 1", "has space", "tøken"]) {
+      const err = await new RegistryClient("http://registry", 1000, bad).get(id).catch((e) => e);
+      expect(err).toBeInstanceOf(StartupError);
+      expect(err.message).not.toContain("X-Evil");
+      expect(err.message).not.toContain(bad);
+      expect(err.transient).toBe(false);
+    }
+    expect(seen).toHaveLength(1);
+  });
 });

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import inspect
+import re
 from typing import Any, Awaitable, Callable, Union
 
 import httpx
@@ -12,6 +13,9 @@ from .errors import StartupError
 # A bearer token, or a (sync or async) callable returning one. A callable is asked before every request, so a rotated token
 # is picked up without a restart. The token is never logged or put in an error message.
 RegistryToken = Union[str, Callable[[], Union[str, None, Awaitable[Union[str, None]]]], None]
+
+
+_SAFE_TOKEN = re.compile(r"[\x21-\x7e]+")
 
 
 class RegistryClient:
@@ -30,6 +34,13 @@ class RegistryClient:
         if inspect.isawaitable(token):
             token = await token
         if token:
+            token = token.strip()  # a mounted secret usually ends in a newline
+        if token:
+            if not _SAFE_TOKEN.fullmatch(token):
+                # Checked here so the HTTP library never sees (and reports) a bad value: the message must not contain the token.
+                raise StartupError(
+                    "The configured registry token contains whitespace or non-ASCII characters and is not a valid bearer token."
+                )
             headers["Authorization"] = f"Bearer {token}"
         try:
             r = await self._client.get(f"/contracts/{identity.name}/{identity.version}", headers=headers)

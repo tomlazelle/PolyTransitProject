@@ -47,16 +47,21 @@ public sealed class RegistryAuthOptions
             return new RegistryAuthOptions { Mode = mode };
         }
 
-        var authority = configuration["Auth:Jwt:Authority"];
-        var key = configuration["Auth:Jwt:SymmetricKey"];
-        var audience = configuration["Auth:Jwt:Audience"];
-        if (string.IsNullOrWhiteSpace(audience))
+        // Blank means absent everywhere below, so validation and mode selection always agree.
+        static string? Setting(IConfiguration c, string name) => string.IsNullOrWhiteSpace(c[name]) ? null : c[name]!.Trim();
+        var authority = Setting(configuration, "Auth:Jwt:Authority");
+        var key = Setting(configuration, "Auth:Jwt:SymmetricKey");
+        var audience = Setting(configuration, "Auth:Jwt:Audience");
+        var issuer = Setting(configuration, "Auth:Jwt:Issuer");
+        if (audience is null)
             throw new InvalidOperationException("Auth:Jwt:Audience is required: tokens issued for another service must not be accepted.");
-        if (string.IsNullOrWhiteSpace(authority) == string.IsNullOrWhiteSpace(key))
+        if ((authority is null) == (key is null))
             throw new InvalidOperationException("Set exactly one of Auth:Jwt:Authority (OIDC discovery) or Auth:Jwt:SymmetricKey.");
-        if (!string.IsNullOrWhiteSpace(key) && Encoding.UTF8.GetByteCount(key) < 32)
+        if (authority is not null && !(Uri.TryCreate(authority, UriKind.Absolute, out var authorityUri) && authorityUri.Scheme is "http" or "https"))
+            throw new InvalidOperationException($"Auth:Jwt:Authority '{authority}' is not an http(s) URL.");
+        if (key is not null && Encoding.UTF8.GetByteCount(key) < 32)
             throw new InvalidOperationException("Auth:Jwt:SymmetricKey must be at least 32 bytes.");
-        if (!string.IsNullOrWhiteSpace(key) && string.IsNullOrWhiteSpace(configuration["Auth:Jwt:Issuer"]))
+        if (key is not null && issuer is null)
             throw new InvalidOperationException("Auth:Jwt:Issuer is required with a symmetric key.");
 
         return new RegistryAuthOptions
@@ -64,7 +69,7 @@ public sealed class RegistryAuthOptions
             Mode = mode,
             Authority = authority,
             Audience = audience,
-            Issuer = configuration["Auth:Jwt:Issuer"],
+            Issuer = issuer,
             SymmetricKey = key,
             RequireHttpsMetadata = !bool.TryParse(configuration["Auth:Jwt:RequireHttpsMetadata"], out var https) || https,
         };

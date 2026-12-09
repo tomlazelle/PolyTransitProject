@@ -64,3 +64,20 @@ async def test_authorization_failures_are_clear_and_do_not_leak_the_token(status
     assert expected in str(ex.value)
     assert "secret-token-value" not in str(ex.value)
     assert ex.value.__cause__ is None  # not a transient failure, so startup does not retry it
+
+
+async def test_surrounding_whitespace_is_trimmed_but_unsafe_tokens_are_rejected_without_leaking_them():
+    seen = []
+
+    def handler(request):
+        seen.append(request.headers["authorization"])
+        return httpx.Response(200, json=OK)
+
+    await client(handler, token="abc.def.ghi\n").get(ID)
+    assert seen == ["Bearer abc.def.ghi"]
+    for bad in ["abc\r\nX-Evil: 1", "has space", "tøken"]:
+        with pytest.raises(StartupError) as ex:
+            await client(handler, token=bad).get(ID)
+        assert bad not in str(ex.value) and "X-Evil" not in str(ex.value)
+        assert ex.value.__cause__ is None
+    assert len(seen) == 1

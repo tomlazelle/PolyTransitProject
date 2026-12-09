@@ -75,9 +75,17 @@ public static class ContractCliApp
                     httpClient = owned = new HttpClient { BaseAddress = baseUri, Timeout = TimeSpan.FromSeconds(30) };
                     string? token;
                     try { token = o.TokenFile is null ? Environment.GetEnvironmentVariable("POLYTRANSIT_REGISTRY_TOKEN") : File.ReadAllText(o.TokenFile); }
-                    catch (IOException ex) { stderr.WriteLine($"error: cannot read the token file: {ex.Message}"); return Usage; }
-                    if (!string.IsNullOrWhiteSpace(token))
-                        httpClient.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token.Trim());
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { stderr.WriteLine($"error: cannot read the token file: {ex.Message}"); return Usage; }
+                    token = token?.Trim(); // a mounted secret usually ends in a newline
+                    if (!string.IsNullOrEmpty(token))
+                    {
+                        if (token.Any(c => c <= ' ' || c > '~'))
+                        {
+                            stderr.WriteLine("error: the registry token contains whitespace or non-ASCII characters; it is not a valid bearer token.");
+                            return Usage;
+                        }
+                        httpClient.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
+                    }
                 }
             }
 
@@ -228,6 +236,24 @@ public static class ContractCliApp
         {
             if (f.Errors.Count > 0) { results.Add(Lint(f)); continue; }
             var same = published.FirstOrDefault(p => p.Name == f.Name && p.Version == f.Version);
+            if (same is null)
+            {
+                // The list only holds what the token may read, so absence there proves nothing: ask for this contract itself.
+                using var one = await http.GetAsync($"contracts/{Uri.EscapeDataString(f.Name)}/{Uri.EscapeDataString(f.Version)}", ct);
+                Reject(one);
+                if (one.StatusCode == HttpStatusCode.Forbidden)
+                {
+                    results.Add(new(f.Identity, f.Relative, "forbidden", false,
+                        [Problem(await one.Content.ReadAsStringAsync(ct)) ?? "The token may not read this contract."]));
+                    continue;
+                }
+                if (one.StatusCode == HttpStatusCode.OK)
+                {
+                    using var doc = JsonDocument.Parse(await one.Content.ReadAsStringAsync(ct));
+                    same = new Published(f.Name, f.Version, doc.RootElement.GetProperty("schema").Clone());
+                    published.Add(same);
+                }
+            }
             if (same is not null)
             {
                 var identical = JsonEqual(same.Schema, f.Schema!.Value);

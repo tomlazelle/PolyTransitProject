@@ -179,6 +179,36 @@ public class RegistryAuthTests
     }
 
     [Fact]
+    public void Blank_settings_count_as_absent_so_an_authority_with_an_empty_key_selects_oidc()
+    {
+        // Passes validation as OIDC (and then fails only because the authority is unreachable at first use, not at startup).
+        var settings = new Dictionary<string, string?>
+        {
+            ["Auth:Mode"] = "Jwt", ["Auth:Jwt:Authority"] = "https://login.example.test/", ["Auth:Jwt:SymmetricKey"] = "  ",
+            ["Auth:Jwt:Issuer"] = "", ["Auth:Jwt:Audience"] = Audience,
+        };
+        StartWith(settings);
+        settings["Auth:Jwt:Authority"] = "  ";
+        Assert.Contains("exactly one of", Assert.Throws<InvalidOperationException>(() => StartWith(settings)).Message);
+    }
+
+    [Theory]
+    [InlineData("not a url")]
+    [InlineData("ftp://login.example.test")]
+    public void A_malformed_authority_fails_startup(string authority) =>
+        Assert.Contains("not an http(s) URL", Assert.Throws<InvalidOperationException>(() => StartWith(new Dictionary<string, string?>
+        {
+            ["Auth:Mode"] = "Jwt", ["Auth:Jwt:Authority"] = authority, ["Auth:Jwt:Audience"] = Audience,
+        })).Message);
+
+    [Fact]
+    public void An_http_authority_fails_startup_not_the_first_request() =>
+        Assert.Throws<InvalidOperationException>(() => StartWith(new Dictionary<string, string?>
+        {
+            ["Auth:Mode"] = "Jwt", ["Auth:Jwt:Authority"] = "http://login.example.test/", ["Auth:Jwt:Audience"] = Audience,
+        }));
+
+    [Fact]
     public void A_short_symmetric_key_fails_startup() =>
         Assert.Contains("32 bytes", Assert.Throws<InvalidOperationException>(() => StartWith(new Dictionary<string, string?>
         {

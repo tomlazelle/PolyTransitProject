@@ -267,6 +267,11 @@ public sealed class ContractCliTests : IDisposable
         // a token without the read scope cannot list published contracts
         Assert.Equal(3, (await Run(Authed(secured, "contracts:publish", "shop"), "compatibility")).Code);
 
+        // reading a contract in another namespace is denied per file, not treated as "new"
+        var (readDenied, deniedOut, _) = await Run(Authed(secured, "contracts:read", "payments"), "compatibility");
+        Assert.Equal(1, readDenied);
+        Assert.Contains("shop.order:1.0  [forbidden]", deniedOut);
+
         // the right token publishes
         var good = Authed(secured, "contracts:publish contracts:read", "shop");
         Assert.Equal(0, (await Run(good, "publish")).Code);
@@ -277,6 +282,7 @@ public sealed class ContractCliTests : IDisposable
     public async Task An_unreadable_token_file_is_a_usage_error()
     {
         Write("shop/order/1.0.json", Schema("shop.order:1.0"));
+        Assert.Equal(2, (await Run(null, "publish", "--registry-url", "http://localhost:1", "--token-file", _root)).Code); // a directory
         Assert.Equal(2, (await Run(null, "publish", "--registry-url", "http://localhost:1", "--token-file", "/nonexistent/token")).Code);
     }
 

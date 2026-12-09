@@ -86,6 +86,32 @@ public class RegistryClientTests
     }
 
     [Fact]
+    public async Task Whitespace_is_trimmed_and_unsafe_tokens_fail_without_leaking_them()
+    {
+        var seen = new List<string?>();
+        async Task<Exception?> Fetch(string token)
+        {
+            var services = new Microsoft.Extensions.DependencyInjection.ServiceCollection();
+            services.AddMessaging(o => { o.ApplicationName = "t"; o.UseContractRegistry("http://registry"); o.ContractRegistryToken = token; });
+            services.AddHttpClient<IContractRegistryClient, HttpContractRegistryClient>()
+                .ConfigurePrimaryHttpMessageHandler(() => new StubHandler(r => { seen.Add(r.Headers.Authorization?.ToString()); return Json(HttpStatusCode.OK, Ok); }));
+            await using var provider = services.BuildServiceProvider();
+            try { await provider.GetRequiredService<IContractRegistryClient>().GetContractAsync(Id, default); return null; }
+            catch (Exception ex) { return ex; }
+        }
+
+        Assert.Null(await Fetch("abc.def.ghi\n"));
+        Assert.Equal(["Bearer abc.def.ghi"], seen);
+        foreach (var bad in new[] { "abc\r\nX-Evil: 1", "has space", "tøken" })
+        {
+            var ex = Assert.IsType<ContractRegistryAccessException>(await Fetch(bad));
+            Assert.DoesNotContain("X-Evil", ex.Message);
+            Assert.DoesNotContain(bad, ex.Message);
+        }
+        Assert.Single(seen);
+    }
+
+    [Fact]
     public async Task No_token_means_no_authorization_header()
     {
         var seen = new List<string?>();
