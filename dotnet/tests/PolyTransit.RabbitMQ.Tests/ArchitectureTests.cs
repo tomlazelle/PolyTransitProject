@@ -23,7 +23,8 @@ public class ArchitectureTests
     [InlineData("PolyTransit.Abstractions", new[] { "RabbitMQ.Client", "PolyTransit.RabbitMQ", "PolyTransit.Client", "PolyTransit.ContractRegistry.Client", "PolyTransit.ContractRegistry.Api", "Sample.Contracts" })]
     [InlineData("PolyTransit.Client", new[] { "RabbitMQ.Client", "PolyTransit.RabbitMQ", "PolyTransit.ContractRegistry.Api", "Sample.Contracts" })]
     [InlineData("PolyTransit.ContractRegistry.Client", new[] { "RabbitMQ.Client", "PolyTransit.RabbitMQ", "PolyTransit.Client", "PolyTransit.ContractRegistry.Api", "Sample.Contracts" })]
-    [InlineData("PolyTransit.ContractRegistry.Api", new[] { "RabbitMQ.Client", "PolyTransit.RabbitMQ", "PolyTransit.Client", "PolyTransit.ContractRegistry.Client", "Sample.Contracts" })]
+    // The registry may use the raw broker client to announce contracts (docs/contract-notifications.md); it must stay independent of the SDK transport.
+    [InlineData("PolyTransit.ContractRegistry.Api", new[] { "PolyTransit.RabbitMQ", "PolyTransit.Client", "PolyTransit.ContractRegistry.Client", "Sample.Contracts" })]
     [InlineData("PolyTransit.RabbitMQ", new[] { "PolyTransit.ContractRegistry.Api", "Sample.Contracts" })]
     public void Assembly_does_not_reference_forbidden_assemblies(string assemblyName, string[] forbidden)
     {
