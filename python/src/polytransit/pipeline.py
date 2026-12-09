@@ -22,6 +22,7 @@ class Disposition(enum.Enum):
     INVALID = "invalid"
     RETRY = "retry"
     DISCARD = "discard"
+    DEFER = "defer"      # another worker holds the message: wait and redeliver without counting an attempt
     FAULT = "fault"
 
 
@@ -78,31 +79,33 @@ class ConsumerPipeline:
 
         ctx = MessageContext(env.payload, env.message_id, env.contract, env.timestamp, env.source,
                              env.correlation_id, env.causation_id)
-        claimed = False
-        message_key = str(env.message_id)
+        token: str | None = None
+        message_key = str(env.message_id).lower()   # one spelling per message id
         try:
             if self.inbox is not None:
                 await self.inbox.purge_if_due()
-                begin = await self.inbox.store.try_begin(self.consumer_key, message_key, self.inbox.options.lease)
-                if begin is BeginResult.DUPLICATE:
+                self.inbox.register(self.consumer_key)
+                claim = await self.inbox.store.try_begin(self.consumer_key, message_key, self.inbox.options.lease)
+                if claim.result is BeginResult.DUPLICATE:
                     log.info("Message %s (%s) was already processed by %s; acknowledged without running the handler",
                              env.message_id, env.contract, self.consumer_key)
                     return InboundResult(Disposition.ACK)
-                if begin is BeginResult.IN_PROGRESS:
-                    # Another worker is on it. Not acknowledged: if it fails this copy is the retry, if it succeeds the retry is a duplicate.
-                    raise RuntimeError(f"Message {env.message_id} is being processed by another worker.")
-                claimed = True
+                if claim.result is BeginResult.IN_PROGRESS:
+                    # Another worker holds it. Look again later without spending an attempt: a crashed worker's lease can outlast
+                    # the whole retry budget, and the message must not reach the error queue for that.
+                    return InboundResult(Disposition.DEFER, "Being processed by another worker.")
+                token = claim.token
             await self.handler(ctx)
-            if claimed:
+            if token is not None:
                 await self.inbox.store.complete(self.consumer_key, message_key)   # type: ignore[union-attr]
             return InboundResult(Disposition.ACK)
         except asyncio.CancelledError:
-            if claimed:   # shutting down mid-handler: do not block the redelivery until the lease runs out
-                await self._release(message_key)
+            if token is not None:   # shutting down mid-handler: do not block the redelivery until the lease runs out
+                await self._release(message_key, token)
             raise
         except Exception as ex:  # noqa: BLE001 - any handler failure is a consumer failure
-            if claimed:
-                await self._release(message_key)
+            if token is not None:
+                await self._release(message_key, token)
             attempt = read_retry_count(headers) + 1
             if self.discard_on_failure:
                 disposition = Disposition.DISCARD
@@ -112,9 +115,9 @@ class ConsumerPipeline:
                       attempt, self.max_attempts, disposition.value, exc_info=ex)
             return InboundResult(disposition, f"Consumer threw {type(ex).__name__} on attempt {attempt}.")
 
-    async def _release(self, message_key: str) -> None:
+    async def _release(self, message_key: str, token: str) -> None:
         try:
-            await asyncio.shield(self.inbox.store.abandon(self.consumer_key, message_key))   # type: ignore[union-attr]
+            await asyncio.shield(self.inbox.store.abandon(self.consumer_key, message_key, token))   # type: ignore[union-attr]
         except Exception:  # noqa: BLE001 - the claim then expires with its lease
             log.warning("Could not release the inbox claim for %s; it expires with the lease", message_key)
 

@@ -18,8 +18,10 @@ public sealed class PostgresInboxStore(NpgsqlDataSource dataSource, bool createS
             lease_until  timestamptz NOT NULL,
             completed_at timestamptz,
             created_at   timestamptz NOT NULL DEFAULT now(),
+            claim_token  text,
             PRIMARY KEY (consumer, message_id)
         );
+        ALTER TABLE polytransit_inbox ADD COLUMN IF NOT EXISTS claim_token text;
         CREATE INDEX IF NOT EXISTS polytransit_inbox_done_idx ON polytransit_inbox (completed_at) WHERE state = 'done';
         """;
 
@@ -40,27 +42,29 @@ public sealed class PostgresInboxStore(NpgsqlDataSource dataSource, bool createS
         finally { _schemaLock.Release(); }
     }
 
-    public async Task<InboxBeginResult> TryBeginAsync(string consumer, string messageId, TimeSpan lease, CancellationToken cancellationToken)
+    public async Task<InboxClaim> TryBeginAsync(string consumer, string messageId, TimeSpan lease, CancellationToken cancellationToken)
     {
         await EnsureSchemaAsync(cancellationToken);
         // Insert, or take over an expired lease. Exactly one concurrent caller gets a row back.
         await using var claim = dataSource.CreateCommand("""
-            INSERT INTO polytransit_inbox (consumer, message_id, state, lease_until)
-            VALUES ($1, $2, 'processing', now() + $3)
+            INSERT INTO polytransit_inbox (consumer, message_id, state, lease_until, claim_token)
+            VALUES ($1, $2, 'processing', now() + $3, $4)
             ON CONFLICT (consumer, message_id) DO UPDATE
-               SET state = 'processing', lease_until = EXCLUDED.lease_until
+               SET state = 'processing', lease_until = EXCLUDED.lease_until, claim_token = EXCLUDED.claim_token
              WHERE polytransit_inbox.state = 'processing' AND polytransit_inbox.lease_until < now()
             RETURNING 1
             """);
         claim.Parameters.AddWithValue(consumer);
         claim.Parameters.AddWithValue(messageId);
         claim.Parameters.AddWithValue(lease);
-        if (await claim.ExecuteScalarAsync(cancellationToken) is not null) return InboxBeginResult.Started;
+        var token = Guid.NewGuid().ToString("N");
+        claim.Parameters.AddWithValue(token);
+        if (await claim.ExecuteScalarAsync(cancellationToken) is not null) return new InboxClaim(InboxBeginResult.Started, token);
 
         await using var look = dataSource.CreateCommand("SELECT state FROM polytransit_inbox WHERE consumer = $1 AND message_id = $2");
         look.Parameters.AddWithValue(consumer);
         look.Parameters.AddWithValue(messageId);
-        return await look.ExecuteScalarAsync(cancellationToken) as string == "done" ? InboxBeginResult.Duplicate : InboxBeginResult.InProgress;
+        return new InboxClaim(await look.ExecuteScalarAsync(cancellationToken) as string == "done" ? InboxBeginResult.Duplicate : InboxBeginResult.InProgress);
     }
 
     public async Task CompleteAsync(string consumer, string messageId, CancellationToken cancellationToken)
@@ -78,18 +82,20 @@ public sealed class PostgresInboxStore(NpgsqlDataSource dataSource, bool createS
         await cmd.ExecuteNonQueryAsync(cancellationToken);
     }
 
-    public async Task AbandonAsync(string consumer, string messageId, CancellationToken cancellationToken)
+    public async Task AbandonAsync(string consumer, string messageId, string token, CancellationToken cancellationToken)
     {
-        await using var cmd = dataSource.CreateCommand("DELETE FROM polytransit_inbox WHERE consumer = $1 AND message_id = $2 AND state = 'processing'");
+        await using var cmd = dataSource.CreateCommand("DELETE FROM polytransit_inbox WHERE consumer = $1 AND message_id = $2 AND state = 'processing' AND claim_token = $3");
         Bind(cmd, consumer, messageId);
+        cmd.Parameters.AddWithValue(token);
         await cmd.ExecuteNonQueryAsync(cancellationToken);
     }
 
-    public async Task<int> PurgeAsync(TimeSpan retention, CancellationToken cancellationToken)
+    public async Task<int> PurgeAsync(TimeSpan retention, IReadOnlyCollection<string> consumers, CancellationToken cancellationToken)
     {
         await EnsureSchemaAsync(cancellationToken);
-        await using var cmd = dataSource.CreateCommand("DELETE FROM polytransit_inbox WHERE state = 'done' AND completed_at < now() - $1");
+        await using var cmd = dataSource.CreateCommand("DELETE FROM polytransit_inbox WHERE state = 'done' AND completed_at < now() - $1 AND consumer = ANY($2)");
         cmd.Parameters.AddWithValue(retention);
+        cmd.Parameters.AddWithValue(consumers.ToArray());
         return await cmd.ExecuteNonQueryAsync(cancellationToken);
     }
 

@@ -6,7 +6,8 @@ import enum
 import time
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import Any, Callable, Protocol
+from typing import Any, Callable, Collection, Protocol
+import uuid
 
 
 class BeginResult(enum.Enum):
@@ -15,13 +16,25 @@ class BeginResult(enum.Enum):
     IN_PROGRESS = "in_progress"  # another worker holds an unexpired lease: do not run the handler
 
 
+@dataclass(frozen=True)
+class Claim:
+    """Outcome of ``try_begin``. ``token`` identifies the claim when ``result`` is STARTED."""
+
+    result: BeginResult
+    token: str | None = None
+
+
 class InboxStore(Protocol):
     """Keyed by ``(consumer, message_id)``. ``try_begin`` must be atomic: of many concurrent callers exactly one gets STARTED."""
 
-    async def try_begin(self, consumer: str, message_id: str, lease: timedelta) -> BeginResult: ...
+    async def try_begin(self, consumer: str, message_id: str, lease: timedelta) -> Claim: ...
     async def complete(self, consumer: str, message_id: str) -> None: ...
-    async def abandon(self, consumer: str, message_id: str) -> None: ...
-    async def purge(self, retention: timedelta) -> int: ...
+    async def abandon(self, consumer: str, message_id: str, token: str) -> None:
+        """Release this claim only: if the lease expired and another worker took over, that worker's claim is left alone."""
+        ...
+    async def purge(self, retention: timedelta, consumers: Collection[str]) -> int:
+        """Delete processed records older than ``retention`` for these consumers only (a store may be shared across applications)."""
+        ...
 
 
 @dataclass
@@ -36,30 +49,32 @@ class InMemoryInboxStore:
 
     def __init__(self, clock: Callable[[], float] = time.time):
         self._clock = clock
-        self._entries: dict[tuple[str, str], tuple[bool, float]] = {}   # (done, lease_until | completed_at)
+        self._entries: dict[tuple[str, str], tuple[bool, float, str | None]] = {}   # (done, lease_until | completed_at, token)
 
-    async def try_begin(self, consumer: str, message_id: str, lease: timedelta) -> BeginResult:
+    async def try_begin(self, consumer: str, message_id: str, lease: timedelta) -> Claim:
         now, key = self._clock(), (consumer, message_id)
         existing = self._entries.get(key)
         if existing is not None:
-            done, until = existing
+            done, until, _ = existing
             if done:
-                return BeginResult.DUPLICATE
+                return Claim(BeginResult.DUPLICATE)
             if until > now:
-                return BeginResult.IN_PROGRESS
-        self._entries[key] = (False, now + lease.total_seconds())   # no await between check and set: atomic on one event loop
-        return BeginResult.STARTED
+                return Claim(BeginResult.IN_PROGRESS)
+        token = uuid.uuid4().hex
+        self._entries[key] = (False, now + lease.total_seconds(), token)   # no await between check and set: atomic on one event loop
+        return Claim(BeginResult.STARTED, token)
 
     async def complete(self, consumer: str, message_id: str) -> None:
-        self._entries[(consumer, message_id)] = (True, self._clock())
+        self._entries[(consumer, message_id)] = (True, self._clock(), None)
 
-    async def abandon(self, consumer: str, message_id: str) -> None:
-        if self._entries.get((consumer, message_id), (True, 0))[0] is False:
-            self._entries.pop((consumer, message_id), None)
+    async def abandon(self, consumer: str, message_id: str, token: str) -> None:
+        e = self._entries.get((consumer, message_id))
+        if e is not None and not e[0] and e[2] == token:
+            del self._entries[(consumer, message_id)]
 
-    async def purge(self, retention: timedelta) -> int:
+    async def purge(self, retention: timedelta, consumers: Collection[str]) -> int:
         cutoff = self._clock() - retention.total_seconds()
-        old = [k for k, (done, at) in self._entries.items() if done and at < cutoff]
+        old = [k for k, (done, at, _) in self._entries.items() if done and at < cutoff and k[0] in consumers]
         for k in old:
             del self._entries[k]
         return len(old)
@@ -73,8 +88,10 @@ CREATE TABLE IF NOT EXISTS polytransit_inbox (
     lease_until  timestamptz NOT NULL,
     completed_at timestamptz,
     created_at   timestamptz NOT NULL DEFAULT now(),
+    claim_token  text,
     PRIMARY KEY (consumer, message_id)
 );
+ALTER TABLE polytransit_inbox ADD COLUMN IF NOT EXISTS claim_token text;
 CREATE INDEX IF NOT EXISTS polytransit_inbox_done_idx ON polytransit_inbox (completed_at) WHERE state = 'done';
 """
 
@@ -114,32 +131,37 @@ class PostgresInboxStore:
                     self._initialised = True
         return self._pool
 
-    async def try_begin(self, consumer: str, message_id: str, lease: timedelta) -> BeginResult:
+    async def try_begin(self, consumer: str, message_id: str, lease: timedelta) -> Claim:
         pool = await self._get_pool()
+        token = uuid.uuid4().hex
         row = await pool.fetchrow(
             """
-            INSERT INTO polytransit_inbox (consumer, message_id, state, lease_until)
-            VALUES ($1, $2, 'processing', now() + $3::interval)
+            INSERT INTO polytransit_inbox (consumer, message_id, state, lease_until, claim_token)
+            VALUES ($1, $2, 'processing', now() + $3::interval, $4)
             ON CONFLICT (consumer, message_id) DO UPDATE
-               SET state = 'processing', lease_until = EXCLUDED.lease_until
+               SET state = 'processing', lease_until = EXCLUDED.lease_until, claim_token = EXCLUDED.claim_token
              WHERE polytransit_inbox.state = 'processing' AND polytransit_inbox.lease_until < now()
             RETURNING 1
-            """, consumer, message_id, lease)
+            """, consumer, message_id, lease, token)
         if row is not None:
-            return BeginResult.STARTED
+            return Claim(BeginResult.STARTED, token)
         state = await pool.fetchval("SELECT state FROM polytransit_inbox WHERE consumer = $1 AND message_id = $2", consumer, message_id)
-        return BeginResult.DUPLICATE if state == "done" else BeginResult.IN_PROGRESS
+        return Claim(BeginResult.DUPLICATE if state == "done" else BeginResult.IN_PROGRESS)
 
     async def complete(self, consumer: str, message_id: str, connection: Any = None) -> None:
         await (connection or await self._get_pool()).execute(_COMPLETE, consumer, message_id)
 
-    async def abandon(self, consumer: str, message_id: str) -> None:
+    async def abandon(self, consumer: str, message_id: str, token: str) -> None:
         pool = await self._get_pool()
-        await pool.execute("DELETE FROM polytransit_inbox WHERE consumer = $1 AND message_id = $2 AND state = 'processing'", consumer, message_id)
+        await pool.execute(
+            "DELETE FROM polytransit_inbox WHERE consumer = $1 AND message_id = $2 AND state = 'processing' AND claim_token = $3",
+            consumer, message_id, token)
 
-    async def purge(self, retention: timedelta) -> int:
+    async def purge(self, retention: timedelta, consumers: Collection[str]) -> int:
         pool = await self._get_pool()
-        status = await pool.execute("DELETE FROM polytransit_inbox WHERE state = 'done' AND completed_at < now() - $1::interval", retention)
+        status = await pool.execute(
+            "DELETE FROM polytransit_inbox WHERE state = 'done' AND completed_at < now() - $1::interval AND consumer = ANY($2::text[])",
+            retention, list(consumers))
         return int(status.split()[-1])
 
     async def close(self) -> None:
@@ -153,6 +175,11 @@ class InboxGuard:
     def __init__(self, store: InboxStore, options: InboxOptions | None = None, clock: Callable[[], float] = time.monotonic):
         self.store, self.options, self._clock = store, options or InboxOptions(), clock
         self._next_purge = 0.0
+        self._consumers: set[str] = set()
+
+    def register(self, consumer: str) -> None:
+        """Registers a consumer whose records this application is responsible for purging."""
+        self._consumers.add(consumer)
 
     async def purge_if_due(self) -> None:
         now = self._clock()
@@ -160,6 +187,6 @@ class InboxGuard:
             return
         self._next_purge = now + self.options.purge_interval.total_seconds()
         try:
-            await self.store.purge(self.options.retention)
+            await self.store.purge(self.options.retention, set(self._consumers))
         except Exception:  # noqa: BLE001 - housekeeping must never fail a message
             pass

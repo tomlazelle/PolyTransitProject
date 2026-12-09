@@ -4,7 +4,8 @@ import { H, readEnvelope } from "./envelope.js";
 import type { ValidationError } from "./errors.js";
 import type { InboxGuard } from "./inbox.js";
 
-export type Disposition = "ack" | "invalid" | "retry" | "discard" | "fault";
+/** "defer": another worker holds the message; wait and redeliver without counting an attempt. */
+export type Disposition = "ack" | "invalid" | "retry" | "defer" | "discard" | "fault";
 
 export interface InboundResult {
   disposition: Disposition;
@@ -53,28 +54,30 @@ export class ConsumerPipeline {
     const errors = this.contract.validator.validate(env.payload);
     if (errors.length) return this.invalid(`Payload failed validation against ${this.contract.identity}.`, errors);
 
-    let claimed = false;
-    const key = env.messageId;
+    let token: string | undefined;
+    const key = env.messageId.toLowerCase();   // one spelling per message id
     try {
       if (this.inbox) {
         await this.inbox.purgeIfDue();
-        const begin = await this.inbox.store.tryBegin(this.consumerKey, key, this.inbox.leaseMs);
-        if (begin === "duplicate") {
+        this.inbox.register(this.consumerKey);
+        const claim = await this.inbox.store.tryBegin(this.consumerKey, key, this.inbox.leaseMs);
+        if (claim.result === "duplicate") {
           this.log("warn", `Message ${key} (${env.contract}) was already processed by ${this.consumerKey}; acknowledged without running the handler`);
           return { disposition: "ack", errors: [] };
         }
-        // Another worker is on it. Not acknowledged: if it fails this copy is the retry, if it succeeds the retry is a duplicate.
-        if (begin === "in-progress") throw new Error(`Message ${key} is being processed by another worker.`);
-        claimed = true;
+        // Another worker holds it. Look again later without spending an attempt: a crashed worker's lease can outlast the whole
+        // retry budget, and the message must not reach the error queue for that.
+        if (claim.result === "in-progress") return { disposition: "defer", reason: "Being processed by another worker.", errors: [] };
+        token = claim.token;
       }
       await this.handler({
         payload: env.payload, messageId: env.messageId, contract: env.contract, timestamp: env.timestamp,
         source: env.source, correlationId: env.correlationId, causationId: env.causationId,
       });
-      if (claimed) await this.inbox!.store.complete(this.consumerKey, key);
+      if (token) await this.inbox!.store.complete(this.consumerKey, key);
       return { disposition: "ack", errors: [] };
     } catch (ex) {
-      if (claimed) await this.inbox!.store.abandon(this.consumerKey, key).catch(() => this.log("warn", `Could not release the inbox claim for ${key}; it expires with the lease`));
+      if (token) await this.inbox!.store.abandon(this.consumerKey, key, token).catch(() => this.log("warn", `Could not release the inbox claim for ${key}; it expires with the lease`));
       const attempt = readRetryCount(headers) + 1;
       const disposition: Disposition = this.discardOnFailure ? "discard" : attempt >= this.maxAttempts ? "fault" : "retry";
       this.log("error", `Consumer failed for message ${env.messageId} (${env.contract}), attempt ${attempt} of ${this.maxAttempts}: ${disposition}`);

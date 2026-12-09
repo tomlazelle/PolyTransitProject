@@ -13,9 +13,11 @@ store, where *consumer* is its queue name (`<application>.<contract-name>`) and 
 | --- | --- |
 | **Started** (first time, or the previous claim's lease expired) | Runs the handler. Success: marks the record *done* and acknowledges. Failure: **deletes the claim**, so the retry runs the handler again; the normal retry and error-queue rules apply |
 | **Duplicate** (already *done*) | Acknowledges **without running the handler** |
-| **In progress** (another worker holds a live lease) | Does not run the handler and does not acknowledge it as success: it counts as a failed attempt and takes the normal delayed retry. If the other worker succeeded, the retry is a duplicate and is acknowledged; if it failed, the retry runs the handler |
+| **In progress** (another worker holds a live lease) | Does not run the handler. The message is **deferred**: parked in a retry wait queue for the next delay and looked at again, **without counting an attempt** (`x-retry-count` is unchanged), so a crashed worker's long lease can never push the message to the error queue. If the other worker succeeded, the next look is a duplicate and is acknowledged; if it failed or its lease expired, the handler runs |
 
-Different consumers (different applications or contracts) never affect each other: the key includes the consumer.
+Different consumers (different applications or contracts) never affect each other: the key includes the consumer. Message ids are compared case-insensitively (stored lower-case).
+
+A claim carries an ownership token. If a worker's lease expired and another worker took over, the first worker's late failure cannot release the new worker's claim.
 Invalid messages never reach the inbox. No wire format changes: the key is the existing `messageId`.
 
 ## Guarantees, honestly
@@ -50,8 +52,8 @@ key is `<application>.<contract-name>` and the message id is the envelope's `mes
 
 ## Retention and expiry
 
-Processed records are kept for `Retention` (default **7 days**) and purged by whichever consumer gets to it first (every
-`PurgeInterval`, default 1 hour). **A duplicate that arrives after its record was purged runs the handler again**, so choose a
+Processed records are kept for `Retention` (default **7 days**) and purged by whichever of the application's consumers gets to it first (every
+`PurgeInterval`, default 1 hour). A purge only deletes the records of **the purging application's own consumers**, so applications that share one inbox table can use different retentions. **A duplicate that arrives after its record was purged runs the handler again**, so choose a
 retention longer than the longest delay a duplicate can have (publisher retry windows, replays from `_error`, broker downtime).
 
 ## Stores

@@ -13,6 +13,12 @@ using PolyTransit.Transport;
 
 namespace PolyTransit.Client.Tests;
 
+public static class InboxTestExtensions
+{
+    public static async Task<InboxBeginResult> BeginAsync(this IInboxStore store, string consumer, string messageId, TimeSpan lease, CancellationToken ct) =>
+        (await store.TryBeginAsync(consumer, messageId, lease, ct)).Result;
+}
+
 public class InboxTests
 {
     private static readonly ContractIdentity Id = new("orders.order-submitted", "1.0");
@@ -79,12 +85,12 @@ public class InboxTests
     }
 
     [Fact]
-    public async Task Concurrent_duplicates_run_the_handler_once_and_the_others_are_retried()
+    public async Task Concurrent_duplicates_run_the_handler_once_and_the_others_are_deferred()
     {
         var (handler, recorder) = Create(new InMemoryInboxStore());
         var results = await Task.WhenAll(Enumerable.Range(0, 20).Select(_ => Task.Run(() => handler.HandleAsync(Msg(Mid), default))));
         Assert.Single(recorder.Received);
-        Assert.All(results, r => Assert.Contains(r.Disposition, new[] { InboundDisposition.Ack, InboundDisposition.Retry }));
+        Assert.All(results, r => Assert.Contains(r.Disposition, new[] { InboundDisposition.Ack, InboundDisposition.Defer }));
         Assert.Contains(results, r => r.Disposition == InboundDisposition.Ack);
     }
 
@@ -93,10 +99,10 @@ public class InboxTests
     {
         var time = new FakeTimeProvider();
         var store = new InMemoryInboxStore(time);
-        Assert.Equal(InboxBeginResult.Started, await store.TryBeginAsync("c", "m", TimeSpan.FromMinutes(5), default));   // never completed: crashed
-        Assert.Equal(InboxBeginResult.InProgress, await store.TryBeginAsync("c", "m", TimeSpan.FromMinutes(5), default));
+        Assert.Equal(InboxBeginResult.Started, await store.BeginAsync("c", "m", TimeSpan.FromMinutes(5), default));   // never completed: crashed
+        Assert.Equal(InboxBeginResult.InProgress, await store.BeginAsync("c", "m", TimeSpan.FromMinutes(5), default));
         time.Advance(TimeSpan.FromMinutes(6));
-        Assert.Equal(InboxBeginResult.Started, await store.TryBeginAsync("c", "m", TimeSpan.FromMinutes(5), default));
+        Assert.Equal(InboxBeginResult.Started, await store.BeginAsync("c", "m", TimeSpan.FromMinutes(5), default));
     }
 
     [Fact]
@@ -131,5 +137,39 @@ public class InboxTests
         await handler.HandleAsync(Msg(Mid), default);
         await handler.HandleAsync(Msg(Mid), default);
         Assert.Equal(2, recorder.Received.Count);
+    }
+
+    [Fact]
+    public async Task An_in_progress_duplicate_is_deferred_without_spending_an_attempt()
+    {
+        var store = new InMemoryInboxStore();
+        await store.TryBeginAsync("app.orders.order-submitted", Mid, TimeSpan.FromMinutes(5), default);   // another worker, not yet finished
+        var (handler, recorder) = Create(store);
+        var result = await handler.HandleAsync(Msg(Mid), default);
+        Assert.Equal(InboundDisposition.Defer, result.Disposition);
+        Assert.Empty(recorder.Received);
+    }
+
+    [Fact]
+    public async Task A_late_abandon_by_a_replaced_worker_keeps_the_new_workers_claim()
+    {
+        var time = new FakeTimeProvider();
+        var store = new InMemoryInboxStore(time);
+        var a = await store.TryBeginAsync("c", "m", TimeSpan.FromMinutes(1), default);
+        time.Advance(TimeSpan.FromMinutes(2));
+        var b = await store.TryBeginAsync("c", "m", TimeSpan.FromMinutes(1), default);
+        await store.AbandonAsync("c", "m", a.Token!, default);
+        Assert.Equal(InboxBeginResult.InProgress, await store.BeginAsync("c", "m", TimeSpan.FromMinutes(1), default));
+        await store.AbandonAsync("c", "m", b.Token!, default);
+        Assert.Equal(InboxBeginResult.Started, await store.BeginAsync("c", "m", TimeSpan.FromMinutes(1), default));
+    }
+
+    [Fact]
+    public async Task Message_ids_that_differ_only_in_case_are_the_same_message()
+    {
+        var (handler, recorder) = Create(new InMemoryInboxStore());
+        await handler.HandleAsync(Msg(Mid), default);
+        await handler.HandleAsync(Msg(Mid.ToUpperInvariant()), default);
+        Assert.Single(recorder.Received);
     }
 }

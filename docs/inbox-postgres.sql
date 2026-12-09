@@ -7,6 +7,8 @@ CREATE TABLE IF NOT EXISTS polytransit_inbox (
     lease_until  timestamptz NOT NULL,
     completed_at timestamptz,
     created_at   timestamptz NOT NULL DEFAULT now(),
+    claim_token  text,
     PRIMARY KEY (consumer, message_id)
 );
+ALTER TABLE polytransit_inbox ADD COLUMN IF NOT EXISTS claim_token text;
 CREATE INDEX IF NOT EXISTS polytransit_inbox_done_idx ON polytransit_inbox (completed_at) WHERE state = 'done';

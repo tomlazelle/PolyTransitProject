@@ -283,6 +283,15 @@ export class Messaging {
         }
           ch.ack(msg);
           break;
+        case "defer": {
+          // Look again later without spending an attempt: same x-retry-count, parked in a wait queue.
+          const delayMs = this.schedule.delayMs(Math.max(1, readRetryCount(headers)));
+          const parked = delayMs > 0 && this.schedule.tiers().includes(delayMs);
+          if (!parked) await new Promise((r) => setTimeout(r, 1000)); // no wait queue to use: pause here instead
+          await this.republish(ch, parked ? topology.retryQueueName(queue, delayMs) : queue, queue, msg, { [H.retryReason]: result.reason ?? "deferred" });
+          ch.ack(msg);
+          break;
+        }
         case "fault":
           await this.republish(ch, topology.errorQueueName(queue), queue, msg, {
             [H.errorReason]: result.reason ?? "consumer failed",

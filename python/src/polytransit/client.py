@@ -226,6 +226,15 @@ class Messaging:
                         H_RETRY_TIMESTAMP: _utc_now(),
                     }, queue_name)
                     await message.ack()
+                case Disposition.DEFER:
+                    # Look again later without spending an attempt: same x-retry-count, parked in a wait queue.
+                    delay_ms = self._schedule.delay_ms(max(1, read_retry_count(headers)))
+                    parked = delay_ms > 0 and delay_ms in self._schedule.tiers()
+                    if not parked:
+                        await asyncio.sleep(1.0)   # no wait queue to use: pause here instead
+                    await self._republish(topology.retry_queue_name(queue_name, delay_ms) if parked else queue_name, message,
+                                          {H_RETRY_REASON: result.reason or "deferred"}, queue_name)
+                    await message.ack()
                 case Disposition.FAULT:
                     await self._republish(topology.error_queue_name(queue_name), message, {
                         H_ERROR_REASON: result.reason or "consumer failed",

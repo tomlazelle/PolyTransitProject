@@ -71,16 +71,16 @@ describe("inbox: pipeline", () => {
     const results = await Promise.all(all);
     expect(calls).toBe(1);
     expect(results.filter((r) => r.disposition === "ack")).toHaveLength(1);
-    expect(results.filter((r) => r.disposition === "retry")).toHaveLength(9);
+    expect(results.filter((r) => r.disposition === "defer")).toHaveLength(9);
   });
 
   it("takes over an expired lease", async () => {
     let t = 1_000_000;
     const store = new InMemoryInboxStore(() => t);
-    expect(await store.tryBegin("c", "m", LEASE)).toBe("started");
-    expect(await store.tryBegin("c", "m", LEASE)).toBe("in-progress");
+    expect((await store.tryBegin("c", "m", LEASE)).result).toBe("started");
+    expect((await store.tryBegin("c", "m", LEASE)).result).toBe("in-progress");
     t += LEASE + 1;
-    expect(await store.tryBegin("c", "m", LEASE)).toBe("started");
+    expect((await store.tryBegin("c", "m", LEASE)).result).toBe("started");
   });
 
   it("purges old records and the duplicate then runs again", async () => {
@@ -108,11 +108,11 @@ pg("inbox: PostgreSQL", () => {
   it("begin, complete, duplicate, independent consumers", async () => {
     const s = new PostgresInboxStore(PG!);
     const c = consumer();
-    expect(await s.tryBegin(c, "m", LEASE)).toBe("started");
-    expect(await s.tryBegin(c, "m", LEASE)).toBe("in-progress");
+    expect((await s.tryBegin(c, "m", LEASE)).result).toBe("started");
+    expect((await s.tryBegin(c, "m", LEASE)).result).toBe("in-progress");
     await s.complete(c, "m");
-    expect(await s.tryBegin(c, "m", LEASE)).toBe("duplicate");
-    expect(await s.tryBegin(consumer(), "m", LEASE)).toBe("started");
+    expect((await s.tryBegin(c, "m", LEASE)).result).toBe("duplicate");
+    expect((await s.tryBegin(consumer(), "m", LEASE)).result).toBe("started");
     await s.close();
   });
 
@@ -120,26 +120,26 @@ pg("inbox: PostgreSQL", () => {
     const s = new PostgresInboxStore(PG!);
     const c = consumer();
     const results = await Promise.all(Array.from({ length: 50 }, () => s.tryBegin(c, "m", LEASE)));
-    expect(results.filter((r) => r === "started")).toHaveLength(1);
+    expect(results.filter((r) => r.result === "started")).toHaveLength(1);
     await s.close();
   });
 
   it("failure, restart, lease expiry and retention", async () => {
     const c = consumer();
     const s1 = new PostgresInboxStore(PG!);
-    await s1.tryBegin(c, "fail", LEASE);
-    await s1.abandon(c, "fail");
-    expect(await s1.tryBegin(c, "fail", LEASE)).toBe("started");
+    const claim = await s1.tryBegin(c, "fail", LEASE);
+    await s1.abandon(c, "fail", claim.token!);
+    expect((await s1.tryBegin(c, "fail", LEASE)).result).toBe("started");
     await s1.tryBegin(c, "done", LEASE);
     await s1.complete(c, "done");
     await s1.close();
     const s2 = new PostgresInboxStore(PG!);   // "restart"
-    expect(await s2.tryBegin(c, "done", LEASE)).toBe("duplicate");
-    expect(await s2.tryBegin(c, "lease", 200)).toBe("started");
+    expect((await s2.tryBegin(c, "done", LEASE)).result).toBe("duplicate");
+    expect((await s2.tryBegin(c, "lease", 200)).result).toBe("started");
     await new Promise((r) => setTimeout(r, 500));
-    expect(await s2.tryBegin(c, "lease", LEASE)).toBe("started");
-    expect(await s2.purge(100)).toBeGreaterThanOrEqual(1);
-    expect(await s2.tryBegin(c, "done", LEASE)).toBe("started");
+    expect((await s2.tryBegin(c, "lease", LEASE)).result).toBe("started");
+    expect(await s2.purge(100, [c])).toBeGreaterThanOrEqual(1);
+    expect((await s2.tryBegin(c, "done", LEASE)).result).toBe("started");
     await s2.close();
   });
 
@@ -155,14 +155,14 @@ pg("inbox: PostgreSQL", () => {
     await a.query("ROLLBACK");
     a.release();
     await new Promise((r) => setTimeout(r, 500));
-    expect(await s.tryBegin(c, "rolled-back", LEASE)).toBe("started");
+    expect((await s.tryBegin(c, "rolled-back", LEASE)).result).toBe("started");
     await s.tryBegin(c, "committed", LEASE);
     const b = await pool.connect();
     await b.query("BEGIN");
     await s.complete(c, "committed", b as never);
     await b.query("COMMIT");
     b.release();
-    expect(await s.tryBegin(c, "committed", LEASE)).toBe("duplicate");
+    expect((await s.tryBegin(c, "committed", LEASE)).result).toBe("duplicate");
     await s.close();
   });
 });
@@ -189,5 +189,74 @@ pg("inbox: PostgreSQL", () => {
       await store.close();
     }
     expect(calls).toBe(1);
+  });
+});
+
+describe("inbox: ownership, deferral, scoping", () => {
+  it("an in-progress duplicate is deferred without spending an attempt", async () => {
+    const store = new InMemoryInboxStore();
+    await store.tryBegin("app.orders.order-submitted", MID, LEASE);
+    const { p, calls } = pipeline(store);
+    expect((await p.handle(body(MID), HEADERS)).disposition).toBe("defer");
+    expect(calls).toHaveLength(0);
+  });
+
+  it("a late abandon by a replaced worker keeps the new worker's claim", async () => {
+    let t = 1_000_000;
+    const store = new InMemoryInboxStore(() => t);
+    const a = await store.tryBegin("c", "m", 60_000);
+    t += 120_000;
+    const b = await store.tryBegin("c", "m", 60_000);
+    await store.abandon("c", "m", a.token!);
+    expect((await store.tryBegin("c", "m", 60_000)).result).toBe("in-progress");
+    await store.abandon("c", "m", b.token!);
+    expect((await store.tryBegin("c", "m", 60_000)).result).toBe("started");
+  });
+
+  it("message ids differing only in case are the same message", async () => {
+    const { p, calls } = pipeline(new InMemoryInboxStore());
+    await p.handle(body(MID), HEADERS);
+    await p.handle(body(MID.toUpperCase()), HEADERS);
+    expect(calls).toHaveLength(1);
+  });
+
+  it("purge only touches the given consumers", async () => {
+    let t = 1_000_000;
+    const store = new InMemoryInboxStore(() => t);
+    for (const c of ["mine", "other"]) { await store.tryBegin(c, "m", LEASE); await store.complete(c, "m"); }
+    t += 1_000_000;
+    await store.purge(10_000, ["mine"]);
+    expect((await store.tryBegin("mine", "m", LEASE)).result).toBe("started");
+    expect((await store.tryBegin("other", "m", LEASE)).result).toBe("duplicate");
+  });
+
+  it("a failed schema init does not poison the store", async () => {
+    let failing = true;
+    const flaky = new PostgresInboxStore({ query: async () => {
+      if (failing) throw new Error("db down");
+      return { rows: [{ state: "done" }], rowCount: 0 };
+    } });
+    await expect(flaky.tryBegin("c", "m", LEASE)).rejects.toThrow("db down");
+    failing = false;
+    await expect(flaky.tryBegin("c", "m", LEASE)).resolves.toBeDefined();
+  });
+});
+
+pg("inbox: PostgreSQL ownership and scoping", () => {
+  it("a late abandon keeps the new worker's claim; purge is scoped", async () => {
+    const s = new PostgresInboxStore(PG!);
+    const c = consumer();
+    const a = await s.tryBegin(c, "m", 200);
+    await new Promise((r) => setTimeout(r, 500));
+    expect((await s.tryBegin(c, "m", LEASE)).result).toBe("started");
+    await s.abandon(c, "m", a.token!);
+    expect((await s.tryBegin(c, "m", LEASE)).result).toBe("in-progress");
+    const other = consumer();
+    for (const x of [c, other]) { await s.tryBegin(x, "d", LEASE); await s.complete(x, "d"); }
+    await new Promise((r) => setTimeout(r, 300));
+    await s.purge(100, [c]);
+    expect((await s.tryBegin(c, "d", LEASE)).result).toBe("started");
+    expect((await s.tryBegin(other, "d", LEASE)).result).toBe("duplicate");
+    await s.close();
   });
 });

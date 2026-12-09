@@ -177,7 +177,7 @@ the original. The message id and all other headers are kept; `x-error-*`, `x-inv
 
 A consumer may suppress duplicate execution by remembering the envelope `messageId` per consumer queue before running the
 handler ([idempotency.md](idempotency.md)). Nothing is added to the wire. A claim is released when the handler fails, so retry,
-`_error` and replay behave exactly as above; a message id that was processed successfully is acknowledged without running the handler.
+`_error` and replay behave exactly as above; a message id that was processed successfully is acknowledged without running the handler, and a message another worker still holds is parked in a retry wait queue again with its `x-retry-count` unchanged (no attempt is spent).
 
 ## 7. Operational behaviour
 

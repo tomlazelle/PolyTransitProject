@@ -19,6 +19,12 @@ public sealed class PostgresFixture : IAsyncLifetime
 [CollectionDefinition("postgres")]
 public sealed class PostgresCollection : ICollectionFixture<PostgresFixture>;
 
+public static class InboxTestExtensions
+{
+    public static async Task<InboxBeginResult> BeginAsync(this IInboxStore store, string consumer, string messageId, TimeSpan lease, CancellationToken ct) =>
+        (await store.TryBeginAsync(consumer, messageId, lease, ct)).Result;
+}
+
 [Collection("postgres")]
 public class PostgresInboxTests(PostgresFixture pg)
 {
@@ -39,10 +45,10 @@ public class PostgresInboxTests(PostgresFixture pg)
     {
         var store = NewStore();
         var c = Consumer();
-        Assert.Equal(InboxBeginResult.Started, await store.TryBeginAsync(c, "m1", TimeSpan.FromMinutes(1), default));
-        Assert.Equal(InboxBeginResult.InProgress, await store.TryBeginAsync(c, "m1", TimeSpan.FromMinutes(1), default));
+        Assert.Equal(InboxBeginResult.Started, await store.BeginAsync(c, "m1", TimeSpan.FromMinutes(1), default));
+        Assert.Equal(InboxBeginResult.InProgress, await store.BeginAsync(c, "m1", TimeSpan.FromMinutes(1), default));
         await store.CompleteAsync(c, "m1", default);
-        Assert.Equal(InboxBeginResult.Duplicate, await store.TryBeginAsync(c, "m1", TimeSpan.FromMinutes(1), default));
+        Assert.Equal(InboxBeginResult.Duplicate, await store.BeginAsync(c, "m1", TimeSpan.FromMinutes(1), default));
     }
 
     [Fact]
@@ -50,7 +56,7 @@ public class PostgresInboxTests(PostgresFixture pg)
     {
         var store = NewStore();
         var c = Consumer();
-        var results = await Task.WhenAll(Enumerable.Range(0, 50).Select(_ => Task.Run(() => store.TryBeginAsync(c, "m", TimeSpan.FromMinutes(1), default))));
+        var results = await Task.WhenAll(Enumerable.Range(0, 50).Select(_ => Task.Run(() => store.BeginAsync(c, "m", TimeSpan.FromMinutes(1), default))));
         Assert.Equal(1, results.Count(r => r == InboxBeginResult.Started));
         Assert.Equal(49, results.Count(r => r == InboxBeginResult.InProgress));
     }
@@ -60,11 +66,11 @@ public class PostgresInboxTests(PostgresFixture pg)
     {
         var store = NewStore();
         var c = Consumer();
-        await store.TryBeginAsync(c, "m", TimeSpan.FromMinutes(1), default);
-        await store.AbandonAsync(c, "m", default);
-        Assert.Equal(InboxBeginResult.Started, await store.TryBeginAsync(c, "m", TimeSpan.FromMinutes(1), default));
+        var claim = await store.TryBeginAsync(c, "m", TimeSpan.FromMinutes(1), default);
+        await store.AbandonAsync(c, "m", claim.Token!, default);
+        Assert.Equal(InboxBeginResult.Started, await store.BeginAsync(c, "m", TimeSpan.FromMinutes(1), default));
         await store.CompleteAsync(c, "m", default);
-        Assert.Equal(InboxBeginResult.Started, await store.TryBeginAsync(Consumer(), "m", TimeSpan.FromMinutes(1), default));
+        Assert.Equal(InboxBeginResult.Started, await store.BeginAsync(Consumer(), "m", TimeSpan.FromMinutes(1), default));
     }
 
     [Fact]
@@ -72,10 +78,10 @@ public class PostgresInboxTests(PostgresFixture pg)
     {
         var c = Consumer();
         var first = NewStore();
-        await first.TryBeginAsync(c, "m", TimeSpan.FromMinutes(1), default);
+        await first.BeginAsync(c, "m", TimeSpan.FromMinutes(1), default);
         await first.CompleteAsync(c, "m", default);
         var afterRestart = NewStore();                     // new data source, new store: nothing in memory
-        Assert.Equal(InboxBeginResult.Duplicate, await afterRestart.TryBeginAsync(c, "m", TimeSpan.FromMinutes(1), default));
+        Assert.Equal(InboxBeginResult.Duplicate, await afterRestart.BeginAsync(c, "m", TimeSpan.FromMinutes(1), default));
     }
 
     [Fact]
@@ -83,9 +89,9 @@ public class PostgresInboxTests(PostgresFixture pg)
     {
         var store = NewStore();
         var c = Consumer();
-        Assert.Equal(InboxBeginResult.Started, await store.TryBeginAsync(c, "m", TimeSpan.FromMilliseconds(300), default));
+        Assert.Equal(InboxBeginResult.Started, await store.BeginAsync(c, "m", TimeSpan.FromMilliseconds(300), default));
         await Task.Delay(600);
-        Assert.Equal(InboxBeginResult.Started, await store.TryBeginAsync(c, "m", TimeSpan.FromMinutes(1), default));
+        Assert.Equal(InboxBeginResult.Started, await store.BeginAsync(c, "m", TimeSpan.FromMinutes(1), default));
     }
 
     [Fact]
@@ -93,17 +99,17 @@ public class PostgresInboxTests(PostgresFixture pg)
     {
         var store = NewStore();
         var c = Consumer();
-        await store.TryBeginAsync(c, "old", TimeSpan.FromMinutes(1), default);
+        await store.BeginAsync(c, "old", TimeSpan.FromMinutes(1), default);
         await store.CompleteAsync(c, "old", default);
         await Task.Delay(700);
-        await store.TryBeginAsync(c, "new", TimeSpan.FromMinutes(1), default);
+        await store.BeginAsync(c, "new", TimeSpan.FromMinutes(1), default);
         await store.CompleteAsync(c, "new", default);
-        await store.TryBeginAsync(c, "busy", TimeSpan.FromMinutes(1), default);
+        await store.BeginAsync(c, "busy", TimeSpan.FromMinutes(1), default);
 
-        Assert.True(await store.PurgeAsync(TimeSpan.FromMilliseconds(500), default) >= 1);
-        Assert.Equal(InboxBeginResult.Started, await store.TryBeginAsync(c, "old", TimeSpan.FromMinutes(1), default));    // expired: runs again
-        Assert.Equal(InboxBeginResult.Duplicate, await store.TryBeginAsync(c, "new", TimeSpan.FromMinutes(1), default));
-        Assert.Equal(InboxBeginResult.InProgress, await store.TryBeginAsync(c, "busy", TimeSpan.FromMinutes(1), default));
+        Assert.True(await store.PurgeAsync(TimeSpan.FromMilliseconds(500), [c], default) >= 1);
+        Assert.Equal(InboxBeginResult.Started, await store.BeginAsync(c, "old", TimeSpan.FromMinutes(1), default));    // expired: runs again
+        Assert.Equal(InboxBeginResult.Duplicate, await store.BeginAsync(c, "new", TimeSpan.FromMinutes(1), default));
+        Assert.Equal(InboxBeginResult.InProgress, await store.BeginAsync(c, "busy", TimeSpan.FromMinutes(1), default));
     }
 
     [Fact]
@@ -113,7 +119,7 @@ public class PostgresInboxTests(PostgresFixture pg)
         var c = Consumer();
         await using var ds = NpgsqlDataSource.Create(pg.ConnectionString);
 
-        await store.TryBeginAsync(c, "rolled-back", TimeSpan.FromMilliseconds(300), default);
+        await store.BeginAsync(c, "rolled-back", TimeSpan.FromMilliseconds(300), default);
         await using (var conn = await ds.OpenConnectionAsync())
         await using (var tx = await conn.BeginTransactionAsync())
         {
@@ -121,16 +127,54 @@ public class PostgresInboxTests(PostgresFixture pg)
             await tx.RollbackAsync();                       // business write failed: the message is not marked done
         }
         await Task.Delay(600);
-        Assert.Equal(InboxBeginResult.Started, await store.TryBeginAsync(c, "rolled-back", TimeSpan.FromMinutes(1), default));
+        Assert.Equal(InboxBeginResult.Started, await store.BeginAsync(c, "rolled-back", TimeSpan.FromMinutes(1), default));
 
-        await store.TryBeginAsync(c, "committed", TimeSpan.FromMinutes(1), default);
+        await store.BeginAsync(c, "committed", TimeSpan.FromMinutes(1), default);
         await using (var conn = await ds.OpenConnectionAsync())
         await using (var tx = await conn.BeginTransactionAsync())
         {
             await store.CompleteAsync(c, "committed", tx, default);
             await tx.CommitAsync();
         }
-        Assert.Equal(InboxBeginResult.Duplicate, await store.TryBeginAsync(c, "committed", TimeSpan.FromMinutes(1), default));
+        Assert.Equal(InboxBeginResult.Duplicate, await store.BeginAsync(c, "committed", TimeSpan.FromMinutes(1), default));
+    }
+}
+
+[Collection("postgres")]
+public class PostgresInboxOwnershipTests(PostgresFixture pg)
+{
+    private static string Consumer() => "app-" + Guid.NewGuid().ToString("N")[..8] + ".orders.order-submitted";
+
+    [Fact]
+    public async Task A_late_abandon_by_a_replaced_worker_does_not_remove_the_new_workers_claim()
+    {
+        var store = new PostgresInboxStore(NpgsqlDataSource.Create(pg.ConnectionString));
+        var c = Consumer();
+        var a = await store.TryBeginAsync(c, "m", TimeSpan.FromMilliseconds(200), default);
+        await Task.Delay(500);
+        var b = await store.TryBeginAsync(c, "m", TimeSpan.FromMinutes(1), default);     // A's lease expired, B took over
+        Assert.Equal(InboxBeginResult.Started, b.Result);
+        await store.AbandonAsync(c, "m", a.Token!, default);                              // A fails late
+        Assert.Equal(InboxBeginResult.InProgress, (await store.TryBeginAsync(c, "m", TimeSpan.FromMinutes(1), default)).Result);
+        await store.AbandonAsync(c, "m", b.Token!, default);
+        Assert.Equal(InboxBeginResult.Started, (await store.TryBeginAsync(c, "m", TimeSpan.FromMinutes(1), default)).Result);
+    }
+
+    [Fact]
+    public async Task Purge_only_touches_the_consumers_it_is_given()
+    {
+        var store = new PostgresInboxStore(NpgsqlDataSource.Create(pg.ConnectionString));
+        var mine = Consumer();
+        var other = Consumer();
+        foreach (var c in new[] { mine, other })
+        {
+            await store.TryBeginAsync(c, "m", TimeSpan.FromMinutes(1), default);
+            await store.CompleteAsync(c, "m", default);
+        }
+        await Task.Delay(300);
+        await store.PurgeAsync(TimeSpan.FromMilliseconds(100), [mine], default);
+        Assert.Equal(InboxBeginResult.Started, await store.BeginAsync(mine, "m", TimeSpan.FromMinutes(1), default));
+        Assert.Equal(InboxBeginResult.Duplicate, await store.BeginAsync(other, "m", TimeSpan.FromMinutes(1), default));
     }
 }
 

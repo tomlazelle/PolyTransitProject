@@ -21,7 +21,12 @@ public sealed class InboxGuard(IInboxStore store, InboxOptions options, TimeProv
     private readonly TimeProvider _time = time ?? TimeProvider.System;
     private long _nextPurgeTicks;
 
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> _consumers = new();
+
     public IInboxStore Store => store;
+
+    /// <summary>Registers a consumer whose records this application is responsible for purging.</summary>
+    public void Register(string consumer) => _consumers[consumer] = 1;
     public InboxOptions Options => options;
 
     /// <summary>Runs a purge if one is due. Never throws: housekeeping must not fail a message.</summary>
@@ -30,7 +35,7 @@ public sealed class InboxGuard(IInboxStore store, InboxOptions options, TimeProv
         var now = _time.GetUtcNow().UtcTicks;
         var due = Interlocked.Read(ref _nextPurgeTicks);
         if (now < due || Interlocked.CompareExchange(ref _nextPurgeTicks, now + options.PurgeInterval.Ticks, due) != due) return;
-        try { await store.PurgeAsync(options.Retention, cancellationToken); }
+        try { await store.PurgeAsync(options.Retention, [.. _consumers.Keys], cancellationToken); }
         catch (Exception) when (!cancellationToken.IsCancellationRequested) { /* try again at the next interval */ }
     }
 }
