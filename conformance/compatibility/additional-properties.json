@@ -1,0 +1,253 @@
+{
+ "description": "Compatibility vectors: additional-properties",
+ "cases": [
+  {
+   "name": "closing an open object breaks backward",
+   "mode": "backward",
+   "previous": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "id"
+    ],
+    "additionalProperties": true
+   },
+   "candidate": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "id"
+    ],
+    "additionalProperties": false
+   },
+   "expect": {
+    "verdict": "incompatible",
+    "codes": [
+     "additionalProperties-narrowed"
+    ]
+   }
+  },
+  {
+   "name": "opening a closed object is backward compatible",
+   "mode": "backward",
+   "previous": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "id"
+    ],
+    "additionalProperties": false
+   },
+   "candidate": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "id"
+    ],
+    "additionalProperties": true
+   },
+   "expect": {
+    "verdict": "compatible",
+    "codes": []
+   }
+  },
+  {
+   "name": "opening a closed object breaks forward",
+   "mode": "forward",
+   "previous": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "id"
+    ],
+    "additionalProperties": false
+   },
+   "candidate": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "id"
+    ],
+    "additionalProperties": true
+   },
+   "expect": {
+    "verdict": "incompatible",
+    "codes": [
+     "additionalProperties-narrowed"
+    ]
+   }
+  },
+  {
+   "name": "removing a property from a closed object breaks backward",
+   "mode": "backward",
+   "previous": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "note": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "id"
+    ],
+    "additionalProperties": false
+   },
+   "candidate": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "id"
+    ],
+    "additionalProperties": false
+   },
+   "expect": {
+    "verdict": "incompatible",
+    "codes": [
+     "property-removed"
+    ]
+   }
+  },
+  {
+   "name": "adding a property to a closed object is backward compatible",
+   "mode": "backward",
+   "previous": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "id"
+    ],
+    "additionalProperties": false
+   },
+   "candidate": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "note": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "id"
+    ],
+    "additionalProperties": false
+   },
+   "expect": {
+    "verdict": "compatible",
+    "codes": []
+   }
+  },
+  {
+   "name": "adding a property to a closed object breaks forward",
+   "mode": "forward",
+   "previous": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "id"
+    ],
+    "additionalProperties": false
+   },
+   "candidate": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "note": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "id"
+    ],
+    "additionalProperties": false
+   },
+   "expect": {
+    "verdict": "incompatible",
+    "codes": [
+     "property-removed"
+    ]
+   }
+  },
+  {
+   "name": "additional properties schema tightened breaks backward",
+   "mode": "backward",
+   "previous": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "id"
+    ],
+    "additionalProperties": {
+     "type": "string"
+    }
+   },
+   "candidate": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "id"
+    ],
+    "additionalProperties": {
+     "type": "string",
+     "minLength": 3
+    }
+   },
+   "expect": {
+    "verdict": "incompatible",
+    "codes": [
+     "minLength-raised"
+    ]
+   }
+  }
+ ]
+}

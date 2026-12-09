@@ -1,0 +1,241 @@
+{
+ "description": "Compatibility vectors: types",
+ "cases": [
+  {
+   "name": "widening integer to number is backward compatible",
+   "mode": "backward",
+   "previous": {
+    "type": "object",
+    "properties": {
+     "n": {
+      "type": "integer"
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   },
+   "candidate": {
+    "type": "object",
+    "properties": {
+     "n": {
+      "type": "number"
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   },
+   "expect": {
+    "verdict": "compatible",
+    "codes": []
+   }
+  },
+  {
+   "name": "narrowing number to integer breaks backward",
+   "mode": "backward",
+   "previous": {
+    "type": "object",
+    "properties": {
+     "n": {
+      "type": "number"
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   },
+   "candidate": {
+    "type": "object",
+    "properties": {
+     "n": {
+      "type": "integer"
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   },
+   "expect": {
+    "verdict": "incompatible",
+    "codes": [
+     "type-narrowed"
+    ]
+   }
+  },
+  {
+   "name": "string to number breaks backward",
+   "mode": "backward",
+   "previous": {
+    "type": "object",
+    "properties": {
+     "n": {
+      "type": "string"
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   },
+   "candidate": {
+    "type": "object",
+    "properties": {
+     "n": {
+      "type": "number"
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   },
+   "expect": {
+    "verdict": "incompatible",
+    "codes": [
+     "type-narrowed"
+    ]
+   }
+  },
+  {
+   "name": "string to number breaks forward",
+   "mode": "forward",
+   "previous": {
+    "type": "object",
+    "properties": {
+     "n": {
+      "type": "string"
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   },
+   "candidate": {
+    "type": "object",
+    "properties": {
+     "n": {
+      "type": "number"
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   },
+   "expect": {
+    "verdict": "incompatible",
+    "codes": [
+     "type-narrowed"
+    ]
+   }
+  },
+  {
+   "name": "adding a type to a union is backward compatible",
+   "mode": "backward",
+   "previous": {
+    "type": "object",
+    "properties": {
+     "n": {
+      "type": "string"
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   },
+   "candidate": {
+    "type": "object",
+    "properties": {
+     "n": {
+      "type": [
+       "string",
+       "null"
+      ]
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   },
+   "expect": {
+    "verdict": "compatible",
+    "codes": []
+   }
+  },
+  {
+   "name": "removing a type from a union breaks backward",
+   "mode": "backward",
+   "previous": {
+    "type": "object",
+    "properties": {
+     "n": {
+      "type": [
+       "string",
+       "null"
+      ]
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   },
+   "candidate": {
+    "type": "object",
+    "properties": {
+     "n": {
+      "type": "string"
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   },
+   "expect": {
+    "verdict": "incompatible",
+    "codes": [
+     "type-narrowed"
+    ]
+   }
+  },
+  {
+   "name": "dropping the type keyword is backward compatible",
+   "mode": "backward",
+   "previous": {
+    "type": "object",
+    "properties": {
+     "n": {
+      "type": "string"
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   },
+   "candidate": {
+    "type": "object",
+    "properties": {
+     "n": {}
+    },
+    "required": [],
+    "additionalProperties": false
+   },
+   "expect": {
+    "verdict": "compatible",
+    "codes": []
+   }
+  },
+  {
+   "name": "adding a type keyword breaks backward",
+   "mode": "backward",
+   "previous": {
+    "type": "object",
+    "properties": {
+     "n": {}
+    },
+    "required": [],
+    "additionalProperties": false
+   },
+   "candidate": {
+    "type": "object",
+    "properties": {
+     "n": {
+      "type": "string"
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   },
+   "expect": {
+    "verdict": "incompatible",
+    "codes": [
+     "type-narrowed"
+    ]
+   }
+  }
+ ]
+}

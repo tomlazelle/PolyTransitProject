@@ -1,0 +1,256 @@
+{
+ "description": "Compatibility vectors: indeterminate",
+ "cases": [
+  {
+   "name": "changed pattern is not decided",
+   "mode": "backward",
+   "previous": {
+    "type": "object",
+    "properties": {
+     "s": {
+      "type": "string",
+      "pattern": "^a"
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   },
+   "candidate": {
+    "type": "object",
+    "properties": {
+     "s": {
+      "type": "string",
+      "pattern": "^a.*"
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   },
+   "expect": {
+    "verdict": "indeterminate",
+    "codes": [
+     "pattern-changed"
+    ]
+   }
+  },
+  {
+   "name": "changed format is not decided",
+   "mode": "backward",
+   "previous": {
+    "type": "object",
+    "properties": {
+     "s": {
+      "type": "string",
+      "format": "date"
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   },
+   "candidate": {
+    "type": "object",
+    "properties": {
+     "s": {
+      "type": "string",
+      "format": "date-time"
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   },
+   "expect": {
+    "verdict": "indeterminate",
+    "codes": [
+     "format-changed"
+    ]
+   }
+  },
+  {
+   "name": "a new oneOf is not decided",
+   "mode": "backward",
+   "previous": {
+    "type": "object",
+    "properties": {
+     "s": {}
+    },
+    "required": [],
+    "additionalProperties": false
+   },
+   "candidate": {
+    "type": "object",
+    "properties": {
+     "s": {
+      "oneOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "number"
+       }
+      ]
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   },
+   "expect": {
+    "verdict": "indeterminate",
+    "codes": [
+     "unsupported-keyword"
+    ]
+   }
+  },
+  {
+   "name": "a reordered oneOf is not decided",
+   "mode": "full",
+   "previous": {
+    "type": "object",
+    "properties": {
+     "s": {
+      "oneOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "number"
+       }
+      ]
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   },
+   "candidate": {
+    "type": "object",
+    "properties": {
+     "s": {
+      "oneOf": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "string"
+       }
+      ]
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   },
+   "expect": {
+    "verdict": "indeterminate",
+    "codes": [
+     "unsupported-keyword"
+    ]
+   }
+  },
+  {
+   "name": "a real break is still reported beside an unsupported keyword",
+   "mode": "backward",
+   "previous": {
+    "type": "object",
+    "properties": {
+     "s": {
+      "oneOf": [
+       {
+        "required": [
+         "a"
+        ]
+       }
+      ]
+     }
+    },
+    "required": [
+     "s"
+    ],
+    "additionalProperties": false
+   },
+   "candidate": {
+    "type": "object",
+    "properties": {
+     "s": {
+      "oneOf": [
+       {
+        "required": [
+         "a"
+        ]
+       }
+      ]
+     }
+    },
+    "required": [
+     "s",
+     "t"
+    ],
+    "additionalProperties": false
+   },
+   "expect": {
+    "verdict": "incompatible",
+    "codes": [
+     "required-added"
+    ]
+   }
+  },
+  {
+   "name": "adding a $ref is not decided",
+   "mode": "backward",
+   "previous": {
+    "type": "object",
+    "properties": {
+     "s": {}
+    },
+    "required": [],
+    "additionalProperties": false
+   },
+   "candidate": {
+    "type": "object",
+    "properties": {
+     "s": {
+      "$ref": "#/$defs/x"
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   },
+   "expect": {
+    "verdict": "indeterminate",
+    "codes": [
+     "unsupported-keyword"
+    ]
+   }
+  },
+  {
+   "name": "annotations never matter",
+   "mode": "full",
+   "previous": {
+    "type": "object",
+    "properties": {
+     "s": {
+      "type": "string",
+      "title": "a",
+      "description": "x"
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   },
+   "candidate": {
+    "type": "object",
+    "properties": {
+     "s": {
+      "type": "string",
+      "title": "b",
+      "description": "y",
+      "default": "z"
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   },
+   "expect": {
+    "verdict": "compatible",
+    "codes": []
+   }
+  }
+ ]
+}

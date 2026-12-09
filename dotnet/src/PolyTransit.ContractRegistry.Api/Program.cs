@@ -1,3 +1,4 @@
+using PolyTransit.ContractRegistry.Api.Compatibility;
 using PolyTransit.ContractRegistry.Api.Endpoints;
 using PolyTransit.ContractRegistry.Api.Persistence;
 using PolyTransit.ContractRegistry.Api.Services;
@@ -5,10 +6,14 @@ using PolyTransit.ContractRegistry.Api.Validation;
 
 var builder = WebApplication.CreateBuilder(args);
 
+builder.Services.ConfigureHttpJsonOptions(o =>
+    o.SerializerOptions.Converters.Add(new System.Text.Json.Serialization.JsonStringEnumConverter(System.Text.Json.JsonNamingPolicy.CamelCase)));
+
 builder.Services.AddSingleton<ISchemaValidator, JsonSchemaNetSchemaValidator>();
 builder.Services.AddSingleton<IContractRepository>(sp =>
     new SqliteContractRepository(
         builder.Configuration.GetConnectionString("Registry") ?? "Data Source=contracts.db"));
+builder.Services.AddSingleton<CompatibilityPolicy>();
 builder.Services.AddSingleton<ContractService>();
 builder.Services.AddSingleton<ContractSeeder>();
 

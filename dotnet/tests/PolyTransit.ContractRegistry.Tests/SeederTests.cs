@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Configuration;
 using PolyTransit.ContractRegistry.Api.Persistence;
 using PolyTransit.ContractRegistry.Api.Services;
 using PolyTransit.ContractRegistry.Api.Validation;
@@ -12,7 +13,8 @@ public sealed class SeederTests : IDisposable
     private readonly InMemoryContractRepository _repo = new();
 
     private ContractSeeder Seeder() =>
-        new(new ContractService(_repo, new JsonSchemaNetSchemaValidator()), NullLogger<ContractSeeder>.Instance);
+        new(new ContractService(_repo, new JsonSchemaNetSchemaValidator(),
+            new PolyTransit.ContractRegistry.Api.Compatibility.CompatibilityPolicy(new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build())), NullLogger<ContractSeeder>.Instance);
 
     private void Write(string relative, string json)
     {
@@ -51,6 +53,21 @@ public sealed class SeederTests : IDisposable
 
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => Seeder().SeedAsync(_root, default));
         Assert.Contains("different content", ex.Message);
+    }
+
+    [Fact]
+    public async Task Incompatible_seed_fails_loudly_when_compatibility_is_enforced()
+    {
+        Write("orders/order-submitted/1.0.json", """{"type":"object","required":["a"]}""");
+        Write("orders/order-submitted/2.0.json", """{"type":"object","required":["a","b"]}""");
+        var config = new Microsoft.Extensions.Configuration.ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?> { ["Compatibility:Mode"] = "backward" }).Build();
+        var seeder = new ContractSeeder(new ContractService(_repo, new JsonSchemaNetSchemaValidator(),
+            new PolyTransit.ContractRegistry.Api.Compatibility.CompatibilityPolicy(config)), NullLogger<ContractSeeder>.Instance);
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => seeder.SeedAsync(_root, default));
+        Assert.Contains("backward-compatible", ex.Message);
+        Assert.Contains("orders.order-submitted:2.0", ex.Message);
     }
 
     [Fact]

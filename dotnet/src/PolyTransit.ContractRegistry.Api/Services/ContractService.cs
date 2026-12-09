@@ -1,3 +1,5 @@
+using System.Text.Json;
+using PolyTransit.ContractRegistry.Api.Compatibility;
 using PolyTransit.ContractRegistry.Api.Models;
 using PolyTransit.ContractRegistry.Api.Persistence;
 using PolyTransit.ContractRegistry.Api.Validation;
@@ -5,14 +7,16 @@ using PolyTransit.Contracts;
 
 namespace PolyTransit.ContractRegistry.Api.Services;
 
-public enum RegisterOutcome { Created, AlreadyRegistered, Conflict, Invalid }
+public enum RegisterOutcome { Created, AlreadyRegistered, Conflict, Invalid, Incompatible }
 
 public sealed record RegisterResult(
     RegisterOutcome Outcome,
     ContractDefinition? Contract = null,
-    IReadOnlyCollection<string>? Errors = null);
+    IReadOnlyCollection<string>? Errors = null,
+    CompatibilityReport? Compatibility = null);
 
-public sealed class ContractService(IContractRepository repository, ISchemaValidator schemaValidator)
+public sealed class ContractService(
+    IContractRepository repository, ISchemaValidator schemaValidator, CompatibilityPolicy policy)
 {
     public const string SupportedSchemaType = "json-schema";
     public const string SupportedSchemaVersion = "2020-12";
@@ -49,6 +53,23 @@ public sealed class ContractService(IContractRepository repository, ISchemaValid
         if (existing is not null)
             return Existing(existing, candidate);
 
+        // Enforced compatibility: against the highest earlier version of the same contract.
+        var mode = policy.ModeFor(identity.Name);
+        if (mode != CompatibilityMode.None)
+        {
+            var previous = (await repository.GetAllAsync(ct))
+                .Where(c => c.Identity.Name == identity.Name
+                            && CompatibilityChecker.CompareVersions(c.Identity.Version, identity.Version) < 0)
+                .MaxBy(c => c.Identity.Version, Comparer<string>.Create(CompatibilityChecker.CompareVersions));
+            if (previous is not null)
+            {
+                var report = CompatibilityChecker.Check(mode, previous.Identity.Version, previous.Schema, schema);
+                if (!report.IsCompatible)
+                    return new RegisterResult(RegisterOutcome.Incompatible, Compatibility: report,
+                        Errors: [$"{identity} is not {mode.ToString().ToLowerInvariant()}-compatible with {previous.Identity} ({report.Verdict.ToString().ToLowerInvariant()})."]);
+            }
+        }
+
         try
         {
             await repository.AddAsync(candidate, ct);
@@ -74,4 +95,26 @@ public sealed class ContractService(IContractRepository repository, ISchemaValid
 
     public Task<IReadOnlyCollection<ContractDefinition>> GetAllAsync(CancellationToken ct) =>
         repository.GetAllAsync(ct);
+
+    /// <summary>Non-mutating: compares a candidate schema with a published version (default: the latest).</summary>
+    public async Task<(CompatibilityReport? Report, IReadOnlyCollection<string> Errors, bool NotFound)> CheckCompatibilityAsync(
+        string name, JsonElement? candidate, string? against, CompatibilityMode? mode, CancellationToken ct)
+    {
+        var errors = new List<string>();
+        if (candidate is null) errors.Add("schema is required.");
+        else errors.AddRange(schemaValidator.Validate(candidate.Value).Select(e => $"schema: {e}"));
+        if (errors.Count > 0) return (null, errors, false);
+
+        var versions = (await repository.GetAllAsync(ct)).Where(c => c.Identity.Name == name).ToList();
+        ContractDefinition? basis;
+        if (against is null)
+            basis = versions.MaxBy(c => c.Identity.Version, Comparer<string>.Create(CompatibilityChecker.CompareVersions));
+        else
+            basis = versions.FirstOrDefault(c => c.Identity.Version == against);
+        if (basis is null) return (null, [], true);
+
+        var effective = mode ?? policy.ModeFor(name);
+        if (effective == CompatibilityMode.None) effective = CompatibilityMode.Backward;
+        return (CompatibilityChecker.Check(effective, basis.Identity.Version, basis.Schema, candidate!.Value), [], false);
+    }
 }

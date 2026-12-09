@@ -192,6 +192,7 @@ One repository, one language-neutral core, one folder per language SDK. `contrac
 | `contracts/` | Canonical JSON Schemas (`<domain>/<name>/<version>.json`), the source of truth for every language |
 | `docs/quickstart/` | Short define / publish / consume examples for .NET, Python and TypeScript |
 | `docs/protocol.md` | The language-neutral wire protocol |
+| `docs/compatibility.md` | Compatibility modes, the check API and enforcement in the registry |
 | `docs/idempotency.md` | Optional duplicate suppression (inbox) with PostgreSQL |
 | `docs/operations.md` | Inspecting and replaying failed messages (`polytransit-admin`) |
 | `conformance/` | Language-neutral test vectors every SDK must pass |
@@ -243,7 +244,7 @@ One repository, one language-neutral core, one folder per language SDK. `contrac
 ## Not implemented (by design, see the spec's non-goals)
 
 Transports other than RabbitMQ, SDKs for further languages (Java, Go), sagas, outbox, request/response, scheduling,
-compatibility analysis, code generation, registry auth/UI, automatic contract refresh (the architecture leaves room: a
+code generation, registry auth/UI, automatic contract refresh (the architecture leaves room: a
 refresh would build a new validator and swap the cache atomically), OpenTelemetry. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 Known limits: a poison message that always throws ends in

@@ -1,3 +1,5 @@
+using System.Text.Json;
+using PolyTransit.ContractRegistry.Api.Compatibility;
 using PolyTransit.ContractRegistry.Api.Models;
 using PolyTransit.ContractRegistry.Api.Services;
 using PolyTransit.Contracts;
@@ -32,6 +34,13 @@ public static class ContractEndpoints
                     $"/contracts/{result.Contract!.Identity.Name}/{result.Contract.Identity.Version}",
                     ContractResponse.From(result.Contract)),
                 RegisterOutcome.AlreadyRegistered => Results.Ok(ContractResponse.From(result.Contract!)),
+                RegisterOutcome.Incompatible => Results.Problem(
+                    string.Join(" ", result.Errors!), statusCode: 409,
+                    extensions: new Dictionary<string, object?>
+                    {
+                        ["code"] = "incompatible-contract",
+                        ["compatibility"] = result.Compatibility,
+                    }),
                 RegisterOutcome.Conflict => Results.Problem(
                     string.Join(" ", result.Errors!), statusCode: 409),
                 _ => Results.ValidationProblem(new Dictionary<string, string[]>
@@ -41,6 +50,27 @@ public static class ContractEndpoints
             };
         });
 
+        // Non-mutating compatibility check of a candidate schema against a published version.
+        app.MapPost("/contracts/{name}/compatibility", async (
+            string name, CompatibilityRequest request, ContractService service, CancellationToken ct) =>
+        {
+            CompatibilityMode? mode = null;
+            if (request.Mode is not null)
+            {
+                mode = CompatibilityPolicy.Parse(request.Mode);
+                if (mode is null)
+                    return Results.Problem("mode must be one of none, backward, forward, full.", statusCode: 400);
+            }
+            var (report, errors, notFound) = await service.CheckCompatibilityAsync(name, request.Schema, request.Against, mode, ct);
+            if (notFound)
+                return Results.Problem($"No published version {request.Against ?? "(any)"} of '{name}' to compare with.", statusCode: 404);
+            return report is null
+                ? Results.ValidationProblem(new Dictionary<string, string[]> { ["schema"] = errors.ToArray() })
+                : Results.Ok(report);
+        });
+
         return app;
     }
 }
+
+public sealed record CompatibilityRequest(JsonElement? Schema, string? Against, string? Mode);

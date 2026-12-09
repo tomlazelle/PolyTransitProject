@@ -1,0 +1,340 @@
+{
+ "description": "Compatibility vectors: required",
+ "cases": [
+  {
+   "name": "identical schema is compatible in every mode",
+   "mode": "full",
+   "previous": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "total": {
+      "type": "number"
+     }
+    },
+    "required": [
+     "id"
+    ],
+    "additionalProperties": false
+   },
+   "candidate": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "total": {
+      "type": "number"
+     }
+    },
+    "required": [
+     "id"
+    ],
+    "additionalProperties": false
+   },
+   "expect": {
+    "verdict": "compatible",
+    "codes": []
+   }
+  },
+  {
+   "name": "adding an optional field to a closed object is backward compatible",
+   "mode": "backward",
+   "previous": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "id"
+    ],
+    "additionalProperties": false
+   },
+   "candidate": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "note": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "id"
+    ],
+    "additionalProperties": false
+   },
+   "expect": {
+    "verdict": "compatible",
+    "codes": []
+   }
+  },
+  {
+   "name": "adding a required field breaks backward",
+   "mode": "backward",
+   "previous": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "id"
+    ],
+    "additionalProperties": false
+   },
+   "candidate": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "note": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "note"
+    ],
+    "additionalProperties": false
+   },
+   "expect": {
+    "verdict": "incompatible",
+    "codes": [
+     "required-added"
+    ]
+   }
+  },
+  {
+   "name": "adding a required field is fine forward",
+   "mode": "forward",
+   "previous": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "id"
+    ],
+    "additionalProperties": true
+   },
+   "candidate": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "note": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "note"
+    ],
+    "additionalProperties": true
+   },
+   "expect": {
+    "verdict": "compatible",
+    "codes": []
+   }
+  },
+  {
+   "name": "removing a required field is fine backward",
+   "mode": "backward",
+   "previous": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "note": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "note"
+    ],
+    "additionalProperties": true
+   },
+   "candidate": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "note": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "id"
+    ],
+    "additionalProperties": true
+   },
+   "expect": {
+    "verdict": "compatible",
+    "codes": []
+   }
+  },
+  {
+   "name": "removing a required field breaks forward",
+   "mode": "forward",
+   "previous": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "note": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "note"
+    ],
+    "additionalProperties": true
+   },
+   "candidate": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "note": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "id"
+    ],
+    "additionalProperties": true
+   },
+   "expect": {
+    "verdict": "incompatible",
+    "codes": [
+     "required-added"
+    ]
+   }
+  },
+  {
+   "name": "full needs both directions",
+   "mode": "full",
+   "previous": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "id"
+    ],
+    "additionalProperties": true
+   },
+   "candidate": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "note": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "note"
+    ],
+    "additionalProperties": true
+   },
+   "expect": {
+    "verdict": "incompatible",
+    "codes": [
+     "required-added",
+     "type-narrowed"
+    ]
+   }
+  },
+  {
+   "name": "mode none checks nothing",
+   "mode": "none",
+   "previous": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "id"
+    ],
+    "additionalProperties": false
+   },
+   "candidate": {
+    "type": "object",
+    "properties": {
+     "x": {
+      "type": "number"
+     }
+    },
+    "required": [
+     "x"
+    ],
+    "additionalProperties": false
+   },
+   "expect": {
+    "verdict": "compatible",
+    "codes": []
+   }
+  },
+  {
+   "name": "adding a typed optional field to an open object constrains values that were free before",
+   "mode": "backward",
+   "previous": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "id"
+    ],
+    "additionalProperties": true
+   },
+   "candidate": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "note": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "id"
+    ],
+    "additionalProperties": true
+   },
+   "expect": {
+    "verdict": "incompatible",
+    "codes": [
+     "type-narrowed"
+    ]
+   }
+  }
+ ]
+}
