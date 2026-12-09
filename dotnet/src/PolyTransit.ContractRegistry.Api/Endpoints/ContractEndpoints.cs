@@ -64,7 +64,7 @@ public static class ContractEndpoints
                 if (mode is null)
                     return Results.Problem("mode must be one of none, backward, forward, full.", statusCode: 400);
             }
-            var (report, errors, notFound) = await service.CheckCompatibilityAsync(name, request.Schema, request.Against, mode, ct);
+            var (report, errors, notFound) = await service.CheckCompatibilityAsync(name, request.Schema, request.Against, mode, ct, request.PreviousSchema);
             if (notFound)
                 return Results.Problem($"No published version {request.Against ?? "(any)"} of '{name}' to compare with.", statusCode: 404);
             return report is null
@@ -76,4 +76,4 @@ public static class ContractEndpoints
     }
 }
 
-public sealed record CompatibilityRequest(JsonElement? Schema, string? Against, string? Mode);
+public sealed record CompatibilityRequest(JsonElement? Schema, string? Against, string? Mode, JsonElement? PreviousSchema = null);

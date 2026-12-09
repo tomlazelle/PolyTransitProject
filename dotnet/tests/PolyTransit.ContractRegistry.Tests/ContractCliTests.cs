@@ -65,7 +65,7 @@ public sealed class ContractCliTests : IDisposable
         var (code, output, _) = await Run(null, "lint");
         Assert.Equal(1, code);
         Assert.Contains("Not valid JSON", output);
-        Assert.Contains("$id is 'shop.something-else:1.0'", output);
+        Assert.Contains("""$id is "shop.something-else:1.0" but the file defines 'shop.wrong-id:1.0'""", output);
         Assert.Contains("Invalid JSON Schema 2020-12", output);
         Assert.Contains("must be at <domain>/<message-name>/<version>.json", output);
         Assert.Contains("shop.order:1.0  [ok]", output);
@@ -200,6 +200,69 @@ public sealed class ContractCliTests : IDisposable
         Write("shop/broken/1.0.json", "{ nope");
         Assert.Equal(1, (await Run(http, "publish")).Code);
         Assert.Equal(HttpStatusCode.NotFound, (await http.GetAsync("/contracts/shop.order/1.0")).StatusCode);
+    }
+
+    [Fact]
+    public async Task A_new_contract_and_its_incompatible_next_version_in_one_change_is_caught_everywhere()
+    {
+        var http = _factory.CreateClient();
+        Write("shop/fresh/1.0.json", Schema("shop.fresh:1.0"));
+        Write("shop/fresh/2.0.json", Schema("shop.fresh:2.0", ",\"note\""));
+
+        foreach (var command in new[] { new[] { "compatibility" }, ["validate"], ["publish", "--dry-run"] })
+        {
+            var (code, output, _) = await Run(http, command);
+            Assert.True(code == 1, string.Join(' ', command) + "\n" + output);
+            Assert.Contains("shop.fresh:2.0  [incompatible]", output);
+            Assert.Contains("compared with 1.0", output);
+        }
+        Assert.Equal(HttpStatusCode.NotFound, (await http.GetAsync("/contracts/shop.fresh/1.0")).StatusCode);
+        Assert.Equal(1, (await Run(http, "publish")).Code); // the real publish agrees
+    }
+
+    [Fact]
+    public async Task Server_errors_exit_3_not_1()
+    {
+        Write("shop/order/1.0.json", Schema("shop.order:1.0"));
+        var http = new HttpClient(new StatusHandler(HttpStatusCode.ServiceUnavailable)) { BaseAddress = new Uri("http://registry.invalid/") };
+        foreach (var command in new[] { "publish", "compatibility", "validate" })
+            Assert.Equal(3, (await Run(http, command)).Code);
+    }
+
+    private sealed class StatusHandler(HttpStatusCode status) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct) =>
+            Task.FromResult(new HttpResponseMessage(status) { Content = new StringContent("busy") });
+    }
+
+    [Fact]
+    public async Task A_malformed_registry_url_is_a_usage_error()
+    {
+        Write("shop/order/1.0.json", Schema("shop.order:1.0"));
+        Assert.Equal(2, (await Run(null, "publish", "--registry-url", "not-a-url")).Code);
+        Assert.Equal(2, (await Run(null, "publish", "--registry-url", "ftp://host")).Code);
+    }
+
+    [Fact]
+    public async Task Non_string_dialect_or_id_is_a_lint_error_not_a_crash()
+    {
+        Write("shop/odd/1.0.json", """{"$schema":42,"$id":7,"type":"object"}""");
+        var (code, output, _) = await Run(null, "lint", "--json");
+        Assert.Equal(1, code);
+        using var doc = JsonDocument.Parse(output);
+        Assert.False(doc.RootElement.GetProperty("ok").GetBoolean());
+    }
+
+    [Fact]
+    public async Task Number_spelling_counts_as_different_published_content()
+    {
+        var http = _factory.CreateClient();
+        Write("shop/order/1.0.json", """{"type":"object","properties":{"n":{"type":"number","minimum":1}}}""");
+        await Run(http, "publish");
+        Write("shop/order/1.0.json", """{"type":"object","properties":{"n":{"type":"number","minimum":1.0}}}""");
+        var (code, output, _) = await Run(http, "compatibility");
+        Assert.Equal(1, code);
+        Assert.Contains("[conflict]", output);
     }
 
     [Theory]

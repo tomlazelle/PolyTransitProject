@@ -36,10 +36,15 @@ identical), `new` (first version of a contract), `compatible` / `incompatible` /
 different content), `created` / `wouldCreate` / `alreadyPublished` (publish).
 
 **Exit codes:** `0` ok, `1` a check failed, `2` usage error, `3` registry unavailable. Errors print what is wrong and where, for example
-`$id is 'shop.something-else:1.0' but the file defines 'shop.order:1.0'`.
+`$id is "shop.something-else:1.0" but the file defines 'shop.order:1.0'`.
 
-A version is compared with the highest *published* earlier version, so a pull request that adds several new versions of one
-contract compares each with the last published one. Publish them one release at a time if you need a chain checked.
+A version is compared with the highest earlier version of the same contract: the published one, or an earlier file in the same
+change when it is not published yet. So a pull request that adds a new contract's `1.0` and an incompatible `2.0` fails, in
+`compatibility`, `validate` and `publish --dry-run` alike. A dry run also applies at least `backward` to such unpublished
+chains (the registry only enforces its configured mode when it really stores a version).
+
+Numbers are compared by their text, as the registry hashes them: changing `1` to `1.0` in a published file is a `conflict`.
+A `5xx` answer from the registry exits `3`, like an unreachable registry; a malformed `--registry-url` exits `2`.
 
 ## GitHub Actions example
 

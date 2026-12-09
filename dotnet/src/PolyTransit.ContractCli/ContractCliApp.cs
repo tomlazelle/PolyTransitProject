@@ -64,7 +64,12 @@ public static class ContractCliApp
                 if (httpClient is null)
                 {
                     if (url is null) { stderr.WriteLine("error: a registry URL is required (--registry-url or POLYTRANSIT_REGISTRY_URL)."); return Usage; }
-                    httpClient = owned = new HttpClient { BaseAddress = new Uri(url.TrimEnd('/') + "/"), Timeout = TimeSpan.FromSeconds(30) };
+                    if (!Uri.TryCreate(url.TrimEnd('/') + "/", UriKind.Absolute, out var baseUri) || baseUri.Scheme is not ("http" or "https"))
+                    {
+                        stderr.WriteLine($"error: '{url}' is not an http(s) URL.");
+                        return Usage;
+                    }
+                    httpClient = owned = new HttpClient { BaseAddress = baseUri, Timeout = TimeSpan.FromSeconds(30) };
                 }
             }
 
@@ -73,7 +78,7 @@ public static class ContractCliApp
                 switch (o.Command)
                 {
                     case "lint": results.AddRange(files.Select(Lint)); break;
-                    case "validate": await ValidateAsync(files, httpClient!, results, ct); break;
+                    case "validate": await ValidateAsync(files, httpClient!, o, results, ct); break;
                     case "diff" or "compatibility": await CompareAsync(files, httpClient!, o, results, ct); break;
                     case "publish": await PublishAsync(files, httpClient!, o, results, ct); break;
                 }
@@ -99,13 +104,28 @@ public static class ContractCliApp
     private static FileResult Lint(ContractFile f) =>
         new(f.Identity, f.Relative, f.Errors.Count == 0 ? "ok" : "invalid", f.Errors.Count == 0, f.Errors);
 
-    private static async Task ValidateAsync(IReadOnlyList<ContractFile> files, HttpClient http, List<FileResult> results, CancellationToken ct)
+    private static async Task ValidateAsync(IReadOnlyList<ContractFile> files, HttpClient http, Options o, List<FileResult> results, CancellationToken ct)
     {
+        var published = await GetPublishedAsync(http, ct);
         foreach (var f in files)
         {
             if (f.Errors.Count > 0) { results.Add(Lint(f)); continue; }
-            results.Add(await RegisterAsync(f, http, dryRun: true, ct));
+            results.Add(await DryRunAsync(f, files, published, http, o, ct));
         }
+    }
+
+    /// <summary>
+    /// A dry run stores nothing, so an earlier version in the same change is not "published" yet. After the registry accepts the
+    /// file, also compare it with that unpublished predecessor so a chain such as a new 1.0 and an incompatible 2.0 is caught.
+    /// </summary>
+    private static async Task<FileResult> DryRunAsync(ContractFile f, IReadOnlyList<ContractFile> files,
+        List<Published> published, HttpClient http, Options o, CancellationToken ct)
+    {
+        var result = await RegisterAsync(f, http, dryRun: true, ct);
+        if (result.Status != "wouldCreate") return result;
+        var (version, schema, isPublished) = Predecessor(f, files, published);
+        if (version is null || isPublished) return result; // the registry already compared with a published predecessor
+        return await CompareWithAsync(f, version, schema!.Value, http, o.Mode, "validate", ct, okStatus: "wouldCreate");
     }
 
     private static async Task PublishAsync(IReadOnlyList<ContractFile> files, HttpClient http, Options o, List<FileResult> results, CancellationToken ct)
@@ -116,9 +136,10 @@ public static class ContractCliApp
             results.AddRange(files.Select(Lint));
             return;
         }
+        var published = o.DryRun ? await GetPublishedAsync(http, ct) : [];
         foreach (var f in files)
         {
-            var r = await RegisterAsync(f, http, o.DryRun, ct);
+            var r = o.DryRun ? await DryRunAsync(f, files, published, http, o, ct) : await RegisterAsync(f, http, false, ct);
             results.Add(r);
             if (!r.Ok) break; // later versions would be judged against a missing predecessor
         }
@@ -129,6 +150,7 @@ public static class ContractCliApp
         var body = new { name = f.Name, version = f.Version, schemaType = "json-schema", schemaVersion = "2020-12", schema = f.Schema };
         using var response = await http.PostAsJsonAsync("contracts" + (dryRun ? "?dryRun=true" : ""), body, ct);
         var text = await response.Content.ReadAsStringAsync(ct);
+        if ((int)response.StatusCode >= 500) throw new HttpRequestException($"the registry answered {(int)response.StatusCode}");
         switch (response.StatusCode)
         {
             case HttpStatusCode.Created: return new(f.Identity, f.Relative, "created", true, []);
@@ -152,19 +174,39 @@ public static class ContractCliApp
         }
     }
 
-    private static async Task CompareAsync(IReadOnlyList<ContractFile> files, HttpClient http, Options o, List<FileResult> results, CancellationToken ct)
+    private sealed record Published(string Name, string Version, JsonElement Schema);
+
+    private static async Task<List<Published>> GetPublishedAsync(HttpClient http, CancellationToken ct)
     {
         using var list = await http.GetAsync("contracts", ct);
         list.EnsureSuccessStatusCode();
-        var published = (await list.Content.ReadFromJsonAsync<List<JsonElement>>(ct))!
-            .Select(c => (Name: c.GetProperty("name").GetString()!, Version: c.GetProperty("version").GetString()!, Schema: c.GetProperty("schema")))
+        return (await list.Content.ReadFromJsonAsync<List<JsonElement>>(ct))!
+            .Select(c => new Published(c.GetProperty("name").GetString()!, c.GetProperty("version").GetString()!, c.GetProperty("schema")))
             .ToList();
+    }
 
+    /// <summary>The highest earlier version of the same contract, from the registry or, failing that, from this change's files.</summary>
+    private static (string? Version, JsonElement? Schema, bool IsPublished) Predecessor(
+        ContractFile f, IReadOnlyList<ContractFile> files, List<Published> published)
+    {
+        var candidates = new Dictionary<string, (JsonElement Schema, bool IsPublished)>(StringComparer.Ordinal);
+        foreach (var p in published.Where(p => p.Name == f.Name && ContractFiles.CompareVersions(p.Version, f.Version) < 0))
+            candidates[p.Version] = (p.Schema, true);
+        foreach (var l in files.Where(l => l.Name == f.Name && l.Errors.Count == 0 && ContractFiles.CompareVersions(l.Version, f.Version) < 0))
+            candidates.TryAdd(l.Version, (l.Schema!.Value, false));
+        if (candidates.Count == 0) return (null, null, false);
+        var best = candidates.OrderBy(c => c.Key, Comparer<string>.Create(ContractFiles.CompareVersions)).Last();
+        return (best.Key, best.Value.Schema, best.Value.IsPublished);
+    }
+
+    private static async Task CompareAsync(IReadOnlyList<ContractFile> files, HttpClient http, Options o, List<FileResult> results, CancellationToken ct)
+    {
+        var published = await GetPublishedAsync(http, ct);
         foreach (var f in files)
         {
             if (f.Errors.Count > 0) { results.Add(Lint(f)); continue; }
             var same = published.FirstOrDefault(p => p.Name == f.Name && p.Version == f.Version);
-            if (same.Name is not null)
+            if (same is not null)
             {
                 var identical = JsonEqual(same.Schema, f.Schema!.Value);
                 results.Add(identical
@@ -173,27 +215,26 @@ public static class ContractCliApp
                         [$"{f.Identity} is already published with different content. Versions are immutable; add a new version."]));
                 continue;
             }
-            var predecessor = published.Where(p => p.Name == f.Name && ContractFiles.CompareVersions(p.Version, f.Version) < 0)
-                .OrderBy(p => p.Version, Comparer<string>.Create(ContractFiles.CompareVersions)).LastOrDefault();
-            if (predecessor.Name is null)
-            {
-                results.Add(new(f.Identity, f.Relative, "new", true, []));
-                continue;
-            }
-
-            using var response = await http.PostAsJsonAsync($"contracts/{f.Name}/compatibility",
-                new { schema = f.Schema, against = predecessor.Version, mode = o.Mode }, ct);
-            var text = await response.Content.ReadAsStringAsync(ct);
-            if (!response.IsSuccessStatusCode)
-            {
-                results.Add(new(f.Identity, f.Relative, "invalid", false, [Problem(text) ?? $"The registry answered {(int)response.StatusCode}."]));
-                continue;
-            }
-            using var doc = JsonDocument.Parse(text);
-            var verdict = doc.RootElement.GetProperty("verdict").GetString()!;
-            var good = verdict == "compatible" || o.Command == "diff";
-            results.Add(new(f.Identity, f.Relative, verdict, good, [], doc.RootElement.Clone()));
+            var (version, schema, _) = Predecessor(f, files, published);
+            if (version is null) { results.Add(new(f.Identity, f.Relative, "new", true, [])); continue; }
+            results.Add(await CompareWithAsync(f, version, schema!.Value, http, o.Mode, o.Command, ct));
         }
+    }
+
+    private static async Task<FileResult> CompareWithAsync(ContractFile f, string againstVersion, JsonElement previous, HttpClient http,
+        string? mode, string command, CancellationToken ct, string okStatus = "compatible")
+    {
+        using var response = await http.PostAsJsonAsync($"contracts/{f.Name}/compatibility",
+            new { schema = f.Schema, against = againstVersion, previousSchema = previous, mode }, ct);
+        var text = await response.Content.ReadAsStringAsync(ct);
+        if ((int)response.StatusCode >= 500) throw new HttpRequestException($"the registry answered {(int)response.StatusCode}");
+        if (!response.IsSuccessStatusCode)
+            return new(f.Identity, f.Relative, "invalid", false, [Problem(text) ?? $"The registry answered {(int)response.StatusCode}."]);
+        using var doc = JsonDocument.Parse(text);
+        var verdict = doc.RootElement.GetProperty("verdict").GetString()!;
+        var good = verdict == "compatible" || command == "diff";
+        var status = verdict == "compatible" ? okStatus : verdict;
+        return new(f.Identity, f.Relative, status, good, [], doc.RootElement.Clone());
     }
 
     // ---- output ----
@@ -240,7 +281,7 @@ public static class ContractCliApp
             JsonValueKind.Object => a.EnumerateObject().Count() == b.EnumerateObject().Count()
                 && a.EnumerateObject().All(p => b.TryGetProperty(p.Name, out var q) && JsonEqual(p.Value, q)),
             JsonValueKind.Array => a.GetArrayLength() == b.GetArrayLength() && a.EnumerateArray().Zip(b.EnumerateArray()).All(t => JsonEqual(t.First, t.Second)),
-            JsonValueKind.Number => a.GetRawText() == b.GetRawText() || (a.TryGetDecimal(out var x) && b.TryGetDecimal(out var y) && x == y),
+            JsonValueKind.Number => a.GetRawText() == b.GetRawText(), // the registry hashes number text, so 1 and 1.0 are different content
             JsonValueKind.String => a.GetString() == b.GetString(),
             _ => true,
         };

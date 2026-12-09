@@ -68,10 +68,11 @@ public static class ContractFiles
             {
                 if (s.ValueKind == JsonValueKind.Object)
                 {
-                    if (s.TryGetProperty("$id", out var id) && id.ValueKind == JsonValueKind.String && id.GetString() != $"{name}:{version}")
-                        errors.Add($"$id is '{id.GetString()}' but the file defines '{name}:{version}'.");
-                    if (s.TryGetProperty("$schema", out var dialect) && dialect.GetString() != "https://json-schema.org/draft/2020-12/schema")
-                        errors.Add($"$schema must be https://json-schema.org/draft/2020-12/schema, not '{dialect}'.");
+                    if (s.TryGetProperty("$id", out var id) && !(id.ValueKind == JsonValueKind.String && id.GetString() == $"{name}:{version}"))
+                        errors.Add($"$id is {id.GetRawText()} but the file defines '{name}:{version}'.");
+                    if (s.TryGetProperty("$schema", out var dialect)
+                        && !(dialect.ValueKind == JsonValueKind.String && dialect.GetString() == "https://json-schema.org/draft/2020-12/schema"))
+                        errors.Add($"$schema must be \"https://json-schema.org/draft/2020-12/schema\", not {dialect.GetRawText()}.");
                 }
                 var results = MetaSchemas.Draft202012.Evaluate(s, new EvaluationOptions { OutputFormat = OutputFormat.List });
                 if (!results.IsValid)
