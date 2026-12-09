@@ -35,7 +35,12 @@ Per-file `status` values: `ok`, `invalid` (lint or registry validation failed; `
 identical), `new` (first version of a contract), `compatible` / `incompatible` / `indeterminate`, `conflict` (published with
 different content), `created` / `wouldCreate` / `alreadyPublished` (publish).
 
-**Exit codes:** `0` ok, `1` a check failed, `2` usage error, `3` registry unavailable. Errors print what is wrong and where, for example
+**Credentials:** a secured registry needs a token: `POLYTRANSIT_REGISTRY_TOKEN` or `--token-file PATH` (there is no `--token` option, so
+it cannot end up in logs). `compatibility` and `validate` need `contracts:read`, `publish` needs `contracts:publish`, for the namespaces of
+your contracts ([registry-security.md](registry-security.md)). A `403` for one contract is reported on that file (`forbidden`, exit 1);
+a `401` means the credentials are unusable (exit 3).
+
+**Exit codes:** `0` ok, `1` a check failed, `2` usage error, `3` registry unavailable or credentials rejected. Errors print what is wrong and where, for example
 `$id is "shop.something-else:1.0" but the file defines 'shop.order:1.0'`.
 
 A version is compared with the highest earlier version of the same contract: the published one, or an earlier file in the same

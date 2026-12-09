@@ -24,6 +24,8 @@ await m.publish("orders.order-submitted", {
 await m.stop(); // lets in-flight handlers finish
 ```
 
+A secured registry needs `registryToken: "…"` (or a function, called before every request, for rotation); see [`docs/registry-security.md`](../docs/registry-security.md).
+
 Payloads are validated locally against the contract (JSON Schema 2020-12, `format` asserted) before publishing, and
 inbound messages are validated before your handler runs. Invalid messages go to `<queue>._invalid`; a handler that
 throws is retried after a delay (`retryInitialDelayMs`, `retryMaxDelayMs`, `retryBackoffFactor`, `retryJitter`; `x-retry-count`) up to `maxConsumerAttempts`, then moved to `<queue>._error`. The broker connection

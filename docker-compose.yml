@@ -48,6 +48,10 @@ services:
         PROJECT: src/PolyTransit.ContractRegistry.Api
         ASSEMBLY: PolyTransit.ContractRegistry.Api.dll
     environment:
+      # Local development only: the registry refuses to start without an explicit Auth:Mode, and Disabled is refused in
+      # Production. For anything shared use Auth__Mode=Jwt (docs/registry-security.md).
+      ASPNETCORE_ENVIRONMENT: Development
+      Auth__Mode: Disabled
       ConnectionStrings__Registry: "Data Source=/data/contracts.db"
       # Canonical schemas are seeded from ./contracts at startup (idempotent; a changed existing version fails loudly).
       Seeding__Directory: /contracts

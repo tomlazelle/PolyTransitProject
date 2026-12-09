@@ -48,3 +48,11 @@ of it (random < 0.5 picks the full delay); both values must be in `tiersMs`. Rou
 `{ description, cases: [{ name, mode, previous, candidate, expect: { verdict, codes } }] }`. Comparing the two schemas under
 `mode` (`backward`, `forward`, `full`) must give `verdict` (`compatible`, `incompatible`, `indeterminate`) and exactly the set
 of finding `codes`. Only the Contract Registry decides compatibility; see [docs/compatibility.md](../docs/compatibility.md).
+
+## `registry-auth/` – registry authorization
+
+`decisions.json`: `{ cases: [{ name, token, request: { method, path, contract? }, expect: { status, visible? } }] }`. `token` is
+`null` or `{ state, scope?, scp?, namespaces? }` (`state`: `valid`, `expired`, `wrongAudience`, `wrongKey` or `malformed`). A
+registry with two seeded contracts (`orders.order-submitted:1.0`, `payments.payment-authorized:1.0`) must answer each request with
+`status`; for lists, `visible` is the exact set of contract names returned. Only the registry implements this; see
+[docs/registry-security.md](../docs/registry-security.md).

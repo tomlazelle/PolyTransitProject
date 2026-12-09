@@ -63,6 +63,21 @@ public sealed class MessagingOptions
     /// </summary>
     public TimeSpan StartupRetryTimeout { get; set; } = TimeSpan.Zero;
 
+    /// <summary>
+    /// Bearer token sent to the Contract Registry (docs/registry-security.md). Prefer
+    /// <see cref="UseContractRegistryTokenProvider"/> when tokens are short-lived: it is asked before every request, so a
+    /// rotated token is picked up. The token is never logged or included in exception messages.
+    /// </summary>
+    public string? ContractRegistryToken { get; set; }
+
+    internal Func<CancellationToken, ValueTask<string?>>? ContractRegistryTokenProvider { get; private set; }
+
+    public MessagingOptions UseContractRegistryTokenProvider(Func<CancellationToken, ValueTask<string?>> provider)
+    {
+        ContractRegistryTokenProvider = provider;
+        return this;
+    }
+
     public TimeSpan ContractRegistryTimeout { get; set; } = TimeSpan.FromSeconds(30);
 
     /// <summary>

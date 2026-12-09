@@ -31,6 +31,8 @@ public static class ServiceCollectionExtensions
             options.ApplicationName = configuration["ApplicationName"];
             var url = configuration["ContractRegistry:BaseUrl"];
             if (!string.IsNullOrWhiteSpace(url)) options.UseContractRegistry(url);
+            var token = configuration["ContractRegistry:Token"];
+            if (!string.IsNullOrWhiteSpace(token)) options.ContractRegistryToken = token;
             if (TimeSpan.TryParse(configuration["StartupRetryTimeout"], System.Globalization.CultureInfo.InvariantCulture, out var retry))
                 options.StartupRetryTimeout = retry;
             if (int.TryParse(configuration["MaxConsumerAttempts"], out var attempts)) options.MaxConsumerAttempts = attempts;
@@ -59,7 +61,7 @@ public static class ServiceCollectionExtensions
             if (Uri.TryCreate(o.ContractRegistryBaseUrl, UriKind.Absolute, out var baseUri))
                 http.BaseAddress = new Uri(baseUri.AbsoluteUri.TrimEnd('/') + "/");
             http.Timeout = o.ContractRegistryTimeout;
-        });
+        }).AddHttpMessageHandler(sp => new RegistryBearerTokenHandler(sp.GetRequiredService<MessagingOptions>()));
 
         services.TryAddSingleton<IConsumerEndpointFactory, ConsumerEndpointFactory>();
         services.TryAddSingleton<MessagingRuntime>();

@@ -8,7 +8,7 @@ import {
   UnroutableMessageError,
 } from "./errors.js";
 import { ConsumerPipeline, readRetryCount, type Handler } from "./pipeline.js";
-import { RegistryClient } from "./registry.js";
+import { RegistryClient, type RegistryToken } from "./registry.js";
 import * as topology from "./topology.js";
 import { RetrySchedule } from "./retry.js";
 import { InboxGuard, type InboxOptions, type InboxStore } from "./inbox.js";
@@ -16,6 +16,8 @@ import { InboxGuard, type InboxOptions, type InboxStore } from "./inbox.js";
 export interface MessagingOptions {
   applicationName: string;
   registryUrl: string;
+  /** Bearer token for the Contract Registry, or a function returning one (called before every request, so rotation works). */
+  registryToken?: RegistryToken;
   amqpUrl: string;
   /** Unacknowledged deliveries per channel. Default 16. */
   prefetch?: number;
@@ -83,7 +85,8 @@ function normalizeHeaders(raw: Record<string, unknown> | undefined): Record<stri
  */
 export class Messaging {
   readonly applicationName: string;
-  private readonly o: Required<Omit<MessagingOptions, "logger" | "inbox" | "inboxOptions">>;
+  private readonly o: Required<Omit<MessagingOptions, "logger" | "inbox" | "inboxOptions" | "registryToken">>;
+  private readonly registryToken?: RegistryToken;
   private readonly log: Logger;
   private readonly pubs = new Map<string, ContractIdentity>();
   private readonly cons: { identity: ContractIdentity; handler: Handler }[] = [];
@@ -102,6 +105,7 @@ export class Messaging {
     if (!options.applicationName?.trim()) throw new Error("applicationName is required");
     this.applicationName = options.applicationName;
     this.log = options.logger ?? silent;
+    this.registryToken = options.registryToken;
     this.o = {
       applicationName: options.applicationName,
       registryUrl: options.registryUrl,
@@ -167,7 +171,7 @@ export class Messaging {
     const wanted = new Map<string, ContractIdentity>();
     for (const id of [...this.pubs.values(), ...this.cons.map((c) => c.identity)]) wanted.set(id.toString(), id);
 
-    const registry = new RegistryClient(this.o.registryUrl);
+    const registry = new RegistryClient(this.o.registryUrl, undefined, this.registryToken);
     const problems: string[] = [];
     let transient = false;
     for (const [key, id] of [...wanted].sort(([a], [b]) => a.localeCompare(b))) {

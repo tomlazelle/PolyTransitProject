@@ -1,0 +1,90 @@
+# Registry security
+
+The Contract Registry decides what the contracts of your system are, so who may publish them matters more than who may read
+them. The registry authenticates callers with standard **JWT bearer tokens**, authorizes by **scope** and **namespace**, and is
+**secure by default**: it will not start until you have chosen how it authenticates.
+
+Runtime message validation is unaffected: SDKs fetch their contracts once at startup, and nothing calls the registry per message.
+
+## Identity
+
+Callers present `Authorization: Bearer <JWT>`. Tokens are validated for signature, issuer (symmetric key mode), **audience**,
+and lifetime (`exp` is required; 30 seconds of clock skew). Use your identity provider (any OIDC provider that issues JWT access
+tokens for service identities, such as client credentials) or, for a small deployment, a shared signing key.
+
+| Setting | Meaning |
+| --- | --- |
+| `Auth:Mode` | **Required, no default.** `Jwt` or `Disabled` (development only, see below) |
+| `Auth:Jwt:Audience` | **Required** with `Jwt`: tokens issued for another service are rejected |
+| `Auth:Jwt:Authority` | OIDC issuer URL; keys come from its discovery document and rotate with it. Use this in production |
+| `Auth:Jwt:SymmetricKey` | Alternative to `Authority`: an HS256 key of at least 32 bytes. Needs `Auth:Jwt:Issuer`. Exactly one of the two |
+| `Auth:Jwt:RequireHttpsMetadata` | Default `true`: the authority's metadata must be fetched over HTTPS |
+
+```json
+{ "Auth": { "Mode": "Jwt", "Jwt": { "Authority": "https://login.example.com/", "Audience": "polytransit-registry" } } }
+```
+
+Invalid or missing settings fail startup with a message naming the setting.
+
+## Permissions and namespaces
+
+Scopes come from the `scope` claim (space-separated, as OAuth 2 defines it; `scp` is also read).
+
+| Scope | Allows |
+| --- | --- |
+| `contracts:read` | `GET /contracts`, `GET /contracts/{name}/{version}`, `POST /contracts/{name}/compatibility` |
+| `contracts:publish` | `POST /contracts` (including `?dryRun=true`). Does **not** imply read |
+| `contracts:manage` | Everything, in every namespace |
+
+**Ownership is by namespace.** The namespace of a contract is the part of its name before the first dot: `orders.order-submitted`
+belongs to namespace `orders`. The `namespaces` claim (space-separated) lists the namespaces a token may use; `*` means all. A token
+that may publish to `orders` cannot register, or dry-run, `payments.anything`. Lists only show contracts in the caller's
+namespaces. Contract versions stay immutable for everyone.
+
+| Situation | Response |
+| --- | --- |
+| No token, malformed, expired, wrong signature or wrong audience | `401` with `WWW-Authenticate: Bearer` |
+| Valid token, missing scope or namespace | `403` with `{"code": "forbidden", ...}` |
+| `GET /health` | always anonymous |
+
+The decision table is in [`conformance/registry-auth/decisions.json`](../conformance/registry-auth/decisions.json), which the
+registry's tests run.
+
+Seeding (`Seeding:Directory`) is a server-local bootstrap and is not subject to token checks: only people who can configure the
+registry process can use it.
+
+## Development bypass
+
+`Auth:Mode=Disabled` turns authentication off so a laptop registry needs no identity provider. It is explicit, logged as a
+warning at startup, and **refused when `ASPNETCORE_ENVIRONMENT` is `Production`** (the default for a deployed ASP.NET container).
+The repository's `docker-compose.yml` sets `Development` and `Disabled` for the local demo; do not copy that to anything shared.
+
+## Clients
+
+| Client | How to give it a token |
+| --- | --- |
+| .NET SDK | `Messaging:ContractRegistry:Token` (configuration or environment), or `options.ContractRegistryToken`, or `options.UseContractRegistryTokenProvider(ct => ...)` |
+| Python | `Messaging(..., registry_token="..." or a callable / async callable)` |
+| TypeScript | `new Messaging({ ..., registryToken: "..." or () => token })` |
+| `polytransit-contracts` | environment `POLYTRANSIT_REGISTRY_TOKEN`, or `--token-file PATH`. There is deliberately no `--token` option |
+
+A provider or callable is asked before **every** request, so a rotated token is used without restarting the service. An SDK service
+needs only `contracts:read` for the namespaces it uses. A CI job that publishes needs `contracts:publish` (and `contracts:read` for
+`compatibility`) for its namespaces. A `401` or `403` at startup fails with a clear, non-retried error that never contains the token.
+
+## Secure deployment
+
+* **TLS.** The registry speaks plain HTTP and expects TLS to be terminated in front of it (reverse proxy, ingress or service mesh).
+  Never send tokens over plain HTTP outside a loopback or a private mesh. Keep `RequireHttpsMetadata` on.
+* **Short-lived tokens, rotation.** Issue access tokens that live minutes to an hour from your identity provider and let SDKs fetch
+  a fresh one through a provider. With `Authority`, signing keys rotate through the provider. With a `SymmetricKey`, rotate by
+  deploying a new key and re-issuing tokens, and expect a brief window where old tokens fail with `401`.
+* **Least privilege.** Services read only; only the pipeline that releases a namespace's contracts holds `contracts:publish` for it;
+  `contracts:manage` is for break-glass administration.
+* **Secrets.** Keep keys and tokens in your platform's secret store, not in images, source control or `appsettings` files committed
+  to the repository. Prefer environment variables (`Auth__Jwt__SymmetricKey`) or mounted secrets.
+* **Redaction.** The registry and the SDKs never log or return tokens or the `Authorization` header, and error responses never echo
+  them. Keep your own proxy and CI logging from recording request headers.
+* **Network.** Even with authentication, do not expose the registry to the internet; put it behind your private network or gateway.
+* **Persistence and scale.** The registry stores contracts in SQLite and serializes registrations in one process; run a single
+  instance.

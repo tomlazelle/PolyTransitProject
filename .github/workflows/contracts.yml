@@ -38,6 +38,8 @@ jobs:
       - name: Start a registry holding the base branch's contracts
         run: |
           mkdir /tmp/base && git archive "origin/${{ github.base_ref }}" contracts | tar -x -C /tmp/base
+          # Auth is disabled for this throwaway, loopback-only registry (a development-only setting, see docs/registry-security.md).
+          ASPNETCORE_ENVIRONMENT=Development Auth__Mode=Disabled \
           Seeding__Directory=/tmp/base/contracts Compatibility__Mode=backward \
           ConnectionStrings__Registry="Data Source=/tmp/registry.db" ASPNETCORE_URLS=http://127.0.0.1:5050 \
             nohup dotnet /tmp/registry/PolyTransit.ContractRegistry.Api.dll > /tmp/registry.log 2>&1 &

@@ -1,4 +1,6 @@
+using Microsoft.AspNetCore.Authentication.JwtBearer;
 using PolyTransit.ContractRegistry.Api.Compatibility;
+using PolyTransit.ContractRegistry.Api.Security;
 using PolyTransit.ContractRegistry.Api.Endpoints;
 using PolyTransit.ContractRegistry.Api.Persistence;
 using PolyTransit.ContractRegistry.Api.Services;
@@ -17,14 +19,31 @@ builder.Services.AddSingleton(sp => new CompatibilityPolicy(sp.GetRequiredServic
 builder.Services.AddSingleton<ContractService>();
 builder.Services.AddSingleton<ContractSeeder>();
 
+// Authentication is a deliberate choice (see docs/registry-security.md): the registry refuses to start without Auth:Mode.
+builder.Services.AddSingleton(sp => RegistryAuthOptions.From(sp.GetRequiredService<IConfiguration>(), sp.GetRequiredService<IHostEnvironment>()));
+builder.Services.AddSingleton<RegistryAccess>();
+builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJwtBearer();
+builder.Services.AddOptions<JwtBearerOptions>(JwtBearerDefaults.AuthenticationScheme)
+    .Configure<RegistryAuthOptions>((o, auth) => auth.Configure(o));
+builder.Services.AddAuthorization();
+
 var app = builder.Build();
+var auth = app.Services.GetRequiredService<RegistryAuthOptions>(); // an invalid Auth setting fails startup
 _ = app.Services.GetRequiredService<CompatibilityPolicy>(); // an invalid Compatibility setting fails startup, not the first request
 
 // Optional bootstrap: Seeding:Directory points at a folder of canonical schemas (see ContractSeeder).
 if (builder.Configuration["Seeding:Directory"] is { Length: > 0 } seedDirectory)
     await app.Services.GetRequiredService<ContractSeeder>().SeedAsync(seedDirectory, CancellationToken.None);
 
-app.MapGet("/health", () => Results.Ok(new { status = "ok" }));
+if (auth.Mode == AuthMode.Jwt)
+{
+    app.UseAuthentication();
+    app.UseAuthorization();
+}
+else
+    app.Logger.LogWarning("Registry authentication is DISABLED (Auth:Mode=Disabled). Development only: anyone who can reach this port can publish contracts.");
+
+app.MapGet("/health", () => Results.Ok(new { status = "ok" })).AllowAnonymous();
 app.MapContractEndpoints();
 app.Run();
 

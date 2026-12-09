@@ -29,6 +29,14 @@ public sealed class HttpContractRegistryClient(HttpClient http) : IContractRegis
         using (response)
         {
             if (response.StatusCode == HttpStatusCode.NotFound) return null;
+            if (response.StatusCode == HttpStatusCode.Unauthorized)
+                throw new ContractRegistryAccessException(
+                    $"Contract Registry at {http.BaseAddress} rejected the credentials while requesting {identity} (HTTP 401): " +
+                    "the token is missing, expired or not valid for the registry. Configure ContractRegistry:Token or a token provider.");
+            if (response.StatusCode == HttpStatusCode.Forbidden)
+                throw new ContractRegistryAccessException(
+                    $"Contract Registry at {http.BaseAddress} refused access to {identity} (HTTP 403): " +
+                    "the token needs the contracts:read scope and the contract's namespace.");
             if (!response.IsSuccessStatusCode)
                 throw Unavailable(identity, $"registry returned HTTP {(int)response.StatusCode}", null);
 

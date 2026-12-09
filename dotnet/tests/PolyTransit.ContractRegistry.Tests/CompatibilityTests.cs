@@ -89,7 +89,7 @@ public class CompatibilityApiTests
         {
             builder.ConfigureAppConfiguration((_, c) =>
             {
-                var d = new Dictionary<string, string?> { ["Compatibility:Mode"] = mode };
+                var d = new Dictionary<string, string?> { ["Compatibility:Mode"] = mode, ["Auth:Mode"] = "Disabled" };
                 if (overrideFor is not null) d[$"Compatibility:Contracts:{overrideFor}"] = "none";
                 c.AddInMemoryCollection(d);
             });
