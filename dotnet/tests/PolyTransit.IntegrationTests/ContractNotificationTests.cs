@@ -168,7 +168,9 @@ public class ContractNotificationTests(RabbitMqFixture rabbit) : IAsyncLifetime
     public async Task A_broker_that_is_down_never_fails_a_registration()
     {
         using var registry = new Registry("amqp://test:test@127.0.0.1:1/");
-        var response = await registry.CreateClient().PostAsync("/contracts", Contract("shop.offline", "1.0"));
-        Assert.Equal(System.Net.HttpStatusCode.Created, response.StatusCode);
+        var client = registry.CreateClient();
+        // Concurrent registrations all fail to announce at once; none may fail, hang or disturb another's connection handling.
+        var responses = await Task.WhenAll(Enumerable.Range(1, 6).Select(i => client.PostAsync("/contracts", Contract("shop.offline", $"1.{i}"))));
+        Assert.All(responses, r => Assert.Equal(System.Net.HttpStatusCode.Created, r.StatusCode));
     }
 }

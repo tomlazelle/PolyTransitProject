@@ -24,7 +24,7 @@ Messages are transient (not persisted) and unconfirmed. Body, `application/json`
 | `type` | `contract.published`. A receiver **ignores** any other value (future event types) |
 | `name`, `version` | The contract identity, as in `name:version` |
 | `hash` | The registry's content hash of that version (`sha256:` + 64 lowercase hex digits). A receiver compares it with what it loads |
-| `publishedAt` | RFC 3339 time the registry published it |
+| `publishedAt` | RFC 3339 date-time the registry published it. An explicit offset (`Z` or `+hh:mm`) is required; a time without one is invalid |
 
 It carries **references only**. It never contains the schema, so there is nothing to trust or to verify in the message itself: a
 receiver always fetches the authoritative contract from the registry and checks its hash. Unknown extra fields are ignored; a

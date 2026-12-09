@@ -229,7 +229,10 @@ export class Messaging {
     this.channel = ch;
     if (this.notifyHandler) {
       await this.startNotifications(model as any);
-      if (this.started && this.notifyResync) void Promise.resolve(this.notifyResync()).catch((e: Error) => this.log.error(`Reconciling contracts after a reconnect failed: ${e.message}`));
+      const resync = this.notifyResync;
+      if (this.started && resync) {
+        void (async () => { await resync(); })().catch((e: unknown) => this.log.error(`Reconciling contracts after a reconnect failed: ${errorText(e)}`));
+      }
     }
     this.connected = true;
   }
@@ -265,7 +268,7 @@ export class Messaging {
     try {
       await this.notifyHandler(event);
     } catch (ex) {
-      this.log.error(`The contract notification handler failed for ${event.name}:${event.version}: ${(ex as Error).message}`);
+      this.log.error(`The contract notification handler failed for ${event.name}:${event.version}: ${errorText(ex)}`);
     }
   }
 
@@ -278,7 +281,12 @@ export class Messaging {
     const queue = `${this.o.applicationName}.contract-events.${randomUUID().replaceAll("-", "")}`;
     await ch.assertQueue(queue, { durable: false, exclusive: true, autoDelete: true });
     await ch.bindQueue(queue, NOTIFICATION_EXCHANGE, "");
-    const { consumerTag } = await ch.consume(queue, (msg: ConsumeMessage | null) => { if (msg) void this.processNotification(msg.content); }, { noAck: true }); // best effort: nothing is redelivered
+    const { consumerTag } = await ch.consume(queue, (msg: ConsumeMessage | null) => {
+      if (!msg) return;
+      const running = this.processNotification(msg.content);
+      this.inflight.add(running);   // stop() waits for a running handler, like any consumer
+      void running.finally(() => this.inflight.delete(running));
+    }, { noAck: true }); // best effort: nothing is redelivered
     this.notifyChannel = ch;
     this.notifyTag = consumerTag;
   }
@@ -520,4 +528,9 @@ export class Messaging {
     this.log.info(`Published message ${messageId} for contract ${identity}`);
     return messageId;
   }
+}
+
+/** Thrown values are not always Errors (a handler can reject with undefined or throw null). */
+function errorText(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
 }

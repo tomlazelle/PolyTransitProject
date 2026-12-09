@@ -216,7 +216,14 @@ class Messaging:
             log.exception("Reconciling contracts after a reconnect failed")
 
     async def _on_notification(self, message: AbstractIncomingMessage) -> None:
-        await self.process_notification(message.body)
+        task = asyncio.current_task()
+        if task is not None:
+            self._inflight.add(task)   # stop() waits for a running handler, like any consumer
+        try:
+            await self.process_notification(message.body)
+        finally:
+            if task is not None:
+                self._inflight.discard(task)
 
     async def process_notification(self, body: bytes) -> None:
         """Handle one received body: parse, drop malformed and duplicates, call the handler. Public so tests can feed bodies."""

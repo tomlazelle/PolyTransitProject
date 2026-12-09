@@ -22,7 +22,8 @@ export type ParseResult =
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const HASH = /^sha256:[0-9a-f]{64}$/;
-const DATE_TIME = /^\d{4}-\d\d-\d\dT/;
+// RFC 3339 date-time: an explicit offset (Z or +hh:mm) is required, so the instant never depends on the reader's time zone.
+const DATE_TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?([Zz]|[+-]\d\d:\d\d)$/;
 
 /** Unknown extra fields are ignored; an unknown `type` is `ignored` (forward compatibility), not an error. */
 export function parseNotification(body: Buffer | string): ParseResult {

@@ -47,6 +47,18 @@ describe("messaging", () => {
   });
 });
 
+describe("handler failures that are not Errors", () => {
+  it.each([[undefined], [null], ["text"]])("a handler rejecting with %s is logged, not thrown", async (thrown) => {
+    const logged: string[] = [];
+    const m = new Messaging({ applicationName: "ts-notify", registryUrl: "http://registry", amqpUrl: "amqp://nowhere",
+      logger: { info() {}, warn() {}, error: (msg: string) => void logged.push(msg) } });
+    m.onContractPublished(() => Promise.reject(thrown));
+    const body = JSON.stringify({ eventId: randomUUID(), type: "contract.published", name: "shop.order", version: "1.0", hash: `sha256:${"a".repeat(64)}`, publishedAt: "2026-12-10T10:00:00Z" });
+    await m.processNotification(body);
+    expect(logged).toHaveLength(1);
+  });
+});
+
 const live = process.env.POLYTRANSIT_AMQP_URL && process.env.POLYTRANSIT_REGISTRY_URL;
 describe.skipIf(!live)("live registry", () => {
   it("every instance hears a publication from the real registry", async () => {

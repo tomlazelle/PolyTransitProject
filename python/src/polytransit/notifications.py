@@ -19,7 +19,8 @@ EXCHANGE_NAME = "polytransit.contracts"
 EVENT_TYPE = "contract.published"
 
 _HASH = re.compile(r"^sha256:[0-9a-f]{64}$")
-_DATE_TIME = re.compile(r"^\d{4}-\d\d-\d\dT")
+# RFC 3339 date-time: an explicit offset (Z or +hh:mm) is required, so the instant never depends on the reader's time zone.
+_DATE_TIME = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?([Zz]|[+-]\d\d:\d\d)$")
 
 
 @dataclass(frozen=True)
@@ -73,7 +74,7 @@ def parse_notification(body: bytes) -> tuple[ParseResult, ContractPublished | No
     try:
         if at is None or not _DATE_TIME.match(at):
             raise ValueError
-        datetime.fromisoformat(at.replace("Z", "+00:00"))
+        datetime.fromisoformat(at.upper().replace("Z", "+00:00"))
     except ValueError:
         return "invalid", None, "publishedAt must be an RFC 3339 date-time."
     assert event_id is not None and name is not None and version is not None

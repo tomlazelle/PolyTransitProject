@@ -20,6 +20,10 @@ public enum NotificationParseResult { Event, Ignored, Invalid }
 
 public static partial class ContractNotification
 {
+    // RFC 3339 date-time: an explicit offset (Z or +hh:mm) is required, so the instant never depends on the reader's time zone.
+    [GeneratedRegex(@"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?([Zz]|[+-]\d\d:\d\d)$")]
+    private static partial Regex Rfc3339Pattern();
+
     [GeneratedRegex("^sha256:[0-9a-f]{64}$")]
     private static partial Regex HashPattern();
 
@@ -52,8 +56,8 @@ public static partial class ContractNotification
             catch (ArgumentException) { error = "version must be dotted numeric, such as 1.0."; return NotificationParseResult.Invalid; }
             var hash = Str("hash");
             if (hash is null || !HashPattern().IsMatch(hash)) { error = "hash must be sha256: followed by 64 lowercase hex digits."; return NotificationParseResult.Invalid; }
-            if (!DateTimeOffset.TryParse(Str("publishedAt"), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var at)
-                || !Regex.IsMatch(Str("publishedAt")!, @"^\d{4}-\d\d-\d\dT"))
+            if (Str("publishedAt") is not { } stamp || !Rfc3339Pattern().IsMatch(stamp)
+                || !DateTimeOffset.TryParse(stamp, CultureInfo.InvariantCulture, DateTimeStyles.None, out var at))
             { error = "publishedAt must be an RFC 3339 date-time."; return NotificationParseResult.Invalid; }
 
             error = null;

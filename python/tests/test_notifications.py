@@ -55,6 +55,23 @@ async def test_process_notification_drops_duplicates_malformed_and_unknown_types
     assert len(seen) == 1
 
 
+async def test_a_running_notification_handler_counts_as_in_flight_so_stop_waits_for_it():
+    during = []
+
+    class Msg:
+        body = json.dumps({"eventId": str(uuid.uuid4()), "type": "contract.published", "name": "shop.order", "version": "1.0",
+                           "hash": "sha256:" + "a" * 64, "publishedAt": "2026-12-10T10:00:00Z"}).encode()
+
+    m = Messaging("py-notify", registry_url="http://registry", amqp_url="amqp://nowhere")
+
+    async def handler(event):
+        during.append(len(m._inflight))
+
+    m.on_contract_published(handler)
+    await m._on_notification(Msg())
+    assert during == [1] and not m._inflight
+
+
 AMQP = os.environ.get("POLYTRANSIT_AMQP_URL")
 REGISTRY = os.environ.get("POLYTRANSIT_REGISTRY_URL")
 

@@ -40,7 +40,7 @@ public sealed class RabbitMqContractNotifier(Uri amqpUri, ILogger<RabbitMqContra
             Guid.NewGuid().ToString(), contract.Identity.Name, contract.Identity.Version, contract.Hash, _time.GetUtcNow());
         try
         {
-            await _gate.WaitAsync(budget.Token);
+            await _gate.WaitAsync(budget.Token); // only the holder may touch the connection
             try
             {
                 if (_channel is not { IsOpen: true })
@@ -62,6 +62,11 @@ public sealed class RabbitMqContractNotifier(Uri amqpUri, ILogger<RabbitMqContra
                     ContractNotification.Serialize(notification), budget.Token);
                 logger.LogInformation("Announced {Contract}:{Version} ({EventId})", contract.Identity.Name, contract.Identity.Version, notification.EventId);
             }
+            catch
+            {
+                await DisposeConnectionAsync(); // we hold the gate: drop a connection that may be broken; the next call reconnects
+                throw;
+            }
             finally { _gate.Release(); }
         }
         catch (Exception ex)
@@ -69,14 +74,15 @@ public sealed class RabbitMqContractNotifier(Uri amqpUri, ILogger<RabbitMqContra
             // Never fail a registration over a notification; receivers reconcile with the registry.
             logger.LogWarning("Could not announce {Contract}:{Version}: {Reason}. Receivers will pick it up when they reconcile.",
                 contract.Identity.Name, contract.Identity.Version, ex.Message);
-            try { await _gate.WaitAsync(TimeSpan.FromSeconds(1)); try { await DisposeConnectionAsync(); } finally { _gate.Release(); } } catch { /* best effort */ }
         }
     }
 
     private async Task DisposeConnectionAsync()
     {
-        try { if (_connection is not null) await _connection.CloseAsync(); } catch { /* already gone */ }
-        _connection?.Dispose();
+        // Bounded: an unresponsive broker must not hold up registrations (the close handshake can otherwise wait for it).
+        using var timeout = new CancellationTokenSource(Budget);
+        try { if (_connection is not null) await _connection.CloseAsync(cancellationToken: timeout.Token); } catch { /* already gone or unresponsive */ }
+        try { _connection?.Dispose(); } catch { /* best effort */ }
         _connection = null;
         _channel = null;
     }
