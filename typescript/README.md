@@ -38,4 +38,8 @@ Inside a handler, `publish()` fills `correlationId` / `causationId` from the mes
 handler spans are emitted and the W3C `traceparent` header continues the trace across services and SDKs; without them nothing changes.
 `tracing: false` turns spans and trace headers off. See [`docs/observability.md`](../docs/observability.md).
 
+Commands: `m.sends("name:1.0")` / `await m.send("name", "endpoint", payload)` sends point-to-point to a named endpoint (the receiving application's name), and
+`m.handles("name:1.0", handler)` receives them; workers sharing an `applicationName` compete, and a missing endpoint throws `EndpointNotFoundError`. See
+[`docs/commands.md`](../docs/commands.md).
+
 Status: alpha. Node 20+, ESM only.

@@ -14,12 +14,13 @@ public enum ConsumerFailureBehavior
     Discard,
 }
 
-public sealed record ConsumerRegistration(Type MessageType, Type ConsumerType);
+public sealed record ConsumerRegistration(Type MessageType, Type ConsumerType, bool IsCommand = false);
 
 /// <summary>Declares what this application publishes and consumes; this determines which contracts are loaded at startup.</summary>
 public sealed class MessagingOptions
 {
     private readonly List<Type> _publishers = [];
+    private readonly List<Type> _commandSenders = [];
     private readonly List<ConsumerRegistration> _consumers = [];
     private readonly List<Action<IServiceCollection>> _serviceRegistrations = [];
 
@@ -134,6 +135,9 @@ public sealed class MessagingOptions
 
     public IReadOnlyList<Type> Publishers => _publishers;
 
+    /// <summary>Message types this application sends as commands to a named endpoint (docs/commands.md).</summary>
+    public IReadOnlyList<Type> CommandSenders => _commandSenders;
+
     public IReadOnlyList<ConsumerRegistration> Consumers => _consumers;
 
     /// <summary>Extension point for transports: registrations applied to the service collection by AddMessaging.</summary>
@@ -154,6 +158,24 @@ public sealed class MessagingOptions
     public MessagingOptions AddPublisher<TMessage>()
     {
         if (!_publishers.Contains(typeof(TMessage))) _publishers.Add(typeof(TMessage));
+        return this;
+    }
+
+    /// <summary>This application sends <typeparamref name="TMessage"/> as a command to a named endpoint with <see cref="PolyTransit.Publishing.ICommandSender"/>.</summary>
+    public MessagingOptions AddCommandSender<TMessage>()
+    {
+        if (!_commandSenders.Contains(typeof(TMessage))) _commandSenders.Add(typeof(TMessage));
+        return this;
+    }
+
+    /// <summary>
+    /// This application handles <typeparamref name="TMessage"/> commands addressed to its own name. Workers sharing the application name
+    /// compete: each command is processed by one of them. A message type is an event consumer or a command handler, not both.
+    /// </summary>
+    public MessagingOptions AddCommandHandler<TMessage, TConsumer>() where TConsumer : class, IMessageConsumer<TMessage>
+    {
+        var registration = new ConsumerRegistration(typeof(TMessage), typeof(TConsumer), IsCommand: true);
+        if (!_consumers.Contains(registration)) _consumers.Add(registration);
         return this;
     }
 

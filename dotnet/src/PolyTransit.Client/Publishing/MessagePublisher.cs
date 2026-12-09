@@ -21,7 +21,7 @@ public sealed class MessagePublisher(
     IMessageSerializer serializer,
     IMessageTransport transport,
     ILogger<MessagePublisher> logger,
-    TimeProvider? timeProvider = null) : IMessagePublisher
+    TimeProvider? timeProvider = null) : IMessagePublisher, ICommandSender
 {
     private readonly TimeProvider _time = timeProvider ?? TimeProvider.System;
 
@@ -41,8 +41,37 @@ public sealed class MessagePublisher(
             throw new InvalidOperationException(
                 $"{type.FullName} is not registered as a published message. Call AddPublisher<{type.Name}>() in AddMessaging.");
 
+        await SendCoreAsync(message, contract, endpoint: null, publishOptions, cancellationToken);
+    }
+
+    public Task SendAsync<T>(string endpoint, T command, CancellationToken cancellationToken = default) =>
+        SendAsync(endpoint, command, new PublishOptions(), cancellationToken);
+
+    public async Task SendAsync<T>(string endpoint, T command, PublishOptions publishOptions, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(command);
+        ArgumentNullException.ThrowIfNull(publishOptions);
+        CommandEndpoints.Validate(endpoint);
+        var type = typeof(T);
+
+        if (runtime.State != MessagingRuntimeState.Ready)
+            throw new InvalidOperationException(
+                $"Cannot send {type.FullName}: messaging runtime is {runtime.State}, not Ready.");
+        if (!options.CommandSenders.Contains(type) || !runtime.TypeContracts.TryGetValue(type, out var contract))
+            throw new InvalidOperationException(
+                $"{type.FullName} is not registered as a command that can be sent. Call AddCommandSender<{type.Name}>() in AddMessaging.");
+
+        await SendCoreAsync(command, contract, endpoint, publishOptions, cancellationToken);
+    }
+
+    /// <summary>The shared pipeline: serialize, validate locally, envelope, headers, transport. <paramref name="endpoint"/> set means a command.</summary>
+    private async Task SendCoreAsync<T>(
+        T message, ContractIdentity contract, string? endpoint, PublishOptions publishOptions, CancellationToken cancellationToken)
+    {
+        var type = typeof(T);
+        var isCommand = endpoint is not null;
         var tracing = options.Tracing;
-        using var span = MessagingTelemetry.StartPublish(tracing, contract, RabbitExchange(contract.Name));
+        using var span = MessagingTelemetry.StartPublish(tracing, contract, isCommand ? $"{endpoint}.{contract.Name}._command" : RabbitExchange(contract.Name), isCommand);
         try
         {
             // Serialize to canonical JSON, then validate exactly those bytes against the cached contract.
@@ -82,12 +111,18 @@ public sealed class MessagePublisher(
             };
             if (envelope.CorrelationId is not null) headers[MessageHeaders.CorrelationId] = envelope.CorrelationId;
             if (envelope.CausationId is not null) headers[MessageHeaders.CausationId] = envelope.CausationId;
+            if (isCommand)
+            {
+                headers[MessageHeaders.MessageKind] = MessageHeaders.CommandKind;
+                headers[MessageHeaders.Endpoint] = endpoint!;
+            }
             MessagingTelemetry.Inject(tracing, span, headers);
 
             await transport.PublishAsync(
-                new OutboundTransportMessage(contract.Name, serializer.Serialize(envelope), headers), cancellationToken);
+                new OutboundTransportMessage(contract.Name, serializer.Serialize(envelope), headers, endpoint), cancellationToken);
 
-            logger.LogInformation("Published message {MessageId} for contract {Contract}", envelope.MessageId, contract);
+            if (isCommand) logger.LogInformation("Sent command {MessageId} for contract {Contract} to endpoint {Endpoint}", envelope.MessageId, contract, endpoint);
+            else logger.LogInformation("Published message {MessageId} for contract {Contract}", envelope.MessageId, contract);
         }
         catch (Exception ex)
         {

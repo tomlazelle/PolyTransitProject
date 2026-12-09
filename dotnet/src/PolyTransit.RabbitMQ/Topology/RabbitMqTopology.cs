@@ -13,6 +13,14 @@ public static class RabbitMqTopology
     /// <summary><c>&lt;application&gt;.&lt;contract-name&gt;</c></summary>
     public static string QueueName(string applicationName, string contractName) => $"{applicationName}.{contractName}";
 
+    public const string CommandQueueSuffix = "._command";
+
+    /// <summary>
+    /// <c>&lt;endpoint&gt;.&lt;contract-name&gt;._command</c>: where commands for a logical endpoint wait. Not bound to any exchange; senders reach
+    /// it through the default exchange with this name as the routing key (docs/adr/002-command-routing.md).
+    /// </summary>
+    public static string CommandQueueName(string endpoint, string contractName) => $"{endpoint}.{contractName}{CommandQueueSuffix}";
+
     /// <summary><c>&lt;consumer-queue&gt;._error</c>: messages whose consumer kept throwing.</summary>
     public static string ErrorQueueName(string queueName) => queueName + ErrorQueueSuffix;
 

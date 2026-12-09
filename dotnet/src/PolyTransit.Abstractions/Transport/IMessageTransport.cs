@@ -4,7 +4,8 @@ namespace PolyTransit.Transport;
 public sealed record OutboundTransportMessage(
     string ContractName,
     ReadOnlyMemory<byte> Body,
-    IReadOnlyDictionary<string, string> Headers);
+    IReadOnlyDictionary<string, string> Headers,
+    string? Endpoint = null);
 
 public interface IMessageTransport
 {

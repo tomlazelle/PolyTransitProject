@@ -1,0 +1,20 @@
+{
+  "description": "Logical endpoint names and the command queue for an endpoint and a contract (docs/commands.md). valid=false means a sender must refuse the endpoint before sending anything.",
+  "cases": [
+    { "name": "simple", "endpoint": "billing", "contract": "orders.cancel-order", "valid": true, "queue": "billing.orders.cancel-order._command" },
+    { "name": "with dashes and digits", "endpoint": "order-service2", "contract": "orders.order-cancelled", "valid": true, "queue": "order-service2.orders.order-cancelled._command" },
+    { "name": "dots and underscores", "endpoint": "acme.billing_v2", "contract": "payments.charge", "valid": true, "queue": "acme.billing_v2.payments.charge._command" },
+    { "name": "upper case is allowed and kept", "endpoint": "Billing", "contract": "payments.charge", "valid": true, "queue": "Billing.payments.charge._command" },
+    { "name": "single character", "endpoint": "a", "contract": "payments.charge", "valid": true, "queue": "a.payments.charge._command" },
+    { "name": "128 characters", "endpoint": "e234567890e234567890e234567890e234567890e234567890e234567890e234567890e234567890e234567890e234567890e234567890e234567890e2345678", "contract": "payments.charge", "valid": true },
+    { "name": "129 characters", "endpoint": "e234567890e234567890e234567890e234567890e234567890e234567890e234567890e234567890e234567890e234567890e234567890e234567890e23456789", "contract": "payments.charge", "valid": false },
+    { "name": "empty", "endpoint": "", "contract": "payments.charge", "valid": false },
+    { "name": "space", "endpoint": "my service", "contract": "payments.charge", "valid": false },
+    { "name": "leading dot", "endpoint": ".billing", "contract": "payments.charge", "valid": false },
+    { "name": "leading dash", "endpoint": "-billing", "contract": "payments.charge", "valid": false },
+    { "name": "slash", "endpoint": "billing/eu", "contract": "payments.charge", "valid": false },
+    { "name": "colon", "endpoint": "billing:eu", "contract": "payments.charge", "valid": false },
+    { "name": "non-ascii", "endpoint": "fakturér", "contract": "payments.charge", "valid": false },
+    { "name": "newline", "endpoint": "billing\n", "contract": "payments.charge", "valid": false }
+  ]
+}

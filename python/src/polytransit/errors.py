@@ -53,6 +53,15 @@ class UnroutableMessageError(PolyTransitError):
     """The broker confirmed the message but routed it to no queue (nobody is subscribed), and fail_on_unroutable is on."""
 
 
+class EndpointNotFoundError(UnroutableMessageError):
+    """A command was sent to an endpoint whose command queue does not exist (no worker of that application has ever started).
+    Always raised for commands; nothing was delivered (docs/commands.md)."""
+
+    def __init__(self, endpoint: str, message: str):
+        super().__init__(message)
+        self.endpoint = endpoint
+
+
 class PublishOutcomeUnknownError(TransportUnavailableError):
     """The message was sent but the broker's answer never arrived. It may or may not be on the broker.
 

@@ -27,16 +27,16 @@ internal static class MessagingTelemetry
     public const string Outcome = "polytransit.outcome";
     public const string ErrorType = "error.type";
 
-    public static Activity? StartPublish(bool enabled, ContractIdentity contract, string exchange)
+    public static Activity? StartPublish(bool enabled, ContractIdentity contract, string destination, bool command = false)
     {
         if (!enabled) return null;
         try
         {
-            var activity = Source.StartActivity($"{contract.Name} publish", ActivityKind.Producer);
+            var activity = Source.StartActivity($"{contract.Name} {(command ? "send" : "publish")}", ActivityKind.Producer);
             if (activity is null) return null;
             activity.SetTag(System, "rabbitmq");
             activity.SetTag(OperationType, "send");
-            activity.SetTag(DestinationName, exchange);
+            activity.SetTag(DestinationName, destination);
             activity.SetTag(ContractName, contract.Name);
             activity.SetTag(ContractVersion, contract.Version);
             return activity;

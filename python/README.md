@@ -37,4 +37,8 @@ Inside a handler, `publish()` fills `correlation_id` / `causation_id` from the m
 emitted and the W3C `traceparent` header continues the trace across services and SDKs; without it nothing changes. `tracing=False` turns spans
 and trace headers off. See [`docs/observability.md`](../docs/observability.md).
 
+Commands: `m.sends("name:1.0")` / `await m.send("name", "endpoint", payload)` sends point-to-point to a named endpoint (the receiving application's name), and
+`m.handles("name:1.0", handler)` receives them; workers sharing an `application_name` compete, and a missing endpoint raises `EndpointNotFoundError`. See
+[`docs/commands.md`](../docs/commands.md).
+
 Status: alpha. Python 3.11+.

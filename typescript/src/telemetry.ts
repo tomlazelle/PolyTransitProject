@@ -131,10 +131,10 @@ async function inSpan<T>(
 }
 
 export function withPublishSpan<T>(
-  enabled: boolean, contract: { name: string; version: string }, exchange: string, fn: (span: Span | undefined) => Promise<T>,
+  enabled: boolean, contract: { name: string; version: string }, exchange: string, fn: (span: Span | undefined) => Promise<T>, command = false,
 ): Promise<T> {
   if (!enabled || !api) return fn(undefined);
-  return inSpan(`${contract.name} publish`, api.SpanKind.PRODUCER, undefined, fn, (span) => {
+  return inSpan(`${contract.name} ${command ? "send" : "publish"}`, api.SpanKind.PRODUCER, undefined, fn, (span) => {
     attr(span, A.system, "rabbitmq");
     attr(span, A.operationType, "send");
     attr(span, A.destination, exchange);

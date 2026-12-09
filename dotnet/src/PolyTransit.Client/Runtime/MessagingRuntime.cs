@@ -315,7 +315,7 @@ public sealed class MessagingRuntime
     private Dictionary<ContractIdentity, List<Type>> ResolveRequiredContracts(List<InitializationFailure> failures)
     {
         var required = new Dictionary<ContractIdentity, List<Type>>();
-        var types = _options.Publishers.Concat(_options.Consumers.Select(c => c.MessageType)).Distinct();
+        var types = _options.Publishers.Concat(_options.CommandSenders).Concat(_options.Consumers.Select(c => c.MessageType)).Distinct();
 
         foreach (var type in types)
         {
@@ -373,7 +373,15 @@ public sealed class MessagingRuntime
         }
         _accepted = accepted;
 
-        foreach (var group in _options.Consumers.GroupBy(c => c.MessageType).Where(g => g.Count() > 1))
+        foreach (var group in _options.Consumers.GroupBy(c => c.MessageType).Where(g => g.Select(c => c.IsCommand).Distinct().Count() > 1))
+            failures.Add(new("A message type is registered both as an event consumer and as a command handler; use one.",
+                LocalType: group.Key.FullName));
+
+        if (_options.Consumers.Any(c => c.IsCommand) && !PolyTransit.Publishing.CommandEndpoints.IsValid(_options.ApplicationName))
+            failures.Add(new("Command handlers are registered but the application name is not a valid endpoint name.",
+                Detail: $"'{_options.ApplicationName}' must be 1-128 ASCII letters, digits, '.', '_' or '-', starting with a letter or digit."));
+
+        foreach (var group in _options.Consumers.GroupBy(c => c.MessageType).Where(g => g.Count() > 1 && g.Select(c => c.IsCommand).Distinct().Count() == 1))
             failures.Add(new("Conflicting local registrations: several consumers are registered for one message type.",
                 LocalType: group.Key.FullName,
                 Detail: string.Join(", ", group.Select(c => c.ConsumerType.FullName))));

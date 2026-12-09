@@ -57,6 +57,7 @@ repeat envelope fields inside a payload schema.
 | `x-messaging-protocol-version` | **yes** | `1`. A consumer routes any other value to the invalid queue |
 | `x-message-id`, `x-message-type`, `x-contract-version`, `x-source` | producers send | Diagnostics/routing copies of the envelope fields |
 | `x-correlation-id`, `x-causation-id` | when set | Copies of the envelope fields |
+| `x-message-kind`, `x-endpoint` | commands only | `command` and the destination endpoint ([commands.md](commands.md)); absent on events |
 | `traceparent`, `tracestate` | when a trace is active | W3C Trace Context, written by the producer when tracing is on. Optional, ignored when absent or invalid; it never makes a message invalid ([observability.md](observability.md)) |
 
 The **envelope is authoritative**; headers are conveniences. A producer must not add library-specific headers
@@ -87,6 +88,7 @@ All names come from one function each in the reference implementation (`RabbitMq
 | Consumer queue | `<application>.<contract-name>` | durable; bound to the exchange (routing key empty) |
 | Invalid queue | `<application>.<contract-name>._invalid` | durable; reached via the default exchange |
 | Error queue | `<application>.<contract-name>._error` | durable; reached via the default exchange |
+| Command queue | `<endpoint>.<contract-name>._command` | durable; **not** bound to any exchange; reached through the default exchange with the queue name as routing key ([ADR 002](adr/002-command-routing.md)). Its invalid, error and retry queues are named from it by the rules in this table |
 | Retry wait queue | `<application>.<contract-name>._retry.<delay-ms>` | durable quorum queue, one per distinct retry delay; `x-dead-letter-strategy=at-least-once`, `x-overflow=reject-publish`, `x-message-ttl=<delay-ms>`, `x-dead-letter-exchange=""`, `x-dead-letter-routing-key=<consumer queue>`; declared by the consumer at start ([ADR 001](adr/001-delayed-retry-topology.md)) |
 
 Each consuming application owns one queue per contract it consumes, so every application receives its own copy of
@@ -104,6 +106,16 @@ each message (publish/subscribe). Two applications never compete for one queue u
    claim exactly-once delivery. The user-facing contract is in [delivery-semantics.md](delivery-semantics.md).
 5. Optionally, publish with the AMQP `mandatory` flag and report a returned (unroutable) message as an error. This changes
    nothing on the wire except that flag.
+
+### 5.1 Commands (point-to-point)
+
+A **command** is sent to one logical endpoint instead of published to subscribers ([commands.md](commands.md), [ADR 002](adr/002-command-routing.md)).
+The producer obligations 1-4 above apply unchanged. Differences: the message goes **persistent, confirmed and `mandatory`** to the
+default exchange `""` with routing key `<endpoint>.<contract-name>._command`; it carries the extra headers `x-message-kind: command` and
+`x-endpoint: <endpoint>`; and a message the broker returns (the queue does not exist) is **endpoint not found**, a kind of
+*unroutable*, never a success. An endpoint name matches `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` (`conformance/commands`). A command
+consumer follows section 6 on its command queue and does not bind to the event exchange; workers sharing an application name compete
+for the queue, so each command is processed by one of them.
 
 ## 6. Consumer obligations
 
@@ -256,3 +268,4 @@ which case it is retried (and ends in the error queue, never lost) until the ver
 * [ ] Behaves as described in section 7 on connection loss, startup and shutdown.
 * [ ] If it refreshes contracts at runtime, follows section 8.2 and passes `conformance/refresh`.
 * [ ] Writes and reads `correlationId`/`causationId` and the W3C `traceparent` header as in [observability.md](observability.md), and passes `conformance/tracing`.
+* [ ] If it sends or handles commands, follows section 5.1 and passes `conformance/commands`.
