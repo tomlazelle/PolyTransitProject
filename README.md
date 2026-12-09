@@ -17,6 +17,17 @@ Contract Registry ──(contracts fetched once, at startup)──┐
 Core ideas: JSON Schema is the source of truth (C# types *implement* contracts); validation is always local (no registry
 call per message); invalid messages are never published and never reach handlers; nothing .NET-specific is on the wire.
 
+## Quickstart: define, publish, consume
+
+Short, copy-pasteable examples of defining a message, publishing it and consuming it, in each language (the same contract,
+so they interoperate):
+
+* [.NET](docs/quickstart/dotnet.md): a C# record implements the contract; `AddPublisher<T>()`, `IMessageConsumer<T>`
+* [Python](docs/quickstart/python.md): `Messaging(...)`, `publishes(...)`, `consumes(...)`
+* [TypeScript / Node](docs/quickstart/typescript.md): the same shape as Python, with `await m.start()`
+
+Start with the [overview](docs/quickstart/README.md) (the contract file and a local broker), or jump to the Compose demo below.
+
 ## Run it
 
 Prerequisite: Docker.
@@ -179,6 +190,7 @@ One repository, one language-neutral core, one folder per language SDK. `contrac
 | Path | Purpose |
 | --- | --- |
 | `contracts/` | Canonical JSON Schemas (`<domain>/<name>/<version>.json`), the source of truth for every language |
+| `docs/quickstart/` | Short define / publish / consume examples for .NET, Python and TypeScript |
 | `docs/protocol.md` | The language-neutral wire protocol |
 | `docs/idempotency.md` | Optional duplicate suppression (inbox) with PostgreSQL |
 | `docs/operations.md` | Inspecting and replaying failed messages (`polytransit-admin`) |
@@ -230,11 +242,11 @@ One repository, one language-neutral core, one folder per language SDK. `contrac
 
 ## Not implemented (by design, see the spec's non-goals)
 
-Transports other than RabbitMQ, SDKs for further languages (Java, Go), sagas, outbox, request/response, scheduling, delayed (backoff) retries, replay tooling
-for the error queue, compatibility analysis, code generation, registry auth/UI, automatic contract refresh (the
-architecture leaves room: a refresh would build a new validator and swap the cache atomically), OpenTelemetry.
+Transports other than RabbitMQ, SDKs for further languages (Java, Go), sagas, outbox, request/response, scheduling,
+compatibility analysis, code generation, registry auth/UI, automatic contract refresh (the architecture leaves room: a
+refresh would build a new validator and swap the cache atomically), OpenTelemetry. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
-Known limits: retries are immediate (no delay between attempts); a poison message that always throws ends in
+Known limits: a poison message that always throws ends in
 `<queue>._error` and must be inspected or moved by an operator; SQLite is single-node persistence; the sample throughput
 measured in the test suite (about 9,900 msg/s on a laptop, 500 confirmed publishes) is not a benchmark.
 
