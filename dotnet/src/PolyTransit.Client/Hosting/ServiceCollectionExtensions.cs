@@ -35,6 +35,8 @@ public static class ServiceCollectionExtensions
             if (!string.IsNullOrWhiteSpace(token)) options.ContractRegistryToken = token;
             if (TimeSpan.TryParse(configuration["StartupRetryTimeout"], System.Globalization.CultureInfo.InvariantCulture, out var retry))
                 options.StartupRetryTimeout = retry;
+            if (TimeSpan.TryParse(configuration["ContractRefreshInterval"], System.Globalization.CultureInfo.InvariantCulture, out var refresh))
+                options.ContractRefreshInterval = refresh;
             if (int.TryParse(configuration["MaxConsumerAttempts"], out var attempts)) options.MaxConsumerAttempts = attempts;
             var inv = System.Globalization.CultureInfo.InvariantCulture;
             if (TimeSpan.TryParse(configuration["RetryInitialDelay"], inv, out var initial)) options.RetryInitialDelay = initial;

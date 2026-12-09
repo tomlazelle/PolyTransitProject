@@ -26,6 +26,7 @@ from .errors import (
     UnroutableMessageError,
 )
 from .pipeline import ConsumerPipeline, Disposition, Handler, read_retry_count
+from .refresh import ContractStore, RefreshOutcome, RefreshResult
 from .registry import RegistryClient, RegistryToken
 from . import notifications as _notifications
 from .inbox import InboxGuard, InboxOptions, InboxStore
@@ -47,6 +48,22 @@ def _normalize_headers(raw: Any) -> dict[str, str]:
             continue
         out[str(k)] = v.decode("utf-8", "replace") if isinstance(v, (bytes, bytearray)) else str(v)
     return out
+
+
+class _Accepted:
+    """The extra versions one consumer accepts, read from the shared store."""
+
+    def __init__(self, store: ContractStore, identities: list[ContractIdentity], nudge: Any):
+        self._store, self._identities, self._nudge = store, set(identities), nudge
+
+    def lookup(self, identity: ContractIdentity) -> Contract | None:
+        return self._store.get(identity) if identity in self._identities else None
+
+    def is_configured(self, identity: ContractIdentity) -> bool:
+        return identity in self._identities
+
+    def nudge(self, identity: ContractIdentity) -> None:
+        self._nudge(identity)
 
 
 class Messaging:
@@ -79,6 +96,8 @@ class Messaging:
         retry_jitter: bool = True,
         inbox: InboxStore | None = None,
         inbox_options: InboxOptions | None = None,
+        contract_refresh_interval: float = 0.0,
+        refresh_on_notification: bool = False,
     ):
         if not application_name or not application_name.strip():
             raise ValueError("application_name is required")
@@ -98,7 +117,17 @@ class Messaging:
         self._inbox = InboxGuard(inbox, inbox_options) if inbox is not None else None
         self._publishes: dict[str, ContractIdentity] = {}
         self._consumes: list[tuple[ContractIdentity, Handler]] = []
-        self._contracts: dict[ContractIdentity, Contract] = {}
+        self._store = ContractStore()
+        # Extra versions a consumer was explicitly configured to accept, by contract name (docs/contract-refresh.md).
+        self._accepts: dict[str, list[ContractIdentity]] = {}
+        # contract_refresh_interval: seconds between reconciling every configured contract with the registry; 0 turns it off.
+        # refresh_on_notification: refresh a configured contract when the registry announces it (needs notifications).
+        if contract_refresh_interval < 0:
+            raise ValueError("contract_refresh_interval cannot be negative")
+        self._refresh_interval, self._refresh_on_notification = contract_refresh_interval, refresh_on_notification
+        self._refresh_task: asyncio.Task[None] | None = None
+        self._nudges: set[asyncio.Task[Any]] = set()
+        self._refresh_registry: RegistryClient | None = None
         self._connection: aio_pika.abc.AbstractRobustConnection | None = None
         self._channel: aio_pika.abc.AbstractRobustChannel | None = None
         self._consumer_tags: list[tuple[aio_pika.abc.AbstractQueue, str]] = []
@@ -117,11 +146,51 @@ class Messaging:
             raise ValueError(f"{identity.name} is already registered for publishing as version {existing.version}.")
         self._publishes[identity.name] = identity
 
-    def consumes(self, contract: str, handler: Handler) -> None:
+    def consumes(self, contract: str, handler: Handler, *, accept_versions: tuple[str, ...] | list[str] = ()) -> None:
+        """Consume ``name:version``. ``accept_versions`` lists other versions of the same contract the handler also accepts, e.g.
+        ``["1.1"]``: they are loaded from the registry when they exist, and picked up later (refresh, notification) when they do not
+        yet. A version that is not listed is rejected. You are asserting that the handler reads those versions' payloads."""
         identity = ContractIdentity.parse(contract)
         if any(i.name == identity.name for i, _ in self._consumes):
             raise ValueError(f"{identity.name} already has a consumer in this application.")
+        extra = [ContractIdentity(identity.name, v) for v in accept_versions]
+        if any(e == identity for e in extra):
+            raise ValueError(f"{identity} is already the consumed version; accept_versions lists the other versions.")
         self._consumes.append((identity, handler))
+        self._accepts[identity.name] = list(dict.fromkeys(extra))
+
+    def _wanted(self) -> list[ContractIdentity]:
+        found = {*self._publishes.values(), *(i for i, _ in self._consumes), *(a for v in self._accepts.values() for a in v)}
+        return sorted(found, key=str)
+
+    async def refresh_contract(self, contract: str, *, expected_hash: str | None = None) -> RefreshResult:
+        """Fetch ``name:version`` from the registry now and add it to the loaded contracts (docs/contract-refresh.md).
+
+        Only a contract this application is configured for can be refreshed; anything else raises ``ValueError``, so an unknown
+        version stays rejected. The outcome says what happened and never raises for a registry problem: on any failure what is
+        loaded is exactly as before. A loaded version is never changed; different content in the registry is a ``conflict``."""
+        identity = ContractIdentity.parse(contract)
+        if identity not in self._wanted():
+            raise ValueError(f"{identity} is not configured for this application (publishes, consumes or accept_versions).")
+        return await self._store.refresh(identity, self._refresh_client().get, expected_hash)
+
+    async def reconcile_contracts(self) -> list[RefreshResult]:
+        """Check every configured contract against the registry: load the missing ones, flag any that differ from what is loaded.
+        Run on a timer (``contract_refresh_interval``) and after a broker reconnect; call it yourself for a forced refresh."""
+        get = self._refresh_client().get
+        return list(await asyncio.gather(*(self._store.refresh(i, get) for i in self._wanted())))
+
+    def _refresh_client(self) -> RegistryClient:
+        """One registry client for all refreshes. A shared fetch outlives any single waiter, so no waiter may own (or close) it:
+        it is closed with the transport."""
+        if self._refresh_registry is None:
+            self._refresh_registry = RegistryClient(self._registry_url, token=self._registry_token)
+        return self._refresh_registry
+
+    @property
+    def refresh_stats(self) -> dict[str, int]:
+        """Refresh outcomes counted since start, by outcome name (``loaded``, ``unchanged``, ``conflict``, ...)."""
+        return dict(self._store.stats)
 
     def on_contract_published(
         self, handler: _notifications.NotificationHandler, on_resync: _notifications.ResyncHandler | None = None
@@ -157,17 +226,24 @@ class Messaging:
                 delay *= 2
 
     async def _start_once(self) -> None:
-        wanted = {i for i in self._publishes.values()} | {i for i, _ in self._consumes}
+        wanted = self._wanted()
+        required = {*self._publishes.values(), *(i for i, _ in self._consumes)}   # a failure to load these fails startup
         registry = RegistryClient(self._registry_url, token=self._registry_token)
         problems: list[str] = []
         transient: BaseException | None = None
         try:
-            for identity in sorted(wanted, key=str):
-                if identity in self._contracts:
+            for identity in wanted:
+                if identity in self._store:
+                    continue
+                if identity not in required and any(identity in extra for extra in self._accepts.values()):
+                    # An extra accepted version may legitimately not exist yet: load it if it does, pick it up later if not.
+                    result = await self._store.refresh(identity, self._refresh_client().get)
+                    if result.outcome in (RefreshOutcome.REJECTED, RefreshOutcome.INVALID_SCHEMA, RefreshOutcome.CONFLICT):
+                        problems.append(f"Accepted contract {identity} cannot be used: {result.reason}")
                     continue
                 try:
                     body = await registry.get(identity)
-                    self._contracts[identity] = Contract(identity, body["hash"], SchemaValidator(body["schema"]))
+                    self._store.add(Contract(identity, body["hash"], SchemaValidator(body["schema"])))
                 except StartupError as ex:
                     problems.append(str(ex))
                     transient = transient or (ex.__cause__ if isinstance(ex.__cause__, _TRANSIENT) else None)
@@ -188,12 +264,14 @@ class Messaging:
                 await self._channel.declare_exchange(topology.exchange_name(identity.name), aio_pika.ExchangeType.FANOUT, durable=True)
             for identity, handler in self._consumes:
                 await self._start_consumer(identity, handler)
-            if self._notify_handler is not None:
+            if self._notify_handler is not None or self._refresh_on_notification:
                 await self._start_notifications()
         except _TRANSIENT as ex:
             raise StartupError(f"RabbitMQ unavailable: {ex}") from ex
         self._ready = True
-        log.info("Messaging runtime ready (%d contract(s))", len(self._contracts))
+        if self._refresh_interval > 0 and (self._refresh_task is None or self._refresh_task.done()):
+            self._refresh_task = asyncio.ensure_future(self._reconcile_loop())
+        log.info("Messaging runtime ready (%d contract(s))", len(self._store.items))
 
     async def _start_notifications(self) -> None:
         assert self._channel is not None and self._connection is not None
@@ -204,16 +282,50 @@ class Messaging:
         await queue.bind(exchange, routing_key="")
         tag = await queue.consume(self._on_notification, no_ack=True)   # best effort: nothing is redelivered
         self._notify_consumer = (queue, tag)
-        if self._notify_resync is not None:
+        if self._notify_resync is not None or self._refresh_on_notification:
             self._connection.reconnect_callbacks.add(self._after_reconnect)
 
     async def _after_reconnect(self, *_: object) -> None:
-        if self._notify_resync is None:
-            return
         try:
-            await self._notify_resync()
+            if self._refresh_on_notification:
+                await self.reconcile_contracts()   # notifications may have been missed while disconnected
+            if self._notify_resync is not None:
+                await self._notify_resync()
         except Exception:  # noqa: BLE001
             log.exception("Reconciling contracts after a reconnect failed")
+
+    async def _reconcile_loop(self) -> None:
+        while True:
+            await asyncio.sleep(self._refresh_interval)
+            try:
+                await self.reconcile_contracts()
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - the next tick tries again
+                log.exception("Periodic contract reconcile failed")
+
+    async def _on_hint(self, event: _notifications.ContractPublished) -> None:
+        """A notification names a contract: refresh it only if this application is configured for it. The notification is a hint."""
+        try:
+            identity = ContractIdentity(event.name, event.version)
+        except ValueError:
+            return
+        if identity in self._wanted():
+            await self.refresh_contract(str(identity), expected_hash=event.hash)
+
+    def _nudge(self, identity: ContractIdentity) -> None:
+        """Background refresh for a configured contract that a message needed and did not find. Deduplicated by the store."""
+        if self._store.is_refreshing(identity):
+            return
+        task = asyncio.ensure_future(self._nudge_now(identity))
+        self._nudges.add(task)
+        task.add_done_callback(self._nudges.discard)
+
+    async def _nudge_now(self, identity: ContractIdentity) -> None:
+        try:
+            await self.refresh_contract(str(identity))
+        except Exception:  # noqa: BLE001
+            log.exception("Background refresh of %s failed", identity)
 
     async def _on_notification(self, message: AbstractIncomingMessage) -> None:
         task = asyncio.current_task()
@@ -231,9 +343,16 @@ class Messaging:
         if result == "invalid":
             log.warning("Ignored a malformed contract notification: %s", error)
             return
-        if result == "ignored" or event is None or self._notify_handler is None:
+        if result == "ignored" or event is None or (self._notify_handler is None and not self._refresh_on_notification):
             return
         if not self._deduper.try_add(event.event_id):
+            return
+        if self._refresh_on_notification:
+            try:
+                await self._on_hint(event)
+            except Exception:  # noqa: BLE001
+                log.exception("Refreshing %s:%s after a notification failed", event.name, event.version)
+        if self._notify_handler is None:
             return
         try:
             await self._notify_handler(event)
@@ -252,7 +371,8 @@ class Messaging:
             await self._channel.declare_queue(topology.retry_queue_name(queue_name, delay_ms), durable=True, arguments={
                 "x-queue-type": "quorum", "x-dead-letter-strategy": "at-least-once", "x-overflow": "reject-publish",
                 "x-message-ttl": delay_ms, "x-dead-letter-exchange": "", "x-dead-letter-routing-key": queue_name})
-        pipeline = ConsumerPipeline(self._contracts[identity], handler, self._max_attempts, self._discard, self._inbox, queue_name)
+        pipeline = ConsumerPipeline(self._store.items[identity], handler, self._max_attempts, self._discard, self._inbox, queue_name,
+                                    accepted=_Accepted(self._store, self._accepts.get(identity.name, []), self._nudge) if self._accepts.get(identity.name) else None)
 
         async def on_message(message: AbstractIncomingMessage) -> None:
             task = asyncio.current_task()
@@ -333,6 +453,10 @@ class Messaging:
 
     async def _close_transport(self) -> None:
         self._ready = False
+        client, self._refresh_registry = self._refresh_registry, None
+        if client is not None:
+            await self._store.wait_idle()   # a running shared fetch finishes before its transport closes
+            await client.aclose()
         conn, self._connection, self._channel = self._connection, None, None
         if conn is not None:
             try:
@@ -343,6 +467,10 @@ class Messaging:
     async def stop(self) -> None:
         """Stop taking deliveries, let in-flight handlers finish (bounded), then close."""
         self._ready = False
+        if self._refresh_task is not None:
+            self._refresh_task.cancel()
+            await asyncio.gather(self._refresh_task, return_exceptions=True)
+            self._refresh_task = None
         for queue, tag in self._consumer_tags:
             try:
                 await queue.cancel(tag)
@@ -380,7 +508,7 @@ class Messaging:
         identity = self._publishes.get(contract_name)
         if identity is None:
             raise ValueError(f"{contract_name} is not declared for publishing. Call publishes('{contract_name}:<version>').")
-        contract = self._contracts[identity]
+        contract = self._store.items[identity]
 
         # Validate exactly the JSON that will be sent.
         payload_json = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False)

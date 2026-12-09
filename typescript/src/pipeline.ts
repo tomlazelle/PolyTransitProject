@@ -33,6 +33,16 @@ export function readRetryCount(headers: Record<string, string>): number {
   return n >= 0 ? n : 0;
 }
 
+/** Other versions of the consumed contract this consumer was explicitly configured to accept (docs/contract-refresh.md). */
+export interface AcceptedVersions {
+  /** The loaded contract, or undefined. */
+  lookup(identity: ContractIdentity): Contract | undefined;
+  /** True when `identity` was configured but may not be loaded yet. */
+  isConfigured(identity: ContractIdentity): boolean;
+  /** Ask for a background refresh of a configured contract that is not loaded. */
+  nudge(identity: ContractIdentity): void;
+}
+
 /** Protocol -> envelope -> contract identity -> payload validation -> handler (protocol section 6). */
 export class ConsumerPipeline {
   constructor(
@@ -43,16 +53,31 @@ export class ConsumerPipeline {
     private readonly log: (level: "warn" | "error", msg: string) => void = () => {},
     private readonly inbox?: InboxGuard,
     private readonly consumerKey = "",
+    private readonly accepted?: AcceptedVersions,
   ) {}
 
   async handle(body: Uint8Array, headers: Record<string, string>): Promise<InboundResult> {
     const read = readEnvelope(body, headers);
     if (!read.envelope) return this.invalid(read.reason ?? "invalid envelope", read.errors);
     const env = read.envelope;
-    if (!env.contract.equals(this.contract.identity))
-      return this.invalid(`Unknown contract ${env.contract}; this consumer handles ${this.contract.identity}.`);
-    const errors = this.contract.validator.validate(env.payload);
-    if (errors.length) return this.invalid(`Payload failed validation against ${this.contract.identity}.`, errors);
+    let contract = this.contract;
+    if (!env.contract.equals(contract.identity)) {
+      const other = this.accepted?.lookup(env.contract);
+      if (!other) {
+        if (this.accepted?.isConfigured(env.contract)) {
+          // Expected but not loaded yet: not the sender's fault, so it must not be dropped as invalid. It is retried (and ends in
+          // the error queue, not lost, if the contract never arrives).
+          this.accepted.nudge(env.contract);
+          this.log("warn", `Contract ${env.contract} is configured but not loaded yet; message ${env.messageId} will be retried`);
+          const attempt = readRetryCount(headers) + 1;
+          return { disposition: attempt >= this.maxAttempts ? "fault" : "retry", reason: `Contract ${env.contract} is not loaded yet.`, errors: [] };
+        }
+        return this.invalid(`Unknown contract ${env.contract}; this consumer handles ${this.contract.identity}.`);
+      }
+      contract = other;
+    }
+    const errors = contract.validator.validate(env.payload);
+    if (errors.length) return this.invalid(`Payload failed validation against ${contract.identity}.`, errors);
 
     let token: string | undefined;
     const key = env.messageId.toLowerCase();   // one spelling per message id

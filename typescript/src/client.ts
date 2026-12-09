@@ -7,7 +7,8 @@ import {
   ContractValidationError, PublishOutcomeUnknownError, PublishRejectedError, StartupError, TransportUnavailableError,
   UnroutableMessageError,
 } from "./errors.js";
-import { ConsumerPipeline, readRetryCount, type Handler } from "./pipeline.js";
+import { ConsumerPipeline, readRetryCount, type AcceptedVersions, type Handler } from "./pipeline.js";
+import { ContractStore, type RefreshResult } from "./refresh.js";
 import { RegistryClient, type RegistryToken } from "./registry.js";
 import {
   NOTIFICATION_EXCHANGE, NotificationDeduper, parseNotification, type ContractPublished, type NotificationHandler, type ResyncHandler,
@@ -53,6 +54,10 @@ export interface MessagingOptions {
    * publish/subscribe, having no subscriber yet is normal and the broker silently drops the message.
    */
   failOnUnroutable?: boolean;
+  /** Reconcile every configured contract with the registry this often (ms); 0 (default) turns it off. See docs/contract-refresh.md. */
+  contractRefreshIntervalMs?: number;
+  /** Refresh a configured contract when the registry announces it (notifications are started for you). Default false. */
+  refreshOnNotification?: boolean;
   /** Delay between automatic reconnect attempts (ms, with backoff). Default 1000. */
   networkRecoveryIntervalMs?: number;
   logger?: Logger;
@@ -93,7 +98,10 @@ export class Messaging {
   private readonly log: Logger;
   private readonly pubs = new Map<string, ContractIdentity>();
   private readonly cons: { identity: ContractIdentity; handler: Handler }[] = [];
-  private readonly contracts = new Map<string, Contract>();
+  private readonly store: ContractStore;
+  /** Extra versions a consumer was explicitly configured to accept, by contract name. */
+  private readonly accepts = new Map<string, ContractIdentity[]>();
+  private refreshTimer?: NodeJS.Timeout;
   private connection?: RecoveringChannelModel;
   private channel?: ConfirmChannel;
   private connected = false;
@@ -108,6 +116,7 @@ export class Messaging {
     if (!options.applicationName?.trim()) throw new Error("applicationName is required");
     this.applicationName = options.applicationName;
     this.log = options.logger ?? silent;
+    this.store = new ContractStore((level, msg) => this.log[level](msg));
     this.registryToken = options.registryToken;
     this.o = {
       applicationName: options.applicationName,
@@ -125,7 +134,10 @@ export class Messaging {
       networkRecoveryIntervalMs: options.networkRecoveryIntervalMs ?? 1_000,
       confirmTimeoutMs: options.confirmTimeoutMs ?? 30_000,
       failOnUnroutable: options.failOnUnroutable ?? false,
+      contractRefreshIntervalMs: options.contractRefreshIntervalMs ?? 0,
+      refreshOnNotification: options.refreshOnNotification ?? false,
     };
+    if (this.o.contractRefreshIntervalMs < 0) throw new Error("contractRefreshIntervalMs cannot be negative");
     this.inboxGuard = options.inbox ? new InboxGuard(options.inbox, options.inboxOptions) : undefined;
     this.schedule = new RetrySchedule(
       this.o.maxConsumerAttempts, this.o.retryInitialDelayMs / 1000, this.o.retryMaxDelayMs / 1000, this.o.retryBackoffFactor, this.o.retryJitter,
@@ -140,10 +152,52 @@ export class Messaging {
     this.pubs.set(id.name, id);
   }
 
-  consumes(contract: string, handler: Handler): void {
+  /**
+   * Consume `name:version`. `acceptVersions` lists other versions of the same contract the handler also accepts, e.g. `["1.1"]`: they
+   * are loaded from the registry when they exist, and picked up later (refresh, notification) when they do not yet. A version that is
+   * not listed is rejected. You are asserting that the handler reads those versions' payloads.
+   */
+  consumes(contract: string, handler: Handler, options: { acceptVersions?: string[] } = {}): void {
     const id = ContractIdentity.parse(contract);
     if (this.cons.some((c) => c.identity.name === id.name)) throw new Error(`${id.name} already has a consumer in this application.`);
+    const extra = (options.acceptVersions ?? []).map((v) => new ContractIdentity(id.name, v));
+    if (extra.some((e) => e.equals(id))) throw new Error(`${id} is already the consumed version; acceptVersions lists the other versions.`);
     this.cons.push({ identity: id, handler });
+    this.accepts.set(id.name, [...new Map(extra.map((e) => [e.toString(), e])).values()]);
+  }
+
+  private wanted(): ContractIdentity[] {
+    const all = new Map<string, ContractIdentity>();
+    for (const id of [...this.pubs.values(), ...this.cons.map((c) => c.identity), ...[...this.accepts.values()].flat()]) all.set(id.toString(), id);
+    return [...all.values()].sort((a, b) => a.toString().localeCompare(b.toString()));
+  }
+
+  /**
+   * Fetch `name:version` from the registry now and add it to the loaded contracts (docs/contract-refresh.md).
+   *
+   * Only a contract this application is configured for can be refreshed; anything else throws, so an unknown version stays rejected.
+   * The outcome says what happened and never throws for a registry problem: on any failure what is loaded is exactly as before. A
+   * loaded version is never changed; different content in the registry is a `conflict`.
+   */
+  async refreshContract(contract: string, options: { expectedHash?: string } = {}): Promise<RefreshResult> {
+    const id = ContractIdentity.parse(contract);
+    if (!this.wanted().some((w) => w.equals(id))) throw new Error(`${id} is not configured for this application (publishes, consumes or acceptVersions).`);
+    const registry = new RegistryClient(this.o.registryUrl, undefined, this.registryToken);
+    return this.store.refresh(id, (i) => registry.get(i), options.expectedHash);
+  }
+
+  /**
+   * Check every configured contract against the registry: load the missing ones, flag any that differ from what is loaded. Runs on a
+   * timer (`contractRefreshIntervalMs`) and after a broker reconnect; call it yourself for a forced refresh.
+   */
+  async reconcileContracts(): Promise<RefreshResult[]> {
+    const registry = new RegistryClient(this.o.registryUrl, undefined, this.registryToken);
+    return Promise.all(this.wanted().map((id) => this.store.refresh(id, (i) => registry.get(i))));
+  }
+
+  /** Refresh outcomes counted since the object was created, by outcome name (`loaded`, `unchanged`, `conflict`, ...). */
+  get refreshStats(): Readonly<Record<string, number>> {
+    return { ...this.store.stats };
   }
 
   /** True while started and the broker connection is up (use for readiness probes). */
@@ -171,17 +225,26 @@ export class Messaging {
   }
 
   private async startOnce(): Promise<void> {
+    const required = new Set([...this.pubs.values(), ...this.cons.map((c) => c.identity)].map((i) => i.toString())); // failing to load these fails startup
+    const extras = new Set([...this.accepts.values()].flat().map((i) => i.toString()));
     const wanted = new Map<string, ContractIdentity>();
-    for (const id of [...this.pubs.values(), ...this.cons.map((c) => c.identity)]) wanted.set(id.toString(), id);
+    for (const id of this.wanted()) wanted.set(id.toString(), id);
 
     const registry = new RegistryClient(this.o.registryUrl, undefined, this.registryToken);
     const problems: string[] = [];
     let transient = false;
     for (const [key, id] of [...wanted].sort(([a], [b]) => a.localeCompare(b))) {
-      if (this.contracts.has(key)) continue;
+      if (this.store.has(id)) continue;
+      if (extras.has(key) && !required.has(key)) {
+        // An extra accepted version may legitimately not exist yet: load it if it does, pick it up later if not.
+        const r = await this.store.refresh(id, (i) => registry.get(i));
+        if (r.outcome === "rejected" || r.outcome === "invalidSchema" || r.outcome === "conflict")
+          problems.push(`Accepted contract ${id} cannot be used: ${r.reason}`);
+        continue;
+      }
       try {
         const body = await registry.get(id);
-        this.contracts.set(key, { identity: id, hash: body.hash, validator: new SchemaValidator(body.schema) });
+        this.store.add({ identity: id, hash: body.hash, validator: new SchemaValidator(body.schema) });
       } catch (ex) {
         if (ex instanceof StartupError) {
           problems.push(ex.message);
@@ -212,7 +275,13 @@ export class Messaging {
       if (this.started) this.log.info("RabbitMQ connection recovered");
     });
     this.started = true;
-    this.log.info(`Messaging runtime ready (${this.contracts.size} contract(s))`);
+    if (this.o.contractRefreshIntervalMs > 0 && !this.refreshTimer) {
+      this.refreshTimer = setInterval(() => {
+        void this.reconcileContracts().catch((e: unknown) => this.log.error(`Periodic contract reconcile failed: ${errorText(e)}`));
+      }, this.o.contractRefreshIntervalMs);
+      this.refreshTimer.unref();
+    }
+    this.log.info(`Messaging runtime ready (${this.store.items.size} contract(s))`);
   }
 
   /** Runs after every successful (re)connect: recreate the channel, topology and consumers. */
@@ -227,11 +296,14 @@ export class Messaging {
     this.consumerTags.length = 0;
     for (const { identity, handler } of this.cons) await this.startConsumer(ch, identity, handler);
     this.channel = ch;
-    if (this.notifyHandler) {
+    if (this.notifyHandler || this.o.refreshOnNotification) {
       await this.startNotifications(model as any);
       const resync = this.notifyResync;
-      if (this.started && resync) {
-        void (async () => { await resync(); })().catch((e: unknown) => this.log.error(`Reconciling contracts after a reconnect failed: ${errorText(e)}`));
+      if (this.started && (resync || this.o.refreshOnNotification)) {
+        void (async () => {
+          if (this.o.refreshOnNotification) await this.reconcileContracts(); // notifications may have been missed while disconnected
+          if (resync) await resync();
+        })().catch((e: unknown) => this.log.error(`Reconciling contracts after a reconnect failed: ${errorText(e)}`));
       }
     }
     this.connected = true;
@@ -262,14 +334,48 @@ export class Messaging {
       this.log.warn(`Ignored a malformed contract notification: ${parsed.error}`);
       return;
     }
-    if (parsed.result === "ignored" || !this.notifyHandler) return;
+    if (parsed.result === "ignored" || (!this.notifyHandler && !this.o.refreshOnNotification)) return;
     const event: ContractPublished = parsed.event;
     if (!this.deduper.tryAdd(event.eventId)) return;
+    if (this.o.refreshOnNotification) {
+      try {
+        await this.onHint(event);
+      } catch (ex) {
+        this.log.error(`Refreshing ${event.name}:${event.version} after a notification failed: ${errorText(ex)}`);
+      }
+    }
+    if (!this.notifyHandler) return;
     try {
       await this.notifyHandler(event);
     } catch (ex) {
       this.log.error(`The contract notification handler failed for ${event.name}:${event.version}: ${errorText(ex)}`);
     }
+  }
+
+  /** A notification names a contract: refresh it only if this application is configured for it. The notification is a hint. */
+  private async onHint(event: ContractPublished): Promise<void> {
+    let id: ContractIdentity;
+    try {
+      id = new ContractIdentity(event.name, event.version);
+    } catch {
+      return;
+    }
+    if (this.wanted().some((w) => w.equals(id))) await this.refreshContract(id.toString(), { expectedHash: event.hash });
+  }
+
+  private nudge(identity: ContractIdentity): void {
+    if (this.store.isRefreshing(identity)) return;
+    void this.refreshContract(identity.toString()).catch((e: unknown) => this.log.error(`Background refresh of ${identity} failed: ${errorText(e)}`));
+  }
+
+  private acceptedFor(identity: ContractIdentity): AcceptedVersions | undefined {
+    const list = this.accepts.get(identity.name) ?? [];
+    if (!list.length) return undefined;
+    return {
+      lookup: (i) => (list.some((l) => l.equals(i)) ? this.store.get(i) : undefined),
+      isConfigured: (i) => list.some((l) => l.equals(i)),
+      nudge: (i) => this.nudge(i),
+    };
   }
 
   private async startNotifications(model: { createChannel(): Promise<any> }): Promise<void> {
@@ -311,8 +417,8 @@ export class Messaging {
     }
 
     const pipeline = new ConsumerPipeline(
-      this.contracts.get(identity.toString())!, handler, this.o.maxConsumerAttempts, this.o.discardOnFailure,
-      (level, msg) => this.log[level](msg), this.inboxGuard, queue,
+      this.store.get(identity)!, handler, this.o.maxConsumerAttempts, this.o.discardOnFailure,
+      (level, msg) => this.log[level](msg), this.inboxGuard, queue, this.acceptedFor(identity),
     );
     const { consumerTag } = await ch.consume(queue, (msg) => {
       if (!msg) return;
@@ -423,6 +529,8 @@ export class Messaging {
   /** Stop taking deliveries, let in-flight handlers finish (bounded), then close. */
   async stop(): Promise<void> {
     this.stopping = true;
+    if (this.refreshTimer) clearInterval(this.refreshTimer);
+    this.refreshTimer = undefined;
     if (this.notifyChannel && this.notifyTag) await this.notifyChannel.cancel(this.notifyTag).catch(() => undefined);
     const ch = this.channel;
     for (const tag of this.consumerTags.splice(0)) {
@@ -460,7 +568,7 @@ export class Messaging {
     const payloadJson = JSON.stringify(payload);
     if (payloadJson === undefined) throw new Error("payload is not JSON-serializable");
     const parsed = JSON.parse(payloadJson);
-    const errors = this.contracts.get(identity.toString())!.validator.validate(parsed);
+    const errors = this.store.get(identity)!.validator.validate(parsed);
     if (errors.length) {
       this.log.warn(`Contract validation failed for ${identity} (${errors.length} error(s)); message not published`);
       throw new ContractValidationError(identity.toString(), errors);

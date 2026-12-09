@@ -64,3 +64,11 @@ give `result` (`event`, `ignored` for an unknown `type`, or `invalid`); for `eve
 must match; an `invalid` result's reason mentions the offending field. `sequence.json`: `{ capacity, deliveries, delivered }`:
 feeding the (already parsed) deliveries through a deduper that remembers the last `capacity` distinct event ids must hand the
 handler exactly `delivered`, in order. See [docs/contract-notifications.md](../docs/contract-notifications.md).
+
+## `refresh/decisions.json` – runtime contract refresh
+
+`{ cases: [{ name, identity, loadedHash, expectedHash?, body, expect: { outcome, reasonContains? } }] }`. `body` is what the registry
+answered for `identity`; `loadedHash` is the hash of the entry already loaded (`null`: none); `expectedHash` is the hash a
+notification announced. The decision (checked in this order: identity, schema type and version, hash form, notification hash, then
+loaded-versus-registry, then compiling) must be `loaded`, `unchanged`, `conflict`, `rejected` or `invalidSchema`; everything but
+`loaded` leaves the loaded set as it was. See [docs/contract-refresh.md](../docs/contract-refresh.md).

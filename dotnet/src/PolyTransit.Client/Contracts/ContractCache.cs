@@ -13,6 +13,12 @@ public sealed class ContractCache : IContractCache
     public ContractCache(IEnumerable<ContractDescriptor> descriptors) =>
         _items = descriptors.ToFrozenDictionary(d => d.Identity);
 
+    private ContractCache(FrozenDictionary<ContractIdentity, ContractDescriptor> items) => _items = items;
+
+    /// <summary>A new snapshot with <paramref name="descriptor"/> added. This snapshot is not changed.</summary>
+    public ContractCache With(ContractDescriptor descriptor) =>
+        new(_items.Append(new(descriptor.Identity, descriptor)).ToFrozenDictionary());
+
     public int Count => _items.Count;
 
     public ContractDescriptor Get(ContractIdentity identity) =>

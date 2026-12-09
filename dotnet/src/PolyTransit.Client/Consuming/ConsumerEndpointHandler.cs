@@ -25,7 +25,8 @@ public sealed class ConsumerEndpointHandler<TMessage, TConsumer>(
     IServiceScopeFactory scopeFactory,
     ILogger logger,
     InboxGuard? inbox = null,
-    string consumerKey = "") : IInboundMessageHandler
+    string consumerKey = "",
+    PolyTransit.Client.Contracts.IAcceptedContractVersions? accepted = null) : IInboundMessageHandler
     where TConsumer : class, IMessageConsumer<TMessage>
 {
     public async Task<InboundResult> HandleAsync(InboundTransportMessage message, CancellationToken cancellationToken)
@@ -34,14 +35,33 @@ public sealed class ConsumerEndpointHandler<TMessage, TConsumer>(
         if (!read.IsValid) return Invalid(read.Reason!, read.Errors, null);
         var envelope = read.Envelope!;
 
+        var active = contract;
         if (envelope.Contract != contract.Identity)
-            return Invalid(
-                $"Unknown contract {envelope.Contract}; this consumer handles {contract.Identity}.",
-                null, envelope.MessageId);
+        {
+            var other = accepted?.Lookup(envelope.Contract);
+            if (other is null)
+            {
+                if (accepted is not null && accepted.IsConfigured(envelope.Contract))
+                {
+                    // Expected but not loaded yet: not the sender's fault, so it must not be dropped as invalid. It is retried (and
+                    // ends in the error queue, not lost, if the contract never arrives).
+                    accepted.Nudge(envelope.Contract);
+                    logger.LogWarning("Contract {Contract} is configured but not loaded yet; message {MessageId} will be retried",
+                        envelope.Contract, envelope.MessageId);
+                    var tries = ReadRetryCount(message.Headers) + 1;
+                    return new InboundResult(tries >= maxAttempts ? InboundDisposition.Fault : InboundDisposition.Retry,
+                        $"Contract {envelope.Contract} is not loaded yet.");
+                }
+                return Invalid(
+                    $"Unknown contract {envelope.Contract}; this consumer handles {contract.Identity}.",
+                    null, envelope.MessageId);
+            }
+            active = other;
+        }
 
-        var validation = contract.Validator.Validate(envelope.PayloadBytes);
+        var validation = active.Validator.Validate(envelope.PayloadBytes);
         if (!validation.IsValid)
-            return Invalid($"Payload failed validation against {contract.Identity}.", validation.Errors, envelope.MessageId);
+            return Invalid($"Payload failed validation against {active.Identity}.", validation.Errors, envelope.MessageId);
 
         TMessage payload;
         try
