@@ -27,6 +27,7 @@ from .errors import (
 )
 from .pipeline import ConsumerPipeline, Disposition, Handler, read_retry_count
 from .registry import RegistryClient
+from .inbox import InboxGuard, InboxOptions, InboxStore
 from .retry import RetrySchedule
 
 log = logging.getLogger("polytransit")
@@ -74,6 +75,8 @@ class Messaging:
         retry_max_delay: float = 60.0,
         retry_backoff_factor: float = 2.0,
         retry_jitter: bool = True,
+        inbox: InboxStore | None = None,
+        inbox_options: InboxOptions | None = None,
     ):
         if not application_name or not application_name.strip():
             raise ValueError("application_name is required")
@@ -88,6 +91,8 @@ class Messaging:
         # fail_on_unroutable: raise UnroutableMessageError when no queue is bound to the contract's exchange. Off by default:
         # with publish/subscribe, having no subscriber yet is normal and the broker silently drops the message.
         self._confirm_timeout, self._fail_on_unroutable = confirm_timeout, fail_on_unroutable
+        # Opt-in duplicate suppression by message id (docs/idempotency.md).
+        self._inbox = InboxGuard(inbox, inbox_options) if inbox is not None else None
         self._publishes: dict[str, ContractIdentity] = {}
         self._consumes: list[tuple[ContractIdentity, Handler]] = []
         self._contracts: dict[ContractIdentity, Contract] = {}
@@ -182,7 +187,7 @@ class Messaging:
             await self._channel.declare_queue(topology.retry_queue_name(queue_name, delay_ms), durable=True, arguments={
                 "x-queue-type": "quorum", "x-dead-letter-strategy": "at-least-once", "x-overflow": "reject-publish",
                 "x-message-ttl": delay_ms, "x-dead-letter-exchange": "", "x-dead-letter-routing-key": queue_name})
-        pipeline = ConsumerPipeline(self._contracts[identity], handler, self._max_attempts, self._discard)
+        pipeline = ConsumerPipeline(self._contracts[identity], handler, self._max_attempts, self._discard, self._inbox, queue_name)
 
         async def on_message(message: AbstractIncomingMessage) -> None:
             task = asyncio.current_task()
@@ -220,6 +225,15 @@ class Messaging:
                         H_RETRY_REASON: result.reason or "consumer failed",
                         H_RETRY_TIMESTAMP: _utc_now(),
                     }, queue_name)
+                    await message.ack()
+                case Disposition.DEFER:
+                    # Look again later without spending an attempt: same x-retry-count, parked in a wait queue.
+                    delay_ms = self._schedule.delay_ms(max(1, read_retry_count(headers)))
+                    parked = delay_ms > 0 and delay_ms in self._schedule.tiers()
+                    if not parked:
+                        await asyncio.sleep(1.0)   # no wait queue to use: pause here instead
+                    await self._republish(topology.retry_queue_name(queue_name, delay_ms) if parked else queue_name, message,
+                                          {H_RETRY_REASON: result.reason or "deferred"}, queue_name)
                     await message.ack()
                 case Disposition.FAULT:
                     await self._republish(topology.error_queue_name(queue_name), message, {

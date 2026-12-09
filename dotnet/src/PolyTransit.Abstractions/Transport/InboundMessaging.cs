@@ -18,6 +18,9 @@ public enum InboundDisposition
     /// <summary>Consumer failed: redeliver the message (the transport counts attempts in <c>x-retry-count</c>).</summary>
     Retry,
 
+    /// <summary>Not processed because another worker holds the message: wait and redeliver <b>without</b> counting an attempt.</summary>
+    Defer,
+
     /// <summary>Consumer failed and attempts are exhausted: move the message to the error store, then acknowledge.</summary>
     Fault,
 

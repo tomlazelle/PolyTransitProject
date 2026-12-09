@@ -332,6 +332,19 @@ public sealed class RabbitMqTransport(
                     break;
                 }
 
+                case InboundDisposition.Defer:
+                {
+                    // Look again later without spending an attempt: same x-retry-count, parked in a wait queue.
+                    var count = ReadRetryCount(headers);
+                    var delayMs = _retrySchedule.DelayMs(Math.Max(1, count));
+                    var parked = delayMs > 0 && _retrySchedule.Tiers().Contains(delayMs);
+                    if (!parked) await Task.Delay(TimeSpan.FromSeconds(1), stopping);   // no wait queue to use: pause here instead
+                    await RepublishAsync(parked ? RabbitMqTopology.RetryQueueName(queue, delayMs) : queue, queue, delivery,
+                        new Dictionary<string, object?> { [MessageHeaders.RetryReason] = result.Reason ?? "deferred" }, stopping);
+                    await channel.BasicAckAsync(delivery.DeliveryTag, multiple: false, stopping);
+                    break;
+                }
+
                 case InboundDisposition.Fault:
                     await RepublishAsync(errorQueue, queue, delivery, new Dictionary<string, object?>
                     {
