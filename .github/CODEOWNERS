@@ -1,0 +1,5 @@
+# All repository changes require review from the repository owner.
+* @tomlazelle
+
+# Protect ownership and workflow configuration.
+/.github/ @tomlazelle
