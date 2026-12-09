@@ -80,3 +80,9 @@ delivery must give `valid`; a valid header yields a remote parent with that trac
 absent one is ignored (a new trace starts; the message is **not** rejected). `correlation.json`: `{ cases: [{ name, inbound,
 explicit, expect }] }`: the `correlationId`/`causationId` a publish gets from the message being handled (`inbound`, or `null`) and
 the caller's explicit values; empty strings mean "not set". See [docs/observability.md](../docs/observability.md).
+
+## `commands/addressing.json` – command endpoints
+
+`{ cases: [{ name, endpoint, contract, valid, queue? }] }`. A sender must refuse an `endpoint` that does not match
+`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` (a trailing newline does not match) and must refuse it before anything is sent; for a valid one the
+command queue for `contract` is exactly `queue` (`<endpoint>.<contract>._command`). See [docs/commands.md](../docs/commands.md).

@@ -11,6 +11,11 @@ public static class MessageHeaders
     public const string CausationId = "x-causation-id";
     public const string Source = "x-source";
 
+    /// <summary>"command" on a command (absent on events) and the endpoint it was sent to (docs/commands.md).</summary>
+    public const string MessageKind = "x-message-kind";
+    public const string Endpoint = "x-endpoint";
+    public const string CommandKind = "command";
+
     // W3C Trace Context (docs/observability.md). Written only when a trace is active; ignored when absent or invalid.
     public const string TraceParent = "traceparent";
     public const string TraceState = "tracestate";

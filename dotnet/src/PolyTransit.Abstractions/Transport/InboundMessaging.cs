@@ -48,7 +48,7 @@ public interface IInboundMessageHandler
 }
 
 /// <summary>One consumed contract and the handler for its deliveries.</summary>
-public sealed record ConsumerEndpoint(ContractIdentity Contract, IInboundMessageHandler Handler);
+public sealed record ConsumerEndpoint(ContractIdentity Contract, IInboundMessageHandler Handler, bool IsCommand = false);
 
 /// <summary>Capability of a transport that can deliver messages to endpoints. Separate from publishing by design.</summary>
 public interface IConsumerTransport

@@ -45,6 +45,16 @@ export class PublishRejectedError extends PolyTransitError {}
 export class UnroutableMessageError extends PolyTransitError {}
 
 /**
+ * A command was sent to an endpoint whose command queue does not exist (no worker of that application has ever started). Always thrown
+ * for commands; nothing was delivered (docs/commands.md).
+ */
+export class EndpointNotFoundError extends UnroutableMessageError {
+  constructor(readonly endpoint: string, message: string, options?: ErrorOptions) {
+    super(message, options);
+  }
+}
+
+/**
  * The message was sent but the broker's answer never arrived. It may or may not be on the broker. Retrying can produce a
  * duplicate, so consumers must tolerate redelivery (deduplicate on the envelope's messageId). Extends
  * TransportUnavailableError so existing handling for an unavailable broker keeps working.

@@ -7,7 +7,8 @@ built (`npm ci && npm run build` in typescript/). Python 3 standard library only
 Producers : .NET sample producer (HTTP), Python SDK, TypeScript SDK
 Consumers : .NET sample consumer (container logs), Python SDK, TypeScript SDK
 Pass: all 3 consumers saw all 3 producers' messages, for both contracts, with the right `source`; and one W3C trace runs
-.NET -> Python -> TypeScript with the correlation/causation chain of docs/observability.md (PT-304).
+.NET -> Python -> TypeScript with the correlation/causation chain of docs/observability.md (PT-304); and every SDK sends a
+command to every SDK's endpoint, exactly one delivery each, with a missing endpoint an error everywhere (PT-301).
 """
 import json
 import os
@@ -15,6 +16,7 @@ import re
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.request
 import uuid
 from pathlib import Path
@@ -59,6 +61,62 @@ def wait_for_producer() -> None:
             pass
         time.sleep(1)
     raise SystemExit("sample producer did not become ready")
+
+
+def send_commands(run_id: str) -> dict:
+    """Every SDK sends a cancel-order command to every receiver's endpoint, and to an endpoint that does not exist."""
+    endpoints = {"dotnet": "sample-consumer", "python": f"interop-py-c-{run_id}", "typescript": f"interop-ts-c-{run_id}"}
+    sent: dict = {"orders": {}, "missing": {}}
+    for sender, source in SOURCES.items():
+        for target, endpoint in endpoints.items():
+            order_id = str(uuid.uuid4())
+            sent["orders"][(sender, target)] = order_id
+            sent_result = send_one(sender, source, endpoint, order_id)
+            if sent_result.get("orderId") != order_id:
+                print(f"command {sender} -> {target} failed: {sent_result}")
+        sent["missing"][sender] = send_one(sender, source, f"nobody-{run_id}", str(uuid.uuid4()))
+    return sent
+
+
+def send_one(sender: str, source: str, endpoint: str, order_id: str) -> dict:
+    if sender == "dotnet":
+        req = urllib.request.Request(PRODUCER_URL + "/commands/cancel-order", method="POST",
+                                     data=json.dumps({"endpoint": endpoint, "orderId": order_id, "reason": "interop"}).encode(),
+                                     headers={"content-type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=15) as r:
+                return {"orderId": json.loads(r.read())["orderId"]}
+        except urllib.error.HTTPError as ex:
+            return {"error": "EndpointNotFound"} if ex.code == 404 else {"error": f"HTTP {ex.code}"}
+    cmd = ([PY, "python/examples/interop.py", "send", source, endpoint, order_id], ROOT) if sender == "python" else (
+        ["node", "examples/interop.mjs", "send", source, endpoint, order_id], ROOT / "typescript")
+    out = subprocess.run(cmd[0], cwd=cmd[1], check=True, capture_output=True, text=True).stdout
+    return json.loads(out.strip().splitlines()[-1])
+
+
+def check_commands(sent: dict, received: dict, logs: str) -> bool:
+    """Each receiver got each sender's command exactly once, with the sender as `source`; a missing endpoint is an error everywhere."""
+    got = {
+        "python": re.findall(r"COMMAND (\S+) (\S+)", received["python_raw"]),
+        "typescript": re.findall(r"COMMAND (\S+) (\S+)", received["typescript_raw"]),
+        "dotnet": [(m.group(1), m.group(2)) for m in re.finditer(r"Command cancel-order (\S+) \(\S+, \S+\) from (\S+)", logs)],
+    }
+    ok = True
+    print(f"{'command receiver \\ sender':26}" + "".join(f"{p:>14}" for p in SOURCES))
+    for target in SOURCES:
+        cells = []
+        for sender, source in SOURCES.items():
+            order = sent["orders"][(sender, target)]
+            n = got[target].count((order, source))
+            cells.append("ok" if n == 1 else f"x{n}")
+            ok &= n == 1
+        print(f"{target:26}" + "".join(f"{x:>14}" for x in cells))
+    for sender, result in sent["missing"].items():
+        passed = result == {"error": "EndpointNotFound"}
+        ok &= passed
+        print(f"  {'ok' if passed else 'FAIL':5}{sender}: a command to a missing endpoint is an error ({result})")
+    print("COMMANDS PASS" if ok else "COMMANDS FAIL")
+    return ok
 
 
 def span_lines(text: str) -> list[dict]:
@@ -138,11 +196,13 @@ def main() -> int:
         out = subprocess.run(["node", "examples/interop.mjs", "produce", SOURCES["typescript"]], cwd=ROOT / "typescript", check=True, capture_output=True, text=True).stdout
         orders["typescript"] = json.loads(out.strip().splitlines()[-1])["orderId"]
 
+        commands = send_commands(run_id)
         time.sleep(3)
         py_c.terminate(); ts_c.terminate()
+        py_out, ts_out = py_c.communicate(timeout=20)[0], ts_c.communicate(timeout=20)[0]
         received = {
-            "python": set(re.findall(r"RECEIVED (\S+) (\S+) (\S+)", py_c.communicate(timeout=20)[0])),
-            "typescript": set(re.findall(r"RECEIVED (\S+) (\S+) (\S+)", ts_c.communicate(timeout=20)[0])),
+            "python": set(re.findall(r"RECEIVED (\S+) (\S+) (\S+)", py_out)),
+            "typescript": set(re.findall(r"RECEIVED (\S+) (\S+) (\S+)", ts_out)),
         }
         logs = subprocess.run(["docker", "compose", "logs", "--no-color", "sample-consumer"], cwd=ROOT, capture_output=True, text=True).stdout
         dn = set()
@@ -162,9 +222,10 @@ def main() -> int:
                 cells.append("ok" if both else "MISSING")
             print(f"{c:22}" + "".join(f"{x:>14}" for x in cells))
         print("PASS" if ok else "FAIL")
+        cmd_ok = check_commands(commands, {"python_raw": py_out, "typescript_raw": ts_out}, logs)
         chain = trace_chain(run_id)
         print("TRACE PASS" if chain else "TRACE FAIL")
-        return 0 if ok and chain else 1
+        return 0 if ok and chain and cmd_ok else 1
     finally:
         for p in (py_c, ts_c):
             if p.poll() is None:

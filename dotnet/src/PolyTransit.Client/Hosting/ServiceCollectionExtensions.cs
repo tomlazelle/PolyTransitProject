@@ -68,7 +68,9 @@ public static class ServiceCollectionExtensions
 
         services.TryAddSingleton<IConsumerEndpointFactory, ConsumerEndpointFactory>();
         services.TryAddSingleton<MessagingRuntime>();
-        services.TryAddSingleton<IMessagePublisher, MessagePublisher>();
+        services.TryAddSingleton<MessagePublisher>();
+        services.TryAddSingleton<IMessagePublisher>(sp => sp.GetRequiredService<MessagePublisher>());
+        services.TryAddSingleton<ICommandSender>(sp => sp.GetRequiredService<MessagePublisher>());
         services.AddHostedService<MessagingHostedService>();
         return services;
     }

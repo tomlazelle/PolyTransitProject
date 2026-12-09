@@ -78,7 +78,7 @@ configured. All attributes are stable across SDKs.
 
 | Span | Kind | Name | Covers |
 | --- | --- | --- | --- |
-| publish | producer | `<contract> publish` | Serialize, validate, send and wait for the broker confirm |
+| publish | producer | `<contract> publish` (`<contract> send` for a command) | Serialize, validate, send and wait for the broker confirm |
 | receive | consumer | `<contract> process` | One delivery, from the first header read to the acknowledgement decision |
 | handler | internal | `<contract> handle` | Only the application's handler, a child of the receive span |
 
@@ -89,7 +89,7 @@ receive span (named `process` when the contract is unknown), with outcome `inval
 | --- | --- | --- |
 | `messaging.system` | all | `rabbitmq` |
 | `messaging.operation.type` | publish, receive | `send` / `process` |
-| `messaging.destination.name` | publish, receive | Exchange `message.<contract>` / consumer queue |
+| `messaging.destination.name` | publish, receive | Exchange `message.<contract>` (queue `<endpoint>.<contract>._command` for a command) / consumer queue |
 | `messaging.message.id` | publish, receive | The `messageId` |
 | `messaging.message.conversation_id` | publish, receive | The `correlationId`, when set |
 | `polytransit.contract.name`, `polytransit.contract.version` | all | Contract identity |

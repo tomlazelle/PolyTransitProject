@@ -23,7 +23,7 @@ public sealed class RabbitMqTransport(
     RabbitMqOptions rabbitOptions,
     RabbitMqConnection connection,
     ILogger<RabbitMqTransport> logger,
-    ContractNotificationListener? notifications = null) : IMessageTransport, IConsumerTransport, ITransportStatus
+    ContractNotificationListener? notifications = null) : ICommandTransport, IConsumerTransport, ITransportStatus
 {
     private readonly SemaphoreSlim _publishLock = new(1, 1);
     private readonly HashSet<string> _declaredContracts = [];
@@ -136,6 +136,21 @@ public sealed class RabbitMqTransport(
 
     public Task PublishAsync(OutboundTransportMessage message, CancellationToken cancellationToken)
     {
+        if (message.Endpoint is { } endpoint)
+        {
+            // A command: the default exchange routes by queue name, and a mandatory publish is returned when that queue does not exist.
+            var command = new BasicProperties
+            {
+                ContentType = "application/json",
+                ContentEncoding = "utf-8",
+                DeliveryMode = DeliveryModes.Persistent,
+                MessageId = message.Headers.GetValueOrDefault(MessageHeaders.MessageId),
+                Headers = message.Headers.ToDictionary(h => h.Key, h => (object?)h.Value),
+            };
+            return PublishConfirmedAsync(string.Empty, RabbitMqTopology.CommandQueueName(endpoint, message.ContractName), command, message.Body,
+                $"endpoint '{endpoint}' (contract '{message.ContractName}')", mandatory: true, cancellationToken, endpoint);
+        }
+
         if (!_declaredContracts.Contains(message.ContractName))
             throw new InvalidOperationException(
                 $"No exchange was declared for contract '{message.ContractName}'; it is not a registered publisher.");
@@ -154,7 +169,7 @@ public sealed class RabbitMqTransport(
 
     private async Task PublishConfirmedAsync(
         string exchange, string routingKey, BasicProperties properties, ReadOnlyMemory<byte> body,
-        string description, bool mandatory, CancellationToken cancellationToken)
+        string description, bool mandatory, CancellationToken cancellationToken, string? endpoint = null)
     {
         var channel = _channel ?? throw new InvalidOperationException("RabbitMQ transport has not been started.");
         if (!channel.IsOpen)
@@ -167,6 +182,7 @@ public sealed class RabbitMqTransport(
         // message id) lets a mandatory transfer find out reliably that it was returned as unroutable.
         var transferId = mandatory ? Guid.NewGuid().ToString("N") : null;
         if (transferId is not null) properties.CorrelationId = transferId;
+        var returnedByBroker = false;
 
         // The sequence number and the publish must be ordered together; the wait for the broker is not, so many
         // publishes can be in flight and confirmed together.
@@ -209,11 +225,18 @@ public sealed class RabbitMqTransport(
         finally
         {
             _pendingConfirms.TryRemove(sequence, out _);
+            // A basic.return followed by a timeout, nack or cancel must not leave its entry behind.
+            returnedByBroker = transferId is not null && _returned.TryRemove(transferId, out _);
         }
 
-        if (mandatory && transferId is not null && _returned.TryRemove(transferId, out _))
+        if (mandatory && returnedByBroker)
+        {
+            if (endpoint is not null)
+                throw new EndpointNotFoundException(endpoint,
+                    $"RabbitMQ returned the command for {description}: the endpoint does not exist (no worker of '{endpoint}' has ever started), so it was not delivered.");
             throw new UnroutableMessageException(
                 $"RabbitMQ accepted the message for {description} but no queue is bound to its exchange (nobody is subscribed), so it was dropped.");
+        }
     }
 
     private Task OnConfirmAsync(ulong deliveryTag, bool multiple, bool ack)
@@ -245,7 +268,10 @@ public sealed class RabbitMqTransport(
         {
             var contractName = endpoint.Contract.Name;
             var exchange = RabbitMqTopology.ExchangeName(contractName);
-            var queue = RabbitMqTopology.QueueName(ApplicationName, contractName);
+            // A command handler consumes its own queue, bound to nothing: it never sees events of the same contract.
+            var queue = endpoint.IsCommand
+                ? RabbitMqTopology.CommandQueueName(ApplicationName, contractName)
+                : RabbitMqTopology.QueueName(ApplicationName, contractName);
             var invalidQueue = RabbitMqTopology.InvalidQueueName(queue);
             var errorQueue = RabbitMqTopology.ErrorQueueName(queue);
 
@@ -256,12 +282,14 @@ public sealed class RabbitMqTransport(
                 cancellationToken);
 
             // Declaration is idempotent; a consumer-only application also needs the exchange to bind to.
-            await channel.ExchangeDeclareAsync(exchange, ExchangeType.Fanout, durable: true, autoDelete: false,
-                cancellationToken: cancellationToken);
+            if (!endpoint.IsCommand)
+                await channel.ExchangeDeclareAsync(exchange, ExchangeType.Fanout, durable: true, autoDelete: false,
+                    cancellationToken: cancellationToken);
             foreach (var q in new[] { queue, invalidQueue, errorQueue })
                 await channel.QueueDeclareAsync(q, durable: true, exclusive: false, autoDelete: false,
                     cancellationToken: cancellationToken);
-            await channel.QueueBindAsync(queue, exchange, routingKey: string.Empty, cancellationToken: cancellationToken);
+            if (!endpoint.IsCommand)
+                await channel.QueueBindAsync(queue, exchange, routingKey: string.Empty, cancellationToken: cancellationToken);
             // One wait queue per retry delay: every message in it expires after exactly that long (no head-of-line blocking)
             // and dead-letters through the default exchange straight back to the consumer queue.
             foreach (var delayMs in _retrySchedule.Tiers())
@@ -276,9 +304,13 @@ public sealed class RabbitMqTransport(
                         ["x-dead-letter-routing-key"] = queue,
                     }, cancellationToken: cancellationToken);
             await channel.BasicQosAsync(0, rabbitOptions.PrefetchCount, global: false, cancellationToken);
-            logger.LogInformation(
-                "Topology created: queue {Queue} bound to {Exchange}; invalid queue {InvalidQueue}; error queue {ErrorQueue}",
-                queue, exchange, invalidQueue, errorQueue);
+            if (endpoint.IsCommand)
+                logger.LogInformation("Topology created: command queue {Queue}; invalid queue {InvalidQueue}; error queue {ErrorQueue}",
+                    queue, invalidQueue, errorQueue);
+            else
+                logger.LogInformation(
+                    "Topology created: queue {Queue} bound to {Exchange}; invalid queue {InvalidQueue}; error queue {ErrorQueue}",
+                    queue, exchange, invalidQueue, errorQueue);
 
             var consumer = new AsyncEventingBasicConsumer(channel);
             consumer.ReceivedAsync += (_, delivery) => OnDeliveryAsync(channel, endpoint, queue, invalidQueue, errorQueue, delivery);

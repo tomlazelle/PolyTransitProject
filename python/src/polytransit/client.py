@@ -19,10 +19,10 @@ from .contracts import Contract, ContractIdentity, SchemaValidator
 from .envelope import (
     H_CONTRACT_VERSION, H_ERROR_CONSUMER, H_ERROR_REASON, H_ERROR_TIMESTAMP, H_INVALID_CONSUMER, H_INVALID_ERRORS,
     H_INVALID_REASON, H_INVALID_TIMESTAMP, H_MESSAGE_ID, H_MESSAGE_TYPE, H_ORIGINAL_QUEUE, H_PROTOCOL, H_RETRY_COUNT, H_RETRY_REASON, H_RETRY_TIMESTAMP, H_SOURCE,
-    PROTOCOL_VERSION,
+    PROTOCOL_VERSION, H_ENDPOINT, H_MESSAGE_KIND,
 )
 from .errors import (
-    ContractValidationError, PublishOutcomeUnknownError, PublishRejectedError, StartupError, TransportUnavailableError,
+    ContractValidationError, EndpointNotFoundError, PublishOutcomeUnknownError, PublishRejectedError, StartupError, TransportUnavailableError,
     UnroutableMessageError,
 )
 from .pipeline import ConsumerPipeline, Disposition, Handler, read_retry_count
@@ -120,6 +120,8 @@ class Messaging:
         self._tracing = tracing
         self._publishes: dict[str, ContractIdentity] = {}
         self._consumes: list[tuple[ContractIdentity, Handler]] = []
+        self._sends: dict[str, ContractIdentity] = {}
+        self._commands: list[tuple[ContractIdentity, Handler]] = []
         self._store = ContractStore()
         # Extra versions a consumer was explicitly configured to accept, by contract name (docs/contract-refresh.md).
         self._accepts: dict[str, list[ContractIdentity]] = {}
@@ -156,14 +158,38 @@ class Messaging:
         identity = ContractIdentity.parse(contract)
         if any(i.name == identity.name for i, _ in self._consumes):
             raise ValueError(f"{identity.name} already has a consumer in this application.")
+        if any(i.name == identity.name for i, _ in self._commands):
+            raise ValueError(f"{identity.name} is already handled as a command in this application; use one.")
         extra = [ContractIdentity(identity.name, v) for v in accept_versions]
         if any(e == identity for e in extra):
             raise ValueError(f"{identity} is already the consumed version; accept_versions lists the other versions.")
         self._consumes.append((identity, handler))
         self._accepts[identity.name] = list(dict.fromkeys(extra))
 
+    def sends(self, contract: str) -> None:
+        """Declare a contract this application sends as a command to a named endpoint with :meth:`send` (docs/commands.md)."""
+        identity = ContractIdentity.parse(contract)
+        existing = self._sends.get(identity.name)
+        if existing and existing != identity:
+            raise ValueError(f"{identity.name} is already registered for sending as version {existing.version}.")
+        self._sends[identity.name] = identity
+
+    def handles(self, contract: str, handler: Handler) -> None:
+        """Handle ``name:version`` commands addressed to this application. Workers sharing ``application_name`` compete: each command is
+        processed by one of them. A contract is an event consumer or a command handler in one application, not both."""
+        identity = ContractIdentity.parse(contract)
+        if not topology.valid_endpoint(self.application_name):
+            raise ValueError(f"application_name '{self.application_name}' is not a valid endpoint name: use 1-128 ASCII letters, "
+                             "digits, '.', '_' or '-', starting with a letter or digit.")
+        if any(i.name == identity.name for i, _ in self._commands):
+            raise ValueError(f"{identity.name} already has a command handler in this application.")
+        if any(i.name == identity.name for i, _ in self._consumes):
+            raise ValueError(f"{identity.name} is already consumed as an event in this application; use one.")
+        self._commands.append((identity, handler))
+
     def _wanted(self) -> list[ContractIdentity]:
-        found = {*self._publishes.values(), *(i for i, _ in self._consumes), *(a for v in self._accepts.values() for a in v)}
+        found = {*self._publishes.values(), *self._sends.values(), *(i for i, _ in self._consumes), *(i for i, _ in self._commands),
+                 *(a for v in self._accepts.values() for a in v)}
         return sorted(found, key=str)
 
     async def refresh_contract(self, contract: str, *, expected_hash: str | None = None) -> RefreshResult:
@@ -230,7 +256,8 @@ class Messaging:
 
     async def _start_once(self) -> None:
         wanted = self._wanted()
-        required = {*self._publishes.values(), *(i for i, _ in self._consumes)}   # a failure to load these fails startup
+        required = {*self._publishes.values(), *self._sends.values(), *(i for i, _ in self._consumes),
+                    *(i for i, _ in self._commands)}   # a failure to load these fails startup
         registry = RegistryClient(self._registry_url, token=self._registry_token)
         problems: list[str] = []
         transient: BaseException | None = None
@@ -267,6 +294,8 @@ class Messaging:
                 await self._channel.declare_exchange(topology.exchange_name(identity.name), aio_pika.ExchangeType.FANOUT, durable=True)
             for identity, handler in self._consumes:
                 await self._start_consumer(identity, handler)
+            for identity, handler in self._commands:
+                await self._start_consumer(identity, handler, command=True)
             if self._notify_handler is not None or self._refresh_on_notification:
                 await self._start_notifications()
         except _TRANSIENT as ex:
@@ -362,14 +391,17 @@ class Messaging:
         except Exception:  # noqa: BLE001 - a failing handler must not break the listener
             log.exception("The contract notification handler failed for %s:%s", event.name, event.version)
 
-    async def _start_consumer(self, identity: ContractIdentity, handler: Handler) -> None:
+    async def _start_consumer(self, identity: ContractIdentity, handler: Handler, command: bool = False) -> None:
         assert self._channel is not None
-        queue_name = topology.queue_name(self.application_name, identity.name)
-        exchange = await self._channel.declare_exchange(topology.exchange_name(identity.name), aio_pika.ExchangeType.FANOUT, durable=True)
+        # A command handler consumes its own queue, bound to nothing: it never sees events of the same contract (docs/commands.md).
+        queue_name = (topology.command_queue_name(self.application_name, identity.name) if command
+                      else topology.queue_name(self.application_name, identity.name))
         queues = {}
         for q in (queue_name, topology.invalid_queue_name(queue_name), topology.error_queue_name(queue_name)):
             queues[q] = await self._channel.declare_queue(q, durable=True)
-        await queues[queue_name].bind(exchange, routing_key="")
+        if not command:
+            exchange = await self._channel.declare_exchange(topology.exchange_name(identity.name), aio_pika.ExchangeType.FANOUT, durable=True)
+            await queues[queue_name].bind(exchange, routing_key="")
         for delay_ms in self._schedule.tiers():   # one uniform-TTL wait queue per delay; expiry dead-letters back to the consumer queue
             await self._channel.declare_queue(topology.retry_queue_name(queue_name, delay_ms), durable=True, arguments={
                 "x-queue-type": "quorum", "x-dead-letter-strategy": "at-least-once", "x-overflow": "reject-publish",
@@ -515,8 +547,25 @@ class Messaging:
         with telemetry.publish_span(self._tracing, identity.name, identity.version, topology.exchange_name(identity.name)) as span:
             return await self._publish(identity, payload, correlation_id, causation_id, span)
 
+    async def send(self, contract_name: str, endpoint: str, payload: Any, *, correlation_id: str | None = None,
+                   causation_id: str | None = None) -> uuid.UUID:
+        """Send ``payload`` as a command to the logical ``endpoint`` (the receiving application's name): exactly one of its workers
+        processes it. Validated locally like :meth:`publish`; raises :class:`EndpointNotFoundError` when the endpoint does not exist
+        (docs/commands.md). Every other outcome is publish's."""
+        if not topology.valid_endpoint(endpoint):
+            raise ValueError(f"{endpoint!r} is not a valid endpoint name: use 1-128 ASCII letters, digits, '.', '_' or '-', "
+                             "starting with a letter or digit.")
+        if not self.is_ready or self._channel is None:
+            raise TransportUnavailableError("Cannot send: messaging is not ready (not started, or the broker connection is down).")
+        identity = self._sends.get(contract_name)
+        if identity is None:
+            raise ValueError(f"{contract_name} is not declared for sending. Call sends('{contract_name}:<version>').")
+        queue = topology.command_queue_name(endpoint, identity.name)
+        with telemetry.publish_span(self._tracing, identity.name, identity.version, queue, command=True) as span:
+            return await self._publish(identity, payload, correlation_id, causation_id, span, endpoint)
+
     async def _publish(self, identity: ContractIdentity, payload: Any, correlation_id: str | None, causation_id: str | None,
-                       span: Any) -> uuid.UUID:
+                       span: Any, endpoint: str | None = None) -> uuid.UUID:
         contract = self._store.items[identity]
 
         # Validate exactly the JSON that will be sent.
@@ -540,21 +589,30 @@ class Messaging:
             headers["x-correlation-id"] = correlation_id
         if causation_id:
             headers["x-causation-id"] = causation_id
+        if endpoint is not None:
+            headers[H_MESSAGE_KIND] = "command"
+            headers[H_ENDPOINT] = endpoint
         telemetry.inject(self._tracing, headers)
         body = json.dumps(envelope, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         message = aio_pika.Message(body, content_type="application/json", message_id=str(message_id),
                                    delivery_mode=aio_pika.DeliveryMode.PERSISTENT, headers=headers)
         try:
-            exchange = await self._channel.get_exchange(topology.exchange_name(identity.name), ensure=False)
+            # A command goes to the default exchange, which routes by queue name; mandatory makes a missing queue come back.
+            exchange = (self._channel.default_exchange if endpoint is not None
+                        else await self._channel.get_exchange(topology.exchange_name(identity.name), ensure=False))
         except Exception as ex:  # noqa: BLE001 - nothing has been sent yet
             raise TransportUnavailableError(f"Publish failed before sending: {ex}") from ex
         if self._channel.is_closed:
             raise TransportUnavailableError("Cannot publish: the broker channel is closed (recovering); the message was not sent.")
         try:
             # CancelledError is deliberately not caught: before the send it means "not sent", after it "outcome unknown".
-            result = await exchange.publish(message, routing_key="", mandatory=self._fail_on_unroutable,
-                                            timeout=self._confirm_timeout)
+            result = await exchange.publish(
+                message, routing_key=topology.command_queue_name(endpoint, identity.name) if endpoint is not None else "",
+                mandatory=self._fail_on_unroutable or endpoint is not None, timeout=self._confirm_timeout)
         except aiormq.exceptions.PublishError as ex:
+            if endpoint is not None:
+                raise EndpointNotFoundError(endpoint, f"RabbitMQ returned the command for {identity}: endpoint '{endpoint}' does not exist "
+                                                      "(no worker of it has ever started), so it was not delivered.") from ex
             raise UnroutableMessageError(f"RabbitMQ accepted the message for {identity} but no queue is bound to its exchange "
                                          "(nobody is subscribed), so it was dropped.") from ex
         except aiormq.exceptions.DeliveryError as ex:
@@ -567,7 +625,10 @@ class Messaging:
         except (aiormq.exceptions.AMQPError, ConnectionError, OSError) as ex:
             raise PublishOutcomeUnknownError(f"The broker connection failed before the message for {identity} was confirmed: {ex}. "
                                              "It may or may not have been accepted.") from ex
-        if self._fail_on_unroutable and isinstance(result, DeliveredMessage):   # a basic.return instead of a plain ack
+        if (self._fail_on_unroutable or endpoint is not None) and isinstance(result, DeliveredMessage):   # a basic.return instead of a plain ack
+            if endpoint is not None:
+                raise EndpointNotFoundError(endpoint, f"RabbitMQ returned the command for {identity}: endpoint '{endpoint}' does not exist "
+                                                      "(no worker of it has ever started), so it was not delivered.")
             raise UnroutableMessageError(f"RabbitMQ accepted the message for {identity} but no queue is bound to its exchange "
                                          "(nobody is subscribed), so it was dropped.")
         log.info("Published message %s for contract %s", message_id, identity)

@@ -11,6 +11,8 @@ export const H = {
   correlationId: "x-correlation-id",
   causationId: "x-causation-id",
   source: "x-source",
+  messageKind: "x-message-kind", // "command" on a command, absent on events (docs/commands.md)
+  endpoint: "x-endpoint",
   retryCount: "x-retry-count",
   retryReason: "x-retry-reason",
   retryTimestamp: "x-retry-timestamp",

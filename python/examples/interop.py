@@ -2,6 +2,7 @@
 
   interop.py consume <application-name>   prints READY, then one 'RECEIVED <contract> <orderId> <source>' per message
   interop.py produce <source-name>        publishes one order-submitted and one order-cancelled, prints the order id
+  interop.py send <source-name> <endpoint> <order-id>   sends one orders.cancel-order command to the endpoint, prints {"orderId"} or {"error"}
   interop.py relay <application-name>     prints READY; for every order-submitted publishes an order-cancelled from inside the
                                           handler and prints this SDK's spans as 'SPAN <json>' lines (the trace proof)
 """
@@ -16,6 +17,7 @@ from polytransit import Messaging
 REGISTRY = os.environ.get("POLYTRANSIT_REGISTRY_URL", "http://localhost:5050")
 AMQP = os.environ.get("POLYTRANSIT_AMQP_URL", "amqp://guest:guest@localhost:5672/")
 SUBMITTED, CANCELLED = "orders.order-submitted:1.0", "orders.order-cancelled:1.0"
+CANCEL_ORDER = "orders.cancel-order:1.0"   # used as a command
 
 
 async def consume(app: str) -> None:
@@ -24,11 +26,28 @@ async def consume(app: str) -> None:
     async def on(ctx):
         print("RECEIVED", ctx.contract.name, ctx.payload["orderId"], ctx.source, flush=True)
 
+    async def on_command(ctx):
+        print("COMMAND", ctx.payload["orderId"], ctx.source, flush=True)
+
     m.consumes(SUBMITTED, on)
     m.consumes(CANCELLED, on)
+    m.handles(CANCEL_ORDER, on_command)
     async with m:
         print("READY", flush=True)
         await asyncio.Event().wait()
+
+
+async def send(source: str, endpoint: str, order_id: str) -> None:
+    from polytransit import EndpointNotFoundError
+
+    m = Messaging(source, registry_url=REGISTRY, amqp_url=AMQP)
+    m.sends(CANCEL_ORDER)
+    async with m:
+        try:
+            await m.send("orders.cancel-order", endpoint, {"orderId": order_id, "reason": "interop"})
+            print(json.dumps({"orderId": order_id}), flush=True)
+        except EndpointNotFoundError:
+            print(json.dumps({"error": "EndpointNotFound"}), flush=True)
 
 
 async def relay(app: str) -> None:
@@ -78,4 +97,7 @@ async def produce(source: str) -> None:
 
 if __name__ == "__main__":
     mode, name = sys.argv[1], sys.argv[2]
-    asyncio.run({"consume": consume, "relay": relay}.get(mode, produce)(name))
+    if mode == "send":
+        asyncio.run(send(name, sys.argv[3], sys.argv[4]))
+    else:
+        asyncio.run({"consume": consume, "relay": relay}.get(mode, produce)(name))

@@ -1,15 +1,17 @@
 // Tiny CLI used by the cross-language interop matrix (interop/run.py). Requires `npm run build`.
 //   interop.mjs consume <application-name>   prints READY, then one 'RECEIVED <contract> <orderId> <source>' per message
 //   interop.mjs produce <source-name>        publishes one order-submitted and one order-cancelled, prints the order id
+//   interop.mjs send <source-name> <endpoint> <order-id>   sends one orders.cancel-order command to the endpoint, prints {"orderId"} or {"error"}
 //   interop.mjs trace <application-name>     prints READY; consumes order-cancelled and prints this SDK's spans as 'SPAN <json>' lines
 import { randomUUID } from "node:crypto";
-import { Messaging } from "../dist/index.js";
+import { EndpointNotFoundError, Messaging } from "../dist/index.js";
 
 const registryUrl = process.env.POLYTRANSIT_REGISTRY_URL ?? "http://localhost:5050";
 const amqpUrl = process.env.POLYTRANSIT_AMQP_URL ?? "amqp://guest:guest@localhost:5672/";
 const SUBMITTED = "orders.order-submitted:1.0";
 const CANCELLED = "orders.order-cancelled:1.0";
-const [mode, name] = process.argv.slice(2);
+const CANCEL_ORDER = "orders.cancel-order:1.0"; // used as a command
+const [mode, name, endpoint, orderIdArg] = process.argv.slice(2);
 
 if (mode === "trace") {
   const { context, trace } = await import("@opentelemetry/api");
@@ -44,9 +46,21 @@ if (mode === "trace") {
   const on = (ctx) => console.log("RECEIVED", ctx.contract.name, ctx.payload.orderId, ctx.source);
   m.consumes(SUBMITTED, on);
   m.consumes(CANCELLED, on);
+  m.handles(CANCEL_ORDER, (ctx) => console.log("COMMAND", ctx.payload.orderId, ctx.source));
   await m.start();
   console.log("READY");
   process.on("SIGTERM", async () => { await m.stop(); process.exit(0); });
+} else if (mode === "send") {
+  m.sends(CANCEL_ORDER);
+  await m.start();
+  try {
+    await m.send("orders.cancel-order", endpoint, { orderId: orderIdArg, reason: "interop" });
+    console.log(JSON.stringify({ orderId: orderIdArg }));
+  } catch (e) {
+    if (!(e instanceof EndpointNotFoundError)) throw e;
+    console.log(JSON.stringify({ error: "EndpointNotFound" }));
+  }
+  await m.stop();
 } else {
   m.publishes(SUBMITTED);
   m.publishes(CANCELLED);

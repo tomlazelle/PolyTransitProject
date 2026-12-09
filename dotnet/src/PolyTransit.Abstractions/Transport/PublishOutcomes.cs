@@ -8,6 +8,7 @@ namespace PolyTransit.Transport;
 //   TransportUnavailableException           not sent (broker connection is down); safe to retry, no duplicate risk
 //   PublishRejectedException                sent, broker refused it (nack); not confirmed
 //   UnroutableMessageException              confirmed, but no queue was bound (only when FailOnUnroutable is on)
+//   EndpointNotFoundException               a command to an endpoint that does not exist (always an error for commands)
 //   PublishOutcomeUnknownException          sent, but no confirm arrived (timeout / connection lost); may or may not exist
 //   OperationCanceledException              before the send: not sent. While waiting for the confirm: outcome unknown.
 
@@ -18,7 +19,16 @@ public sealed class PublishRejectedException(string message) : Exception(message
 /// The broker confirmed the message but routed it to no queue (nobody is subscribed to the contract) and the transport is
 /// configured to treat that as an error. The message was dropped by the broker.
 /// </summary>
-public sealed class UnroutableMessageException(string message) : Exception(message);
+public class UnroutableMessageException(string message) : Exception(message);
+
+/// <summary>
+/// A command was sent to an endpoint whose command queue does not exist (no worker of that application has ever started), so the broker
+/// returned it. Always raised for commands; nothing was delivered (docs/commands.md).
+/// </summary>
+public sealed class EndpointNotFoundException(string endpoint, string message) : UnroutableMessageException(message)
+{
+    public string Endpoint { get; } = endpoint;
+}
 
 /// <summary>
 /// The message was sent but the broker's answer never arrived (confirm timeout, or the connection/channel was lost

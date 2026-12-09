@@ -11,6 +11,7 @@ builder.Services.AddMessaging(builder.Configuration.GetSection("Messaging"), opt
     options.UseRabbitMq();
     options.AddConsumer<OrderSubmitted, OrderSubmittedConsumer>();
     options.AddConsumer<OrderCancelled, OrderCancelledConsumer>();
+    options.AddCommandHandler<CancelOrderCommand, CancelOrderHandler>();
 });
 
 await builder.Build().RunAsync();

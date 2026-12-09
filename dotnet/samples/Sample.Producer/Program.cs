@@ -36,6 +36,7 @@ builder.Services.AddMessaging(builder.Configuration.GetSection("Messaging"), opt
     options.UseRabbitMq();
     options.AddPublisher<OrderSubmitted>();
     options.AddPublisher<OrderCancelled>();
+    options.AddCommandSender<CancelOrderCommand>();
 });
 
 builder.Services.AddHealthChecks().AddMessaging();
@@ -95,8 +96,38 @@ app.MapPost("/orders/{orderId:guid}/cancel", async (Guid orderId, CancelOrder re
     }
 });
 
+// POST /commands/cancel-order {"endpoint": "sample-consumer", "orderId": "...", "reason": "..."}  -> sent to that endpoint only
+// An endpoint nobody has ever started answers 404 (EndpointNotFoundException); commands never vanish silently. See docs/commands.md.
+app.MapPost("/commands/cancel-order", async (SendCancelOrder request, ICommandSender sender, CancellationToken ct) =>
+{
+    var command = new CancelOrderCommand(request.OrderId ?? Guid.NewGuid(), request.Reason ?? "requested");
+    try
+    {
+        await sender.SendAsync(request.Endpoint ?? string.Empty, command, ct);
+        return Results.Accepted(value: command);
+    }
+    catch (ArgumentException ex)
+    {
+        return Results.BadRequest(new { error = ex.Message });
+    }
+    catch (EndpointNotFoundException ex)
+    {
+        return Results.NotFound(new { endpoint = ex.Endpoint, error = ex.Message });
+    }
+    catch (TransportUnavailableException ex)
+    {
+        return Results.Problem(ex.Message, statusCode: StatusCodes.Status503ServiceUnavailable);
+    }
+    catch (ContractValidationException ex)
+    {
+        return Results.UnprocessableEntity(new { contract = ex.Contract.ToString(), errors = ex.Errors.Select(e => new { e.Path, e.Message }) });
+    }
+});
+
 app.Run();
 
 public sealed record CreateOrder(decimal Total);
 
 public sealed record CancelOrder(string? Reason);
+
+public sealed record SendCancelOrder(string? Endpoint, Guid? OrderId, string? Reason);

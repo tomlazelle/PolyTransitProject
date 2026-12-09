@@ -5,7 +5,7 @@ import { ContractIdentity, SchemaValidator, type Contract } from "./contracts.js
 import { H, PROTOCOL_VERSION } from "./envelope.js";
 import {
   ContractValidationError, PublishOutcomeUnknownError, PublishRejectedError, StartupError, TransportUnavailableError,
-  UnroutableMessageError,
+  UnroutableMessageError, EndpointNotFoundError,
 } from "./errors.js";
 import { ConsumerPipeline, readRetryCount, type AcceptedVersions, type Handler } from "./pipeline.js";
 import { ContractStore, type RefreshResult } from "./refresh.js";
@@ -105,6 +105,8 @@ export class Messaging {
   private readonly log: Logger;
   private readonly pubs = new Map<string, ContractIdentity>();
   private readonly cons: { identity: ContractIdentity; handler: Handler }[] = [];
+  private readonly sendsMap = new Map<string, ContractIdentity>();
+  private readonly commandHandlers: { identity: ContractIdentity; handler: Handler }[] = [];
   private readonly store: ContractStore;
   /** Extra versions a consumer was explicitly configured to accept, by contract name. */
   private readonly accepts = new Map<string, ContractIdentity[]>();
@@ -160,6 +162,27 @@ export class Messaging {
     this.pubs.set(id.name, id);
   }
 
+  /** Declare a contract this application sends as a command to a named endpoint with `send` (docs/commands.md). */
+  sends(contract: string): void {
+    const id = ContractIdentity.parse(contract);
+    const existing = this.sendsMap.get(id.name);
+    if (existing && !existing.equals(id)) throw new Error(`${id.name} is already registered for sending as version ${existing.version}.`);
+    this.sendsMap.set(id.name, id);
+  }
+
+  /**
+   * Handle `name:version` commands addressed to this application. Workers sharing `applicationName` compete: each command is processed
+   * by one of them. A contract is an event consumer or a command handler in one application, not both.
+   */
+  handles(contract: string, handler: Handler): void {
+    const id = ContractIdentity.parse(contract);
+    if (!topology.validEndpoint(this.o.applicationName))
+      throw new Error(`applicationName '${this.o.applicationName}' is not a valid endpoint name: use 1-128 ASCII letters, digits, '.', '_' or '-', starting with a letter or digit.`);
+    if (this.commandHandlers.some((c) => c.identity.name === id.name)) throw new Error(`${id.name} already has a command handler in this application.`);
+    if (this.cons.some((c) => c.identity.name === id.name)) throw new Error(`${id.name} is already consumed as an event in this application; use one.`);
+    this.commandHandlers.push({ identity: id, handler });
+  }
+
   /**
    * Consume `name:version`. `acceptVersions` lists other versions of the same contract the handler also accepts, e.g. `["1.1"]`: they
    * are loaded from the registry when they exist, and picked up later (refresh, notification) when they do not yet. A version that is
@@ -168,6 +191,7 @@ export class Messaging {
   consumes(contract: string, handler: Handler, options: { acceptVersions?: string[] } = {}): void {
     const id = ContractIdentity.parse(contract);
     if (this.cons.some((c) => c.identity.name === id.name)) throw new Error(`${id.name} already has a consumer in this application.`);
+    if (this.commandHandlers.some((c) => c.identity.name === id.name)) throw new Error(`${id.name} is already handled as a command in this application; use one.`);
     const extra = (options.acceptVersions ?? []).map((v) => new ContractIdentity(id.name, v));
     if (extra.some((e) => e.equals(id))) throw new Error(`${id} is already the consumed version; acceptVersions lists the other versions.`);
     this.cons.push({ identity: id, handler });
@@ -176,7 +200,7 @@ export class Messaging {
 
   private wanted(): ContractIdentity[] {
     const all = new Map<string, ContractIdentity>();
-    for (const id of [...this.pubs.values(), ...this.cons.map((c) => c.identity), ...[...this.accepts.values()].flat()]) all.set(id.toString(), id);
+    for (const id of [...this.pubs.values(), ...this.sendsMap.values(), ...this.cons.map((c) => c.identity), ...this.commandHandlers.map((c) => c.identity), ...[...this.accepts.values()].flat()]) all.set(id.toString(), id);
     return [...all.values()].sort((a, b) => a.toString().localeCompare(b.toString()));
   }
 
@@ -233,7 +257,7 @@ export class Messaging {
   }
 
   private async startOnce(): Promise<void> {
-    const required = new Set([...this.pubs.values(), ...this.cons.map((c) => c.identity)].map((i) => i.toString())); // failing to load these fails startup
+    const required = new Set([...this.pubs.values(), ...this.sendsMap.values(), ...this.cons.map((c) => c.identity), ...this.commandHandlers.map((c) => c.identity)].map((i) => i.toString())); // failing to load these fails startup
     const extras = new Set([...this.accepts.values()].flat().map((i) => i.toString()));
     const wanted = new Map<string, ContractIdentity>();
     for (const id of this.wanted()) wanted.set(id.toString(), id);
@@ -303,6 +327,7 @@ export class Messaging {
     for (const id of this.pubs.values()) await ch.assertExchange(topology.exchangeName(id.name), "fanout", { durable: true });
     this.consumerTags.length = 0;
     for (const { identity, handler } of this.cons) await this.startConsumer(ch, identity, handler);
+    for (const { identity, handler } of this.commandHandlers) await this.startConsumer(ch, identity, handler, true);
     this.channel = ch;
     if (this.notifyHandler || this.o.refreshOnNotification) {
       await this.startNotifications(model as any);
@@ -408,12 +433,13 @@ export class Messaging {
   private readonly schedule: RetrySchedule;
   private readonly inboxGuard: InboxGuard | undefined;
 
-  private async startConsumer(ch: ConfirmChannel, identity: ContractIdentity, handler: Handler): Promise<void> {
+  private async startConsumer(ch: ConfirmChannel, identity: ContractIdentity, handler: Handler, command = false): Promise<void> {
     const exchange = topology.exchangeName(identity.name);
-    const queue = topology.queueName(this.o.applicationName, identity.name);
-    await ch.assertExchange(exchange, "fanout", { durable: true });
+    // A command handler consumes its own queue, bound to nothing: it never sees events of the same contract (docs/commands.md).
+    const queue = command ? topology.commandQueueName(this.o.applicationName, identity.name) : topology.queueName(this.o.applicationName, identity.name);
+    if (!command) await ch.assertExchange(exchange, "fanout", { durable: true });
     for (const q of [queue, topology.invalidQueueName(queue), topology.errorQueueName(queue)]) await ch.assertQueue(q, { durable: true });
-    await ch.bindQueue(queue, exchange, "");
+    if (!command) await ch.bindQueue(queue, exchange, "");
     // One uniform-TTL wait queue per retry delay; expiry dead-letters back to the consumer queue (docs/adr/001).
     for (const delayMs of this.schedule.tiers()) {
       await ch.assertQueue(topology.retryQueueName(queue, delayMs), {
@@ -575,9 +601,28 @@ export class Messaging {
       this.publishNow(ch, identity, payload, opts, span));
   }
 
+  /**
+   * Send `payload` as a command to the logical `endpoint` (the receiving application's name): exactly one of its workers processes it.
+   * Validated locally like `publish`; throws `EndpointNotFoundError` when the endpoint does not exist (docs/commands.md). Every other
+   * outcome is publish's. Returns the messageId.
+   */
+  async send(
+    contractName: string, endpoint: string, payload: unknown, opts: { correlationId?: string; causationId?: string; signal?: AbortSignal } = {},
+  ): Promise<string> {
+    if (!topology.validEndpoint(endpoint))
+      throw new Error(`'${String(endpoint)}' is not a valid endpoint name: use 1-128 ASCII letters, digits, '.', '_' or '-', starting with a letter or digit.`);
+    const ch = this.channel;
+    if (!this.isReady || !ch) throw new TransportUnavailableError("Cannot send: messaging is not ready (not started, or the broker connection is down).");
+    const identity = this.sendsMap.get(contractName);
+    if (!identity) throw new Error(`${contractName} is not declared for sending. Call sends('${contractName}:<version>').`);
+    return telemetry.withPublishSpan(this.o.tracing, identity, topology.commandQueueName(endpoint, identity.name), (span) =>
+      this.publishNow(ch, identity, payload, opts, span, endpoint), true);
+  }
+
   private async publishNow(
     ch: ConfirmChannel, identity: ContractIdentity, payload: unknown,
     opts: { correlationId?: string; causationId?: string; signal?: AbortSignal }, span: Parameters<typeof telemetry.describePublish>[0],
+    endpoint?: string,
   ): Promise<string> {
     // Validate exactly the JSON that will be sent.
     const payloadJson = JSON.stringify(payload);
@@ -603,22 +648,29 @@ export class Messaging {
     };
     if (correlationId) headers[H.correlationId] = correlationId;
     if (causationId) headers[H.causationId] = causationId;
+    if (endpoint !== undefined) {
+      headers[H.messageKind] = "command";
+      headers[H.endpoint] = endpoint;
+    }
     telemetry.inject(this.o.tracing, headers);
 
     opts.signal?.throwIfAborted();   // aborted before the send: nothing was sent
-    const mandatory = this.o.failOnUnroutable;
-    const exchange = topology.exchangeName(identity.name);
+    // A command goes to the default exchange, which routes by queue name; mandatory makes a missing queue come back.
+    const mandatory = this.o.failOnUnroutable || endpoint !== undefined;
+    const exchange = endpoint !== undefined ? "" : topology.exchangeName(identity.name);
+    const routingKey = endpoint !== undefined ? topology.commandQueueName(endpoint, identity.name) : "";
     const content = Buffer.from(JSON.stringify(envelope), "utf8");
     const transferId = randomUUID();
     const props = { contentType: "application/json", messageId, correlationId: transferId, persistent: true, headers, mandatory };
 
+    let returnedByBroker = false;
     let timer: NodeJS.Timeout | undefined;
     let onAbort: (() => void) | undefined;
     try {
       await new Promise<void>((resolve, reject) => {
         try {
           // Throws synchronously if the channel is closed: nothing was sent.
-          ch.publish(exchange, "", content, props, (err) => (err ? reject(err) : resolve()));
+          ch.publish(exchange, routingKey, content, props, (err) => (err ? reject(err) : resolve()));
         } catch (ex) {
           reject(new TransportUnavailableError(`Cannot publish: ${(ex as Error).message}; the message was not sent.`, { cause: ex }));
           return;
@@ -646,12 +698,19 @@ export class Messaging {
     } finally {
       clearTimeout(timer);
       if (onAbort) opts.signal?.removeEventListener("abort", onAbort);
+      // A basic.return followed by a timeout, nack or cancel must not leave its entry behind.
+      returnedByBroker = mandatory && this.returned.delete(transferId);
     }
-    if (mandatory && this.returned.delete(transferId))
+    if (returnedByBroker) {
+      if (endpoint !== undefined)
+        throw new EndpointNotFoundError(
+          endpoint, `RabbitMQ returned the command for ${identity}: endpoint '${endpoint}' does not exist (no worker of it has ever started), so it was not delivered.`,
+        );
       throw new UnroutableMessageError(
         `RabbitMQ accepted the message for ${identity} but no queue is bound to its exchange (nobody is subscribed), so it was dropped.`,
       );
-    this.log.info(`Published message ${messageId} for contract ${identity}`);
+    }
+    this.log.info(`${endpoint !== undefined ? `Sent command to ${endpoint}:` : "Published"} message ${messageId} for contract ${identity}`);
     return messageId;
   }
 }

@@ -33,7 +33,7 @@ public sealed class FakeEndpointFactory : PolyTransit.Client.Consuming.IConsumer
         [new ConsumerEndpoint(new ContractIdentity("orders.order-submitted", "1.0"), new NoopHandler())];
 }
 
-public sealed class FakeTransport : IMessageTransport, IConsumerTransport, ITransportStatus
+public sealed class FakeTransport : ICommandTransport, IConsumerTransport, ITransportStatus
 {
     public bool Connected { get; set; } = true;
     public bool IsConnected => Connected;

@@ -140,18 +140,18 @@ def _span(name: str, kind: Any, context: Any = None) -> Iterator[Any]:
         _safe(cm.__exit__, None, None, None)
 
 
-def publish_span(enabled: bool, name: str, version: str, exchange: str) -> contextlib.AbstractContextManager[Any]:
+def publish_span(enabled: bool, name: str, version: str, destination: str, command: bool = False) -> contextlib.AbstractContextManager[Any]:
     if not enabled or _trace is None:
         return contextlib.nullcontext(None)
-    return _publish(name, version, exchange)
+    return _publish(name, version, destination, command)
 
 
 @contextlib.contextmanager
-def _publish(name: str, version: str, exchange: str) -> Iterator[Any]:
-    with _span(f"{name} publish", _SpanKind.PRODUCER) as span:
+def _publish(name: str, version: str, destination: str, command: bool) -> Iterator[Any]:
+    with _span(f"{name} {'send' if command else 'publish'}", _SpanKind.PRODUCER) as span:
         _attr(span, SYSTEM, "rabbitmq")
         _attr(span, OPERATION_TYPE, "send")
-        _attr(span, DESTINATION_NAME, exchange)
+        _attr(span, DESTINATION_NAME, destination)
         _attr(span, CONTRACT_NAME, name)
         _attr(span, CONTRACT_VERSION, version)
         yield span
