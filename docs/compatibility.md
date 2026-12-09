@@ -27,8 +27,9 @@ one of three verdicts:
   change is safe. When compatibility is enforced, `indeterminate` blocks publication just like `incompatible`, so a
   maintainer must review it, or publish with the mode relaxed for that contract.
 
-A finding that would be `incompatible` but sits beside constraints the checker cannot evaluate (an `enum` on the previous
-side, or an unsupported keyword) is downgraded to `indeterminate`.
+A finding that would be `incompatible` but sits beside constraints the checker cannot evaluate on the previous side (an `enum` or
+`const`, a `pattern` or `format`, or an unsupported keyword, in the same schema or an enclosing one) is downgraded to
+`indeterminate`: those constraints might exclude the counterexample.
 
 ## Supported subset
 
@@ -38,12 +39,16 @@ Compared precisely: `type` (including unions and `integer` ⊆ `number`), `enum`
 `additionalProperties` (boolean or schema), and `items` (single schema). `pattern` and `format`: identical is fine, added is
 incompatible, changed is `indeterminate` (regular-expression and format inclusion are not decided).
 
-Ignored (annotations): `$schema`, `$id`, `$comment`, `$defs`, `title`, `description`, `examples`, `default`, `deprecated`,
+Keywords only apply to the instance types the previous schema can accept (a `minimum` on a string schema is ignored, as in JSON Schema).
+
+Ignored (annotations): `$schema`, `$id`, `$comment`, `title`, `description`, `examples`, `default`, `deprecated`,
 `readOnly`, `writeOnly`.
 
-Everything else (`$ref`, `allOf`, `anyOf`, `oneOf`, `not`, `if/then/else`, `patternProperties`, `prefixItems`, `contains`,
-`dependent*`, `unevaluated*`, ...) is outside the subset: if it is identical on both sides it is fine, otherwise the verdict is
-`indeterminate`. Numbers are compared as IEEE doubles.
+Everything else (`$ref`, `$defs`, `allOf`, `anyOf`, `oneOf`, `not`, `if/then/else`, `patternProperties`, `prefixItems`,
+`contains`, `dependent*`, `unevaluated*`, ...) is outside the subset. Such a keyword's meaning depends on its sibling keywords and
+on definitions elsewhere in the schema, so identical text is not enough: whenever a schema that carries one of these keywords
+(on either side) differs in any way, the verdict is `indeterminate`. Numbers are compared exactly as decimals; a number outside
+the decimal range (about 7.9e28) is `indeterminate`.
 
 Because contract objects are usually open, note what this means in practice: adding a typed optional property to an object
 that allows additional properties is **not** backward compatible (`type-narrowed`), since an old message could already carry that
@@ -57,8 +62,7 @@ property with another type. Close the object (`additionalProperties: false`) or 
 { "schema": { }, "against": "1.0", "mode": "backward" }
 ```
 
-`against` defaults to the latest published version; `mode` defaults to the registry's configured mode (or `backward` if that is
-`none`). Responses: `200` with the report below, `404` when there is nothing to compare with, `400` for an invalid schema or mode.
+`against` defaults to the latest published version; `mode` defaults, when omitted, to the contract's configured mode (or `backward` if that is `none`); an explicit `"mode": "none"` checks nothing. Responses: `200` with the report below, `404` when there is nothing to compare with, `400` for an invalid schema or mode.
 
 ```json
 { "mode": "backward", "against": "1.0", "verdict": "incompatible",
@@ -81,7 +85,8 @@ Set in the registry's configuration (default `none`, so nothing changes until yo
 { "Compatibility": { "Mode": "backward", "Contracts": { "orders.order-submitted": "full", "scratch.experiment": "none" } } }
 ```
 
-(Environment: `Compatibility__Mode=backward`.) When a **new** version is registered, it is compared with the highest earlier
+(Environment: `Compatibility__Mode=backward`.) A value that is not `none`, `backward`, `forward` or `full` fails registry
+startup rather than silently disabling enforcement. When a **new** version is registered, it is compared with the highest earlier
 version of the same contract; a contract's first version is not checked. A failing registration returns `409` with a structured
 body and nothing is stored:
 
@@ -91,7 +96,9 @@ body and nothing is stored:
   "compatibility": { "mode": "backward", "against": "1.0", "verdict": "incompatible", "findings": [ ] } }
 ```
 
-Registering identical content again stays idempotent. Seeding (`Seeding:Directory`) uses the same path, so an incompatible
+Versions that are numerically equal but spelled differently (`1.0` and `1.0.0`) are rejected, so there is one predecessor chain.
+Registrations are serialized in the registry process (its SQLite store is single-node), so concurrent versions are each checked
+against the true latest one. Registering identical content again stays idempotent. Seeding (`Seeding:Directory`) uses the same path, in numeric version order (`1.9` before `1.10`), so an incompatible
 file fails registry startup with the findings, which fails a CI run that seeds a registry. A command-line check for pipelines is
 [PT-205](ROADMAP.md).
 

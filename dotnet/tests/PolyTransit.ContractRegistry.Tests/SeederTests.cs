@@ -71,6 +71,20 @@ public sealed class SeederTests : IDisposable
     }
 
     [Fact]
+    public async Task Versions_are_seeded_in_numeric_order_so_1_10_is_checked_against_1_9()
+    {
+        Write("orders/order-submitted/1.9.json", """{"type":"object","required":["a"]}""");
+        Write("orders/order-submitted/1.10.json", """{"type":"object","required":["a","b"]}""");
+        var config = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?> { ["Compatibility:Mode"] = "backward" }).Build();
+        var seeder = new ContractSeeder(new ContractService(_repo, new JsonSchemaNetSchemaValidator(),
+            new PolyTransit.ContractRegistry.Api.Compatibility.CompatibilityPolicy(config)), NullLogger<ContractSeeder>.Instance);
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => seeder.SeedAsync(_root, default));
+        Assert.Contains("orders.order-submitted:1.10", ex.Message);
+    }
+
+    [Fact]
     public async Task Invalid_schema_file_fails_naming_the_file()
     {
         Write("orders/bad/1.0.json", """{"type":"not-a-type"}""");

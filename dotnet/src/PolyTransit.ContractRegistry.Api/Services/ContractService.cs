@@ -49,9 +49,21 @@ public sealed class ContractService(
         var candidate = new ContractDefinition(
             identity, request.SchemaType!, request.SchemaVersion!, schema, SchemaHasher.Hash(schema));
 
+        // Registering is serialized so the predecessor chosen for the compatibility check is still the latest at insert time.
+        // (The registry's SQLite store is single-node, so an in-process lock is the boundary.)
+        await _registerLock.WaitAsync(ct);
+        try
+        {
         var existing = await repository.GetAsync(identity, ct);
         if (existing is not null)
             return Existing(existing, candidate);
+
+        var alias = (await repository.GetAllAsync(ct)).FirstOrDefault(c =>
+            c.Identity.Name == identity.Name && c.Identity.Version != identity.Version
+            && CompatibilityChecker.CompareVersions(c.Identity.Version, identity.Version) == 0);
+        if (alias is not null)
+            return new RegisterResult(RegisterOutcome.Invalid,
+                Errors: [$"version {identity.Version} is numerically equal to the existing {alias.Identity}; use one spelling."]);
 
         // Enforced compatibility: against the highest earlier version of the same contract.
         var mode = policy.ModeFor(identity.Name);
@@ -81,7 +93,11 @@ public sealed class ContractService(
             var winner = await repository.GetAsync(identity, ct);
             return winner is null ? throw new InvalidOperationException("Duplicate reported but not found.") : Existing(winner, candidate);
         }
+        }
+        finally { _registerLock.Release(); }
     }
+
+    private readonly SemaphoreSlim _registerLock = new(1, 1);
 
     // Identical content is idempotent (seeding can be re-run); different content is a conflict.
     private static RegisterResult Existing(ContractDefinition existing, ContractDefinition candidate) =>
@@ -113,8 +129,9 @@ public sealed class ContractService(
             basis = versions.FirstOrDefault(c => c.Identity.Version == against);
         if (basis is null) return (null, [], true);
 
+        // Asked for "none": nothing to check. Mode omitted: the contract's configured mode, or backward when that is none.
         var effective = mode ?? policy.ModeFor(name);
-        if (effective == CompatibilityMode.None) effective = CompatibilityMode.Backward;
+        if (mode is null && effective == CompatibilityMode.None) effective = CompatibilityMode.Backward;
         return (CompatibilityChecker.Check(effective, basis.Identity.Version, basis.Schema, candidate!.Value), [], false);
     }
 }

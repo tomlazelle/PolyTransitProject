@@ -63,6 +63,7 @@ public class CompatibilityVectorTests
     }
 
     [Theory]
+    [InlineData("2147483648.0", "2147483649.0", -1)]
     [InlineData("1.0", "1.1", -1)]
     [InlineData("1.9", "1.10", -1)]
     [InlineData("2", "1.99", 1)]
@@ -180,6 +181,45 @@ public class CompatibilityApiTests
         Assert.Equal(HttpStatusCode.Created, (await client.PostAsync("/contracts", Register("shop.free", "1.0", V1))).StatusCode);
         Assert.Equal(HttpStatusCode.Created, (await client.PostAsync("/contracts", Register("shop.free", "2.0", V2Breaking))).StatusCode);
         Assert.Equal(HttpStatusCode.Conflict, (await client.PostAsync("/contracts", Register("shop.order", "2.0", V2Breaking))).StatusCode);
+    }
+
+    [Fact]
+    public async Task Explicit_none_mode_checks_nothing_but_an_omitted_mode_defaults()
+    {
+        using var factory = new Factory("none");
+        var client = factory.CreateClient();
+        await client.PostAsync("/contracts", Register("shop.order", "1.0", V1));
+        var body = JsonDocument.Parse(V2Breaking).RootElement;
+
+        var none = await (await client.PostAsJsonAsync("/contracts/shop.order/compatibility", new { schema = body, mode = "none" }))
+            .Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("compatible", none.GetProperty("verdict").GetString());
+        var omitted = await (await client.PostAsJsonAsync("/contracts/shop.order/compatibility", new { schema = body }))
+            .Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("incompatible", omitted.GetProperty("verdict").GetString());
+    }
+
+    [Fact]
+    public async Task Numerically_equal_version_spellings_are_rejected()
+    {
+        using var factory = new Factory("backward");
+        var client = factory.CreateClient();
+        await client.PostAsync("/contracts", Register("shop.order", "1.0", V1));
+        var alias = await client.PostAsync("/contracts", Register("shop.order", "1.0.0", V2Breaking));
+        Assert.Equal(HttpStatusCode.BadRequest, alias.StatusCode);
+        Assert.Contains("numerically equal", await alias.Content.ReadAsStringAsync());
+    }
+
+    [Theory]
+    [InlineData("backwards")]
+    [InlineData("strict")]
+    public void An_invalid_configured_mode_fails_startup(string value)
+    {
+        var global = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["Compatibility:Mode"] = value }).Build();
+        Assert.Contains("not a compatibility mode", Assert.Throws<InvalidOperationException>(() => new CompatibilityPolicy(global)).Message);
+        var perContract = new ConfigurationBuilder().AddInMemoryCollection(
+            new Dictionary<string, string?> { ["Compatibility:Contracts:shop.order"] = value }).Build();
+        Assert.Throws<InvalidOperationException>(() => new CompatibilityPolicy(perContract));
     }
 
     [Fact]

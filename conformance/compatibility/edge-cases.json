@@ -1,0 +1,214 @@
+{
+ "description": "Compatibility vectors: edge cases from review",
+ "cases": [
+  {
+   "name": "a changed definition behind an unchanged $ref is not decided",
+   "mode": "backward",
+   "previous": {
+    "type": "object",
+    "properties": {
+     "s": {
+      "$ref": "#/$defs/x"
+     }
+    },
+    "$defs": {
+     "x": {
+      "type": "string"
+     }
+    }
+   },
+   "candidate": {
+    "type": "object",
+    "properties": {
+     "s": {
+      "$ref": "#/$defs/x"
+     }
+    },
+    "$defs": {
+     "x": {
+      "type": "number"
+     }
+    }
+   },
+   "expect": {
+    "verdict": "indeterminate",
+    "codes": [
+     "unsupported-keyword"
+    ]
+   }
+  },
+  {
+   "name": "unevaluatedProperties depends on sibling properties",
+   "mode": "backward",
+   "previous": {
+    "properties": {
+     "x": true
+    },
+    "unevaluatedProperties": false
+   },
+   "candidate": {
+    "unevaluatedProperties": false
+   },
+   "expect": {
+    "verdict": "indeterminate",
+    "codes": [
+     "unsupported-keyword"
+    ]
+   }
+  },
+  {
+   "name": "const and enum apply together",
+   "mode": "backward",
+   "previous": {
+    "const": "a"
+   },
+   "candidate": {
+    "const": "a",
+    "enum": [
+     "b"
+    ]
+   },
+   "expect": {
+    "verdict": "incompatible",
+    "codes": [
+     "enum-narrowed"
+    ]
+   }
+  },
+  {
+   "name": "numbers beyond double precision are different values",
+   "mode": "backward",
+   "previous": {
+    "const": 9007199254740992
+   },
+   "candidate": {
+    "const": 9007199254740993
+   },
+   "expect": {
+    "verdict": "incompatible",
+    "codes": [
+     "enum-narrowed"
+    ]
+   }
+  },
+  {
+   "name": "a pattern on the previous side may already exclude the counterexample",
+   "mode": "backward",
+   "previous": {
+    "type": "string",
+    "pattern": "^a+$"
+   },
+   "candidate": {
+    "type": "string",
+    "pattern": "^a+$",
+    "minLength": 1
+   },
+   "expect": {
+    "verdict": "indeterminate",
+    "codes": [
+     "minLength-raised"
+    ]
+   }
+  },
+  {
+   "name": "keywords for other types are ignored",
+   "mode": "full",
+   "previous": {
+    "type": "string"
+   },
+   "candidate": {
+    "type": "string",
+    "minimum": 0,
+    "required": [
+     "x"
+    ],
+    "minItems": 3
+   },
+   "expect": {
+    "verdict": "compatible",
+    "codes": []
+   }
+  },
+  {
+   "name": "uncertainty reaches child schemas",
+   "mode": "backward",
+   "previous": {
+    "type": "object",
+    "enum": [
+     {}
+    ],
+    "properties": {
+     "x": {
+      "type": "string"
+     }
+    }
+   },
+   "candidate": {
+    "type": "object",
+    "enum": [
+     {}
+    ],
+    "properties": {
+     "x": {
+      "type": "number"
+     }
+    }
+   },
+   "expect": {
+    "verdict": "indeterminate",
+    "codes": [
+     "type-narrowed"
+    ]
+   }
+  },
+  {
+   "name": "enum values of an excluded type are not counterexamples",
+   "mode": "backward",
+   "previous": {
+    "type": "string",
+    "enum": [
+     "a",
+     1
+    ]
+   },
+   "candidate": {
+    "type": "string",
+    "enum": [
+     "a"
+    ]
+   },
+   "expect": {
+    "verdict": "compatible",
+    "codes": []
+   }
+  },
+  {
+   "name": "an enum beside unsupported keywords is not decided",
+   "mode": "backward",
+   "previous": {
+    "allOf": [
+     {
+      "const": "a"
+     }
+    ]
+   },
+   "candidate": {
+    "allOf": [
+     {
+      "const": "a"
+     }
+    ],
+    "enum": [
+     "a"
+    ]
+   },
+   "expect": {
+    "verdict": "indeterminate",
+    "codes": [
+     "enum-added",
+     "unsupported-keyword"
+    ]
+   }
+  }
+ ]
+}

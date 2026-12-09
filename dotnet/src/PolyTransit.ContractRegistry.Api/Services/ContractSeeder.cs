@@ -15,17 +15,23 @@ public sealed class ContractSeeder(ContractService service, ILogger<ContractSeed
         if (!Directory.Exists(root))
             throw new DirectoryNotFoundException($"Contract seed directory '{root}' does not exist.");
 
-        var count = 0;
-        foreach (var file in Directory.EnumerateFiles(root, "*.json", SearchOption.AllDirectories).Order())
+        // Each contract is seeded in numeric version order (1.9 before 1.10) so compatibility is judged against the true predecessor.
+        var entries = new List<(string File, string Relative, string Name, string Version)>();
+        foreach (var file in Directory.EnumerateFiles(root, "*.json", SearchOption.AllDirectories))
         {
             var relative = Path.GetRelativePath(root, file);
             var segments = relative.Split(Path.DirectorySeparatorChar);
             if (segments.Length < 3)
                 throw new InvalidOperationException(
                     $"Seed file '{relative}' must be at <domain>/<message-name>/<version>.json.");
+            entries.Add((file, relative, string.Join('.', segments[..^1]), Path.GetFileNameWithoutExtension(segments[^1])));
+        }
+        var ordered = entries.OrderBy(e => e.Name, StringComparer.Ordinal)
+            .ThenBy(e => e.Version, Comparer<string>.Create(SafeCompare)).ThenBy(e => e.Version, StringComparer.Ordinal);
 
-            var name = string.Join('.', segments[..^1]);
-            var version = Path.GetFileNameWithoutExtension(segments[^1]);
+        var count = 0;
+        foreach (var (file, relative, name, version) in ordered)
+        {
             using var doc = JsonDocument.Parse(await File.ReadAllTextAsync(file, ct));
 
             var result = await service.RegisterAsync(new RegisterContractRequest(
@@ -47,5 +53,12 @@ public sealed class ContractSeeder(ContractService service, ILogger<ContractSeed
             }
         }
         return count;
+    }
+
+    // Folder names that are not dotted numbers are rejected by registration with a proper message; just keep them ordered.
+    private static int SafeCompare(string x, string y)
+    {
+        try { return Compatibility.CompatibilityChecker.CompareVersions(x, y); }
+        catch (FormatException) { return string.CompareOrdinal(x, y); }
     }
 }
