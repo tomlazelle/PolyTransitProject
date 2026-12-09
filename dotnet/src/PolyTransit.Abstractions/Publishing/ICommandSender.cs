@@ -25,6 +25,10 @@ public static partial class CommandEndpoints
         IsValid(endpoint) ? endpoint! : throw new ArgumentException(
             $"'{endpoint}' is not a valid endpoint name. Use 1-128 ASCII letters, digits, '.', '_' or '-', starting with a letter or digit.", paramName);
 
-    [GeneratedRegex(@"\A[A-Za-z0-9][A-Za-z0-9._-]{0,127}\z")]
+    /// <summary>The command queue for an endpoint and contract name: <c>&lt;endpoint&gt;.&lt;contract-name&gt;._command</c>. The one place this name is built.</summary>
+    public static string QueueName(string endpoint, string contractName) => $"{endpoint}.{contractName}._command";
+
+    // Names starting with "amq." are reserved by RabbitMQ (declaring such a queue is refused), so they are not valid endpoints.
+    [GeneratedRegex(@"\A(?!amq\.)[A-Za-z0-9][A-Za-z0-9._-]{0,127}\z", RegexOptions.IgnoreCase)]
     private static partial Regex EndpointPattern();
 }

@@ -61,6 +61,9 @@ public sealed class MessagePublisher(
             throw new InvalidOperationException(
                 $"{type.FullName} is not registered as a command that can be sent. Call AddCommandSender<{type.Name}>() in AddMessaging.");
 
+        if (transport is not ICommandTransport)
+            throw new InvalidOperationException($"Cannot send {type.FullName}: the configured transport does not support point-to-point commands.");
+
         await SendCoreAsync(command, contract, endpoint, publishOptions, cancellationToken);
     }
 
@@ -71,7 +74,7 @@ public sealed class MessagePublisher(
         var type = typeof(T);
         var isCommand = endpoint is not null;
         var tracing = options.Tracing;
-        using var span = MessagingTelemetry.StartPublish(tracing, contract, isCommand ? $"{endpoint}.{contract.Name}._command" : RabbitExchange(contract.Name), isCommand);
+        using var span = MessagingTelemetry.StartPublish(tracing, contract, isCommand ? PolyTransit.Publishing.CommandEndpoints.QueueName(endpoint!, contract.Name) : RabbitExchange(contract.Name), isCommand);
         try
         {
             // Serialize to canonical JSON, then validate exactly those bytes against the cached contract.

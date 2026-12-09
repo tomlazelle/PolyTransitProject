@@ -19,7 +19,7 @@ public static class RabbitMqTopology
     /// <c>&lt;endpoint&gt;.&lt;contract-name&gt;._command</c>: where commands for a logical endpoint wait. Not bound to any exchange; senders reach
     /// it through the default exchange with this name as the routing key (docs/adr/002-command-routing.md).
     /// </summary>
-    public static string CommandQueueName(string endpoint, string contractName) => $"{endpoint}.{contractName}{CommandQueueSuffix}";
+    public static string CommandQueueName(string endpoint, string contractName) => PolyTransit.Publishing.CommandEndpoints.QueueName(endpoint, contractName);
 
     /// <summary><c>&lt;consumer-queue&gt;._error</c>: messages whose consumer kept throwing.</summary>
     public static string ErrorQueueName(string queueName) => queueName + ErrorQueueSuffix;

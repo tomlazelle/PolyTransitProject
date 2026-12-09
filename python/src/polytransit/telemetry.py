@@ -147,11 +147,11 @@ def publish_span(enabled: bool, name: str, version: str, destination: str, comma
 
 
 @contextlib.contextmanager
-def _publish(name: str, version: str, exchange: str, command: bool) -> Iterator[Any]:
+def _publish(name: str, version: str, destination: str, command: bool) -> Iterator[Any]:
     with _span(f"{name} {'send' if command else 'publish'}", _SpanKind.PRODUCER) as span:
         _attr(span, SYSTEM, "rabbitmq")
         _attr(span, OPERATION_TYPE, "send")
-        _attr(span, DESTINATION_NAME, exchange)
+        _attr(span, DESTINATION_NAME, destination)
         _attr(span, CONTRACT_NAME, name)
         _attr(span, CONTRACT_VERSION, version)
         yield span

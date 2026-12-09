@@ -663,6 +663,7 @@ export class Messaging {
     const transferId = randomUUID();
     const props = { contentType: "application/json", messageId, correlationId: transferId, persistent: true, headers, mandatory };
 
+    let returnedByBroker = false;
     let timer: NodeJS.Timeout | undefined;
     let onAbort: (() => void) | undefined;
     try {
@@ -697,8 +698,10 @@ export class Messaging {
     } finally {
       clearTimeout(timer);
       if (onAbort) opts.signal?.removeEventListener("abort", onAbort);
+      // A basic.return followed by a timeout, nack or cancel must not leave its entry behind.
+      returnedByBroker = mandatory && this.returned.delete(transferId);
     }
-    if (mandatory && this.returned.delete(transferId)) {
+    if (returnedByBroker) {
       if (endpoint !== undefined)
         throw new EndpointNotFoundError(
           endpoint, `RabbitMQ returned the command for ${identity}: endpoint '${endpoint}' does not exist (no worker of it has ever started), so it was not delivered.`,

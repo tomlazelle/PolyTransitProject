@@ -42,3 +42,13 @@ one of them. A message type is registered as an event consumer *or* a command ha
 | Send | `ICommandSender.SendAsync(endpoint, command)` | `await m.send("c", "endpoint", payload)` | `await m.send("c", "endpoint", payload)` |
 | Handle | `options.AddCommandHandler<T, THandler>()` | `m.handles("c:1.0", handler)` | `m.handles("c:1.0", handler)` |
 | Missing endpoint | `EndpointNotFoundException` | `EndpointNotFoundError` | `EndpointNotFoundError` |
+
+## Notes
+
+- **Reserved names.** An endpoint may not start with `amq.` (any case): RabbitMQ reserves that prefix and refuses to declare such a queue.
+- **Queue-name ambiguity.** The queue is `<endpoint>.<contract>._command` and both parts may contain dots, so endpoint `a.b` with contract `c.d`
+  and endpoint `a` with contract `b.c.d` share a queue. Choose endpoint names that are not dotted prefixes of one another, or avoid dots in them.
+- **.NET API change.** `UnroutableMessageException` is no longer `sealed`; `EndpointNotFoundException` derives from it. An existing
+  `catch (UnroutableMessageException)` now also catches a missing command endpoint; catch `EndpointNotFoundException` first to tell them apart.
+- **.NET transports.** A transport must implement `ICommandTransport` to carry commands; the runtime refuses to start (and `SendAsync` throws) otherwise,
+  so a transport that ignores `Endpoint` / `IsCommand` can never turn a command into a fan-out event.

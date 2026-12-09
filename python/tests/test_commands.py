@@ -125,8 +125,13 @@ async def test_a_command_to_a_missing_endpoint_is_always_an_error():
 @live
 async def test_command_headers_and_the_wire_envelope():
     name, endpoint = _contract(), _app("billing")
+    got: list = []
+
+    async def on_command(ctx):
+        got.append(ctx)
+
     handler_started = Messaging(endpoint, registry_url=REGISTRY, amqp_url=AMQP)
-    handler_started.handles(f"{name}:1.0", lambda ctx: asyncio.sleep(0))
+    handler_started.handles(f"{name}:1.0", on_command)
     sender = Messaging(_app("sender"), registry_url=REGISTRY, amqp_url=AMQP)
     sender.sends(f"{name}:1.0")
     conn = await aio_pika.connect_robust(AMQP)
@@ -141,6 +146,8 @@ async def test_command_headers_and_the_wire_envelope():
                 mid = await sender.send(name, other, {"id": str(uuid.uuid4())})
             m = await q.get(timeout=10)
             await m.ack()
+            await asyncio.sleep(0.5)
+            assert got == []   # the live handler's endpoint was not the addressee
     finally:
         await conn.close()
     assert m.headers["x-message-kind"] == "command" and m.headers["x-endpoint"] == other

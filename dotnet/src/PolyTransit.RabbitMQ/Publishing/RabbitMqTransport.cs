@@ -23,7 +23,7 @@ public sealed class RabbitMqTransport(
     RabbitMqOptions rabbitOptions,
     RabbitMqConnection connection,
     ILogger<RabbitMqTransport> logger,
-    ContractNotificationListener? notifications = null) : IMessageTransport, IConsumerTransport, ITransportStatus
+    ContractNotificationListener? notifications = null) : ICommandTransport, IConsumerTransport, ITransportStatus
 {
     private readonly SemaphoreSlim _publishLock = new(1, 1);
     private readonly HashSet<string> _declaredContracts = [];
@@ -182,6 +182,7 @@ public sealed class RabbitMqTransport(
         // message id) lets a mandatory transfer find out reliably that it was returned as unroutable.
         var transferId = mandatory ? Guid.NewGuid().ToString("N") : null;
         if (transferId is not null) properties.CorrelationId = transferId;
+        var returnedByBroker = false;
 
         // The sequence number and the publish must be ordered together; the wait for the broker is not, so many
         // publishes can be in flight and confirmed together.
@@ -224,9 +225,11 @@ public sealed class RabbitMqTransport(
         finally
         {
             _pendingConfirms.TryRemove(sequence, out _);
+            // A basic.return followed by a timeout, nack or cancel must not leave its entry behind.
+            returnedByBroker = transferId is not null && _returned.TryRemove(transferId, out _);
         }
 
-        if (mandatory && transferId is not null && _returned.TryRemove(transferId, out _))
+        if (mandatory && returnedByBroker)
         {
             if (endpoint is not null)
                 throw new EndpointNotFoundException(endpoint,

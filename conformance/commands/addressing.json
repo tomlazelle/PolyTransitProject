@@ -15,6 +15,9 @@
     { "name": "slash", "endpoint": "billing/eu", "contract": "payments.charge", "valid": false },
     { "name": "colon", "endpoint": "billing:eu", "contract": "payments.charge", "valid": false },
     { "name": "non-ascii", "endpoint": "fakturér", "contract": "payments.charge", "valid": false },
+    { "name": "reserved amq. prefix", "endpoint": "amq.billing", "contract": "payments.charge", "valid": false },
+    { "name": "reserved amq. prefix, any case", "endpoint": "AMQ.billing", "contract": "payments.charge", "valid": false },
+    { "name": "amq without a dot is fine", "endpoint": "amqp-gateway", "contract": "payments.charge", "valid": true, "queue": "amqp-gateway.payments.charge._command" },
     { "name": "newline", "endpoint": "billing\n", "contract": "payments.charge", "valid": false }
   ]
 }

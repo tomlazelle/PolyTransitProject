@@ -30,7 +30,7 @@ public sealed class ConsumerEndpointFactory(
             var logger = loggerFactory.CreateLogger($"PolyTransit.Consumer.{reg.ConsumerType.Name}");
             var accepted = services?.GetService<Runtime.MessagingRuntime>()?.AcceptedVersionsFor(reg.MessageType);
             // The consumer key is the queue name; a command handler's queue differs from an event consumer's for the same contract.
-            var key = reg.IsCommand ? $"{options.ApplicationName}.{identity.Name}._command" : $"{options.ApplicationName}.{identity.Name}";
+            var key = reg.IsCommand ? PolyTransit.Publishing.CommandEndpoints.QueueName(options.ApplicationName!, identity.Name) : $"{options.ApplicationName}.{identity.Name}";
             var handler = (IInboundMessageHandler)Activator.CreateInstance(
                 handlerType, descriptor, options.OnConsumerFailure, Math.Max(1, options.MaxConsumerAttempts), serializer, scopeFactory, logger, inbox, key, accepted, options.Tracing)!;
             return new ConsumerEndpoint(identity, handler, reg.IsCommand);

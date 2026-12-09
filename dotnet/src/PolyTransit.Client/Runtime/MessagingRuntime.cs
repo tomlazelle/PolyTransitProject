@@ -381,6 +381,10 @@ public sealed class MessagingRuntime
             failures.Add(new("Command handlers are registered but the application name is not a valid endpoint name.",
                 Detail: $"'{_options.ApplicationName}' must be 1-128 ASCII letters, digits, '.', '_' or '-', starting with a letter or digit."));
 
+        if (_transport is not null and not ICommandTransport && (_options.CommandSenders.Count > 0 || _options.Consumers.Any(c => c.IsCommand)))
+            failures.Add(new("Commands are registered but the configured transport does not support point-to-point commands (it does not implement ICommandTransport).",
+                Detail: _transport.GetType().FullName));
+
         foreach (var group in _options.Consumers.GroupBy(c => c.MessageType).Where(g => g.Count() > 1 && g.Select(c => c.IsCommand).Distinct().Count() == 1))
             failures.Add(new("Conflicting local registrations: several consumers are registered for one message type.",
                 LocalType: group.Key.FullName,
