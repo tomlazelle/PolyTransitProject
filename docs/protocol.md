@@ -199,7 +199,8 @@ These are protocol-level expectations so that SDKs behave the same way, not impl
 | --- | --- | --- |
 | `GET /contracts/{name}/{version}` | Fetch one contract | `200`, `404`, `400` |
 | `GET /contracts` | List all contracts | `200` |
-| `POST /contracts` | Register a contract | `201` created; `200` identical content already registered; `409` same `(name, version)` with different content; `400` invalid |
+| `POST /contracts` | Register a contract | `201` created; `200` identical content already registered; `409` same `(name, version)` with different content, or (when compatibility is enforced) an incompatible new version, with a structured `compatibility` report; `400` invalid |
+| `POST /contracts/{name}/compatibility` | Non-mutating compatibility check of a candidate schema ([docs/compatibility.md](compatibility.md)) | `200` report; `404` nothing to compare with; `400` |
 | `GET /health` | Liveness | `200` |
 
 Contract body:

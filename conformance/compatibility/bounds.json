@@ -1,0 +1,316 @@
+{
+ "description": "Compatibility vectors: bounds",
+ "cases": [
+  {
+   "name": "raising a minimum breaks backward",
+   "mode": "backward",
+   "previous": {
+    "type": "object",
+    "properties": {
+     "n": {
+      "type": "number",
+      "minimum": 0
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   },
+   "candidate": {
+    "type": "object",
+    "properties": {
+     "n": {
+      "type": "number",
+      "minimum": 10
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   },
+   "expect": {
+    "verdict": "incompatible",
+    "codes": [
+     "minimum-raised"
+    ]
+   }
+  },
+  {
+   "name": "lowering a minimum is backward compatible",
+   "mode": "backward",
+   "previous": {
+    "type": "object",
+    "properties": {
+     "n": {
+      "type": "number",
+      "minimum": 10
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   },
+   "candidate": {
+    "type": "object",
+    "properties": {
+     "n": {
+      "type": "number",
+      "minimum": 0
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   },
+   "expect": {
+    "verdict": "compatible",
+    "codes": []
+   }
+  },
+  {
+   "name": "lowering a minimum breaks forward",
+   "mode": "forward",
+   "previous": {
+    "type": "object",
+    "properties": {
+     "n": {
+      "type": "number",
+      "minimum": 10
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   },
+   "candidate": {
+    "type": "object",
+    "properties": {
+     "n": {
+      "type": "number",
+      "minimum": 0
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   },
+   "expect": {
+    "verdict": "incompatible",
+    "codes": [
+     "minimum-raised"
+    ]
+   }
+  },
+  {
+   "name": "adding a minimum breaks backward",
+   "mode": "backward",
+   "previous": {
+    "type": "object",
+    "properties": {
+     "n": {
+      "type": "number"
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   },
+   "candidate": {
+    "type": "object",
+    "properties": {
+     "n": {
+      "type": "number",
+      "minimum": 0
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   },
+   "expect": {
+    "verdict": "incompatible",
+    "codes": [
+     "minimum-raised"
+    ]
+   }
+  },
+  {
+   "name": "lowering a maximum breaks backward",
+   "mode": "backward",
+   "previous": {
+    "type": "object",
+    "properties": {
+     "n": {
+      "type": "number",
+      "maximum": 100
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   },
+   "candidate": {
+    "type": "object",
+    "properties": {
+     "n": {
+      "type": "number",
+      "maximum": 50
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   },
+   "expect": {
+    "verdict": "incompatible",
+    "codes": [
+     "maximum-lowered"
+    ]
+   }
+  },
+  {
+   "name": "exclusive minimum at the same value narrows",
+   "mode": "backward",
+   "previous": {
+    "type": "object",
+    "properties": {
+     "n": {
+      "type": "number",
+      "minimum": 5
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   },
+   "candidate": {
+    "type": "object",
+    "properties": {
+     "n": {
+      "type": "number",
+      "exclusiveMinimum": 5
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   },
+   "expect": {
+    "verdict": "incompatible",
+    "codes": [
+     "minimum-raised"
+    ]
+   }
+  },
+  {
+   "name": "inclusive minimum at the same value widens",
+   "mode": "backward",
+   "previous": {
+    "type": "object",
+    "properties": {
+     "n": {
+      "type": "number",
+      "exclusiveMinimum": 5
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   },
+   "candidate": {
+    "type": "object",
+    "properties": {
+     "n": {
+      "type": "number",
+      "minimum": 5
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   },
+   "expect": {
+    "verdict": "compatible",
+    "codes": []
+   }
+  },
+  {
+   "name": "raising maxLength is backward compatible",
+   "mode": "backward",
+   "previous": {
+    "type": "object",
+    "properties": {
+     "s": {
+      "type": "string",
+      "maxLength": 10
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   },
+   "candidate": {
+    "type": "object",
+    "properties": {
+     "s": {
+      "type": "string",
+      "maxLength": 20
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   },
+   "expect": {
+    "verdict": "compatible",
+    "codes": []
+   }
+  },
+  {
+   "name": "adding minLength breaks backward",
+   "mode": "backward",
+   "previous": {
+    "type": "object",
+    "properties": {
+     "s": {
+      "type": "string"
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   },
+   "candidate": {
+    "type": "object",
+    "properties": {
+     "s": {
+      "type": "string",
+      "minLength": 1
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   },
+   "expect": {
+    "verdict": "incompatible",
+    "codes": [
+     "minLength-raised"
+    ]
+   }
+  },
+  {
+   "name": "adding maxItems breaks backward",
+   "mode": "backward",
+   "previous": {
+    "type": "object",
+    "properties": {
+     "a": {
+      "type": "array"
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   },
+   "candidate": {
+    "type": "object",
+    "properties": {
+     "a": {
+      "type": "array",
+      "maxItems": 3
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   },
+   "expect": {
+    "verdict": "incompatible",
+    "codes": [
+     "maxItems-lowered"
+    ]
+   }
+  }
+ ]
+}

@@ -1,0 +1,240 @@
+{
+ "description": "Compatibility vectors: enums",
+ "cases": [
+  {
+   "name": "adding an enum value is backward compatible",
+   "mode": "backward",
+   "previous": {
+    "type": "object",
+    "properties": {
+     "s": {
+      "enum": [
+       "a",
+       "b"
+      ]
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   },
+   "candidate": {
+    "type": "object",
+    "properties": {
+     "s": {
+      "enum": [
+       "a",
+       "b",
+       "c"
+      ]
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   },
+   "expect": {
+    "verdict": "compatible",
+    "codes": []
+   }
+  },
+  {
+   "name": "adding an enum value breaks forward",
+   "mode": "forward",
+   "previous": {
+    "type": "object",
+    "properties": {
+     "s": {
+      "enum": [
+       "a",
+       "b"
+      ]
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   },
+   "candidate": {
+    "type": "object",
+    "properties": {
+     "s": {
+      "enum": [
+       "a",
+       "b",
+       "c"
+      ]
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   },
+   "expect": {
+    "verdict": "incompatible",
+    "codes": [
+     "enum-narrowed"
+    ]
+   }
+  },
+  {
+   "name": "removing an enum value breaks backward",
+   "mode": "backward",
+   "previous": {
+    "type": "object",
+    "properties": {
+     "s": {
+      "enum": [
+       "a",
+       "b"
+      ]
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   },
+   "candidate": {
+    "type": "object",
+    "properties": {
+     "s": {
+      "enum": [
+       "a"
+      ]
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   },
+   "expect": {
+    "verdict": "incompatible",
+    "codes": [
+     "enum-narrowed"
+    ]
+   }
+  },
+  {
+   "name": "enum order is irrelevant",
+   "mode": "full",
+   "previous": {
+    "type": "object",
+    "properties": {
+     "s": {
+      "enum": [
+       "a",
+       "b"
+      ]
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   },
+   "candidate": {
+    "type": "object",
+    "properties": {
+     "s": {
+      "enum": [
+       "b",
+       "a"
+      ]
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   },
+   "expect": {
+    "verdict": "compatible",
+    "codes": []
+   }
+  },
+  {
+   "name": "adding an enum to a free string breaks backward",
+   "mode": "backward",
+   "previous": {
+    "type": "object",
+    "properties": {
+     "s": {
+      "type": "string"
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   },
+   "candidate": {
+    "type": "object",
+    "properties": {
+     "s": {
+      "type": "string",
+      "enum": [
+       "a"
+      ]
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   },
+   "expect": {
+    "verdict": "incompatible",
+    "codes": [
+     "enum-added"
+    ]
+   }
+  },
+  {
+   "name": "removing an enum is backward compatible",
+   "mode": "backward",
+   "previous": {
+    "type": "object",
+    "properties": {
+     "s": {
+      "type": "string",
+      "enum": [
+       "a"
+      ]
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   },
+   "candidate": {
+    "type": "object",
+    "properties": {
+     "s": {
+      "type": "string"
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   },
+   "expect": {
+    "verdict": "compatible",
+    "codes": []
+   }
+  },
+  {
+   "name": "const changed breaks backward",
+   "mode": "backward",
+   "previous": {
+    "type": "object",
+    "properties": {
+     "s": {
+      "const": "a"
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   },
+   "candidate": {
+    "type": "object",
+    "properties": {
+     "s": {
+      "const": "b"
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   },
+   "expect": {
+    "verdict": "incompatible",
+    "codes": [
+     "enum-narrowed"
+    ]
+   }
+  }
+ ]
+}

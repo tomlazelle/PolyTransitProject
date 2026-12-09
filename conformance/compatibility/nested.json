@@ -1,0 +1,121 @@
+{
+ "description": "Compatibility vectors: nested",
+ "cases": [
+  {
+   "name": "nested required added breaks backward",
+   "mode": "backward",
+   "previous": {
+    "type": "object",
+    "properties": {
+     "o": {
+      "type": "object",
+      "properties": {
+       "a": {
+        "type": "string"
+       }
+      },
+      "required": [],
+      "additionalProperties": true
+     }
+    },
+    "required": [],
+    "additionalProperties": true
+   },
+   "candidate": {
+    "type": "object",
+    "properties": {
+     "o": {
+      "type": "object",
+      "properties": {
+       "a": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "a"
+      ],
+      "additionalProperties": true
+     }
+    },
+    "required": [],
+    "additionalProperties": true
+   },
+   "expect": {
+    "verdict": "incompatible",
+    "codes": [
+     "required-added"
+    ]
+   }
+  },
+  {
+   "name": "array item type narrowed breaks backward",
+   "mode": "backward",
+   "previous": {
+    "type": "object",
+    "properties": {
+     "a": {
+      "type": "array",
+      "items": {
+       "type": "number"
+      }
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   },
+   "candidate": {
+    "type": "object",
+    "properties": {
+     "a": {
+      "type": "array",
+      "items": {
+       "type": "integer"
+      }
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   },
+   "expect": {
+    "verdict": "incompatible",
+    "codes": [
+     "type-narrowed"
+    ]
+   }
+  },
+  {
+   "name": "array item type widened is backward compatible",
+   "mode": "backward",
+   "previous": {
+    "type": "object",
+    "properties": {
+     "a": {
+      "type": "array",
+      "items": {
+       "type": "integer"
+      }
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   },
+   "candidate": {
+    "type": "object",
+    "properties": {
+     "a": {
+      "type": "array",
+      "items": {
+       "type": "number"
+      }
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   },
+   "expect": {
+    "verdict": "compatible",
+    "codes": []
+   }
+  }
+ ]
+}

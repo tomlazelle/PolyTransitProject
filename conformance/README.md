@@ -42,3 +42,9 @@ Each file gives a retry configuration, the expected action for every failed atte
 exhausted), and `tiersMs`: the wait queues a consumer must declare at start. With jitter a retry waits either `delayMs` or half
 of it (random < 0.5 picks the full delay); both values must be in `tiersMs`. Rounding is half-up. See
 [ADR 001](../docs/adr/001-delayed-retry-topology.md).
+
+## `compatibility/` – contract compatibility
+
+`{ description, cases: [{ name, mode, previous, candidate, expect: { verdict, codes } }] }`. Comparing the two schemas under
+`mode` (`backward`, `forward`, `full`) must give `verdict` (`compatible`, `incompatible`, `indeterminate`) and exactly the set
+of finding `codes`. Only the Contract Registry decides compatibility; see [docs/compatibility.md](../docs/compatibility.md).
