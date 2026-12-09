@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <PackageId>PolyTransit.ContractCli</PackageId>
+    <AssemblyName>polytransit-contracts</AssemblyName>
+    <RootNamespace>PolyTransit.ContractCli</RootNamespace>
+    <IsPackable>true</IsPackable>
+    <PackAsTool>true</PackAsTool>
+    <ToolCommandName>polytransit-contracts</ToolCommandName>
+    <Description>CI tool for PolyTransit contracts: lint, validate, diff, compatibility and publish against a Contract Registry.</Description>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\PolyTransit.Abstractions\PolyTransit.Abstractions.csproj" />
+    <PackageReference Include="JsonSchema.Net" Version="9.7.1" />
+  </ItemGroup>
+
+</Project>

@@ -193,6 +193,7 @@ One repository, one language-neutral core, one folder per language SDK. `contrac
 | `docs/quickstart/` | Short define / publish / consume examples for .NET, Python and TypeScript |
 | `docs/protocol.md` | The language-neutral wire protocol |
 | `docs/compatibility.md` | Compatibility modes, the check API and enforcement in the registry |
+| `docs/contract-ci.md` | `polytransit-contracts`: lint, validate, diff, compatibility and publish in CI, with a GitHub Actions example |
 | `docs/idempotency.md` | Optional duplicate suppression (inbox) with PostgreSQL |
 | `docs/operations.md` | Inspecting and replaying failed messages (`polytransit-admin`) |
 | `conformance/` | Language-neutral test vectors every SDK must pass |
@@ -209,6 +210,7 @@ One repository, one language-neutral core, one folder per language SDK. `contrac
 | `dotnet/src/PolyTransit.Client` | Runtime, cache, JSON Schema validator, publish/consume pipelines, DI/hosting, health |
 | `dotnet/src/PolyTransit.RabbitMQ` | Transport: topology naming, confirmed publishing, consuming, invalid queue |
 | `dotnet/src/PolyTransit.ContractRegistry.Client` | HTTP client used at startup |
+| `dotnet/src/PolyTransit.ContractCli` | `polytransit-contracts` CI tool for contract files |
 | `dotnet/src/PolyTransit.ContractRegistry.Api` | Registry: register/get/list, immutability, hashing, SQLite, seeding |
 | `dotnet/samples/` | `Sample.*` (basic producer and consumer) and `Coffee.*` (contracts, order service, pickup service) |
 

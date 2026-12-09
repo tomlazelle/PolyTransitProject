@@ -1,0 +1,282 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace PolyTransit.ContractCli;
+
+/// <summary>Exit codes: 0 ok, 1 a check failed, 2 usage error, 3 registry unavailable or unreadable.</summary>
+public static class ContractCliApp
+{
+    public const int Ok = 0, Failed = 1, Usage = 2, Unavailable = 3;
+
+    private const string UsageText = """
+        polytransit-contracts <command> [options]
+
+        Commands (all read contract files from <domain>/<message-name>/<version>.json):
+          lint            check the files offline: layout, JSON, $id, $schema, valid JSON Schema 2020-12
+          validate        lint, then ask the registry (dry run) whether each file would be accepted
+          diff            show how each unpublished version differs from its published predecessor (always exit 0 unless it cannot run)
+          compatibility   like diff, but exit 1 when a version is not compatible
+          publish         register versions in the registry; --dry-run checks everything and stores nothing
+
+        Options:
+          --contracts DIR     contracts folder (default: contracts)
+          --registry-url URL  registry base URL (default: $POLYTRANSIT_REGISTRY_URL)
+          --mode MODE         compatibility mode: none, backward, forward, full (default: the registry's configured mode for the
+                              contract, or backward when that is none)
+          --dry-run           publish: store nothing
+          --json              print one machine-readable JSON document instead of text
+
+        Exit codes: 0 ok, 1 a check failed, 2 usage error, 3 registry unavailable.
+        """;
+
+    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
+    {
+        WriteIndented = true,
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+    };
+
+    private sealed record Options(string Command, string Contracts, string? RegistryUrl, string? Mode, bool DryRun, bool AsJson);
+
+    public sealed record FileResult(string Contract, string File, string Status, bool Ok, IReadOnlyList<string> Errors, JsonElement? Compatibility = null);
+
+    public static async Task<int> RunAsync(string[] args, TextWriter stdout, TextWriter stderr, HttpClient? httpClient, CancellationToken ct)
+    {
+        if (!TryParse(args, out var o, out var problem))
+        {
+            stderr.WriteLine(problem is null ? UsageText : $"error: {problem}\n\n{UsageText}");
+            return Usage;
+        }
+
+        IReadOnlyList<ContractFile> files;
+        try { files = ContractFiles.Load(o.Contracts); }
+        catch (DirectoryNotFoundException ex) { stderr.WriteLine($"error: {ex.Message}"); return Usage; }
+
+        var results = new List<FileResult>();
+        HttpClient? owned = null;
+        try
+        {
+            if (o.Command != "lint")
+            {
+                var url = o.RegistryUrl ?? Environment.GetEnvironmentVariable("POLYTRANSIT_REGISTRY_URL");
+                if (httpClient is null)
+                {
+                    if (url is null) { stderr.WriteLine("error: a registry URL is required (--registry-url or POLYTRANSIT_REGISTRY_URL)."); return Usage; }
+                    httpClient = owned = new HttpClient { BaseAddress = new Uri(url.TrimEnd('/') + "/"), Timeout = TimeSpan.FromSeconds(30) };
+                }
+            }
+
+            try
+            {
+                switch (o.Command)
+                {
+                    case "lint": results.AddRange(files.Select(Lint)); break;
+                    case "validate": await ValidateAsync(files, httpClient!, results, ct); break;
+                    case "diff" or "compatibility": await CompareAsync(files, httpClient!, o, results, ct); break;
+                    case "publish": await PublishAsync(files, httpClient!, o, results, ct); break;
+                }
+            }
+            catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException)
+            {
+                if (ct.IsCancellationRequested) { stderr.WriteLine("cancelled."); return Failed; }
+                stderr.WriteLine($"error: the contract registry is unavailable or returned something unexpected: {ex.Message}");
+                return Unavailable;
+            }
+        }
+        finally { owned?.Dispose(); }
+
+        var ok = results.All(r => r.Ok);
+        // diff is informational: only an inability to compare (a failed lint, a conflict) fails it.
+        if (o.AsJson) stdout.WriteLine(JsonSerializer.Serialize(new { command = o.Command, ok, dryRun = o.DryRun ? true : (bool?)null, results }, Json));
+        else Print(o, results, stdout);
+        return ok ? Ok : Failed;
+    }
+
+    // ---- commands ----
+
+    private static FileResult Lint(ContractFile f) =>
+        new(f.Identity, f.Relative, f.Errors.Count == 0 ? "ok" : "invalid", f.Errors.Count == 0, f.Errors);
+
+    private static async Task ValidateAsync(IReadOnlyList<ContractFile> files, HttpClient http, List<FileResult> results, CancellationToken ct)
+    {
+        foreach (var f in files)
+        {
+            if (f.Errors.Count > 0) { results.Add(Lint(f)); continue; }
+            results.Add(await RegisterAsync(f, http, dryRun: true, ct));
+        }
+    }
+
+    private static async Task PublishAsync(IReadOnlyList<ContractFile> files, HttpClient http, Options o, List<FileResult> results, CancellationToken ct)
+    {
+        // Nothing is published unless every file lints, so a half-valid change never lands partially.
+        if (files.Any(f => f.Errors.Count > 0))
+        {
+            results.AddRange(files.Select(Lint));
+            return;
+        }
+        foreach (var f in files)
+        {
+            var r = await RegisterAsync(f, http, o.DryRun, ct);
+            results.Add(r);
+            if (!r.Ok) break; // later versions would be judged against a missing predecessor
+        }
+    }
+
+    private static async Task<FileResult> RegisterAsync(ContractFile f, HttpClient http, bool dryRun, CancellationToken ct)
+    {
+        var body = new { name = f.Name, version = f.Version, schemaType = "json-schema", schemaVersion = "2020-12", schema = f.Schema };
+        using var response = await http.PostAsJsonAsync("contracts" + (dryRun ? "?dryRun=true" : ""), body, ct);
+        var text = await response.Content.ReadAsStringAsync(ct);
+        switch (response.StatusCode)
+        {
+            case HttpStatusCode.Created: return new(f.Identity, f.Relative, "created", true, []);
+            case HttpStatusCode.OK:
+                using (var doc = JsonDocument.Parse(text))
+                {
+                    var created = dryRun && doc.RootElement.TryGetProperty("outcome", out var oc) && oc.GetString() == "created";
+                    return new(f.Identity, f.Relative, created ? "wouldCreate" : "alreadyPublished", true, []);
+                }
+            case HttpStatusCode.Conflict:
+                using (var doc = JsonDocument.Parse(text))
+                {
+                    var root = doc.RootElement;
+                    var incompatible = root.TryGetProperty("code", out var code) && code.GetString() == "incompatible-contract";
+                    var detail = root.TryGetProperty("detail", out var d) ? d.GetString() ?? "" : "";
+                    JsonElement? report = incompatible && root.TryGetProperty("compatibility", out var c) ? c.Clone() : null;
+                    return new(f.Identity, f.Relative, incompatible ? "incompatible" : "conflict", false, [detail], report);
+                }
+            default:
+                return new(f.Identity, f.Relative, "invalid", false, [Problem(text) ?? $"The registry answered {(int)response.StatusCode}."]);
+        }
+    }
+
+    private static async Task CompareAsync(IReadOnlyList<ContractFile> files, HttpClient http, Options o, List<FileResult> results, CancellationToken ct)
+    {
+        using var list = await http.GetAsync("contracts", ct);
+        list.EnsureSuccessStatusCode();
+        var published = (await list.Content.ReadFromJsonAsync<List<JsonElement>>(ct))!
+            .Select(c => (Name: c.GetProperty("name").GetString()!, Version: c.GetProperty("version").GetString()!, Schema: c.GetProperty("schema")))
+            .ToList();
+
+        foreach (var f in files)
+        {
+            if (f.Errors.Count > 0) { results.Add(Lint(f)); continue; }
+            var same = published.FirstOrDefault(p => p.Name == f.Name && p.Version == f.Version);
+            if (same.Name is not null)
+            {
+                var identical = JsonEqual(same.Schema, f.Schema!.Value);
+                results.Add(identical
+                    ? new(f.Identity, f.Relative, "published", true, [])
+                    : new(f.Identity, f.Relative, "conflict", false,
+                        [$"{f.Identity} is already published with different content. Versions are immutable; add a new version."]));
+                continue;
+            }
+            var predecessor = published.Where(p => p.Name == f.Name && ContractFiles.CompareVersions(p.Version, f.Version) < 0)
+                .OrderBy(p => p.Version, Comparer<string>.Create(ContractFiles.CompareVersions)).LastOrDefault();
+            if (predecessor.Name is null)
+            {
+                results.Add(new(f.Identity, f.Relative, "new", true, []));
+                continue;
+            }
+
+            using var response = await http.PostAsJsonAsync($"contracts/{f.Name}/compatibility",
+                new { schema = f.Schema, against = predecessor.Version, mode = o.Mode }, ct);
+            var text = await response.Content.ReadAsStringAsync(ct);
+            if (!response.IsSuccessStatusCode)
+            {
+                results.Add(new(f.Identity, f.Relative, "invalid", false, [Problem(text) ?? $"The registry answered {(int)response.StatusCode}."]));
+                continue;
+            }
+            using var doc = JsonDocument.Parse(text);
+            var verdict = doc.RootElement.GetProperty("verdict").GetString()!;
+            var good = verdict == "compatible" || o.Command == "diff";
+            results.Add(new(f.Identity, f.Relative, verdict, good, [], doc.RootElement.Clone()));
+        }
+    }
+
+    // ---- output ----
+
+    private static void Print(Options o, List<FileResult> results, TextWriter w)
+    {
+        foreach (var r in results)
+        {
+            w.WriteLine($"{(r.Ok ? "ok  " : "FAIL")} {r.Contract}  [{r.Status}]  ({r.File})");
+            foreach (var e in r.Errors) w.WriteLine($"       {e}");
+            if (r.Compatibility is { } c && c.TryGetProperty("findings", out var findings))
+            {
+                if (c.TryGetProperty("against", out var against))
+                    w.WriteLine($"       compared with {against.GetString()} ({c.GetProperty("mode").GetString()})");
+                foreach (var f in findings.EnumerateArray())
+                    w.WriteLine($"       - [{f.GetProperty("verdict").GetString()}] {f.GetProperty("direction").GetString()} " +
+                                $"{(f.GetProperty("path").GetString() is { Length: > 0 } p ? p : "/")} {f.GetProperty("code").GetString()}: {f.GetProperty("message").GetString()}");
+            }
+        }
+        var failed = results.Count(r => !r.Ok);
+        w.WriteLine(failed == 0 ? $"{o.Command}: {results.Count} contract file(s) ok." : $"{o.Command}: {failed} of {results.Count} contract file(s) failed.");
+    }
+
+    private static string? Problem(string text)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(text);
+            var sb = new StringBuilder();
+            if (doc.RootElement.TryGetProperty("detail", out var d)) sb.Append(d.GetString());
+            if (doc.RootElement.TryGetProperty("errors", out var errors) && errors.ValueKind == JsonValueKind.Object)
+                foreach (var e in errors.EnumerateObject().SelectMany(p => p.Value.EnumerateArray()))
+                    sb.Append(sb.Length > 0 ? " " : "").Append(e.GetString());
+            return sb.Length > 0 ? sb.ToString() : null;
+        }
+        catch (JsonException) { return null; }
+    }
+
+    private static bool JsonEqual(JsonElement a, JsonElement b)
+    {
+        if (a.ValueKind != b.ValueKind) return false;
+        return a.ValueKind switch
+        {
+            JsonValueKind.Object => a.EnumerateObject().Count() == b.EnumerateObject().Count()
+                && a.EnumerateObject().All(p => b.TryGetProperty(p.Name, out var q) && JsonEqual(p.Value, q)),
+            JsonValueKind.Array => a.GetArrayLength() == b.GetArrayLength() && a.EnumerateArray().Zip(b.EnumerateArray()).All(t => JsonEqual(t.First, t.Second)),
+            JsonValueKind.Number => a.GetRawText() == b.GetRawText() || (a.TryGetDecimal(out var x) && b.TryGetDecimal(out var y) && x == y),
+            JsonValueKind.String => a.GetString() == b.GetString(),
+            _ => true,
+        };
+    }
+
+    private static bool TryParse(string[] args, out Options o, out string? problem)
+    {
+        o = null!;
+        problem = null;
+        string? command = null, contracts = "contracts", url = null, mode = null;
+        bool dryRun = false, asJson = false;
+        for (var i = 0; i < args.Length; i++)
+        {
+            switch (args[i])
+            {
+                case "--contracts" or "--registry-url" or "--mode":
+                    if (i + 1 >= args.Length) { problem = $"{args[i]} needs a value."; return false; }
+                    var value = args[++i];
+                    if (args[i - 1] == "--contracts") contracts = value;
+                    else if (args[i - 1] == "--registry-url") url = value;
+                    else mode = value.ToLowerInvariant();
+                    break;
+                case "--dry-run": dryRun = true; break;
+                case "--json": asJson = true; break;
+                case "-h" or "--help": return false;
+                default:
+                    if (args[i].StartsWith('-')) { problem = $"unknown option {args[i]}."; return false; }
+                    if (command is not null) { problem = $"unexpected argument '{args[i]}'."; return false; }
+                    command = args[i];
+                    break;
+            }
+        }
+        if (command is not ("lint" or "validate" or "diff" or "compatibility" or "publish")) { problem = command is null ? null : $"unknown command '{command}'."; return false; }
+        if (mode is not null and not ("none" or "backward" or "forward" or "full")) { problem = "--mode must be none, backward, forward or full."; return false; }
+        if (dryRun && command != "publish") { problem = "--dry-run only applies to publish (validate never stores anything)."; return false; }
+        o = new Options(command, contracts, url, mode, dryRun, asJson);
+        return true;
+    }
+}

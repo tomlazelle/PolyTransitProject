@@ -21,7 +21,7 @@ public sealed class ContractService(
     public const string SupportedSchemaType = "json-schema";
     public const string SupportedSchemaVersion = "2020-12";
 
-    public async Task<RegisterResult> RegisterAsync(RegisterContractRequest request, CancellationToken ct)
+    public async Task<RegisterResult> RegisterAsync(RegisterContractRequest request, CancellationToken ct, bool dryRun = false)
     {
         var errors = new List<string>();
         ContractIdentity? identity = null;
@@ -81,6 +81,8 @@ public sealed class ContractService(
                         Errors: [$"{identity} is not {mode.ToString().ToLowerInvariant()}-compatible with {previous.Identity} ({report.Verdict.ToString().ToLowerInvariant()})."]);
             }
         }
+
+        if (dryRun) return new RegisterResult(RegisterOutcome.Created, candidate); // would be created; nothing stored
 
         try
         {

@@ -10,6 +10,7 @@
   <Folder Name="/src/">
     <Project Path="src/PolyTransit.Abstractions/PolyTransit.Abstractions.csproj" />
     <Project Path="src/PolyTransit.Admin/PolyTransit.Admin.csproj" />
+    <Project Path="src/PolyTransit.ContractCli/PolyTransit.ContractCli.csproj" />
     <Project Path="src/PolyTransit.Client/PolyTransit.Client.csproj" />
     <Project Path="src/PolyTransit.Inbox.Postgres/PolyTransit.Inbox.Postgres.csproj" />
     <Project Path="src/PolyTransit.ContractRegistry.Api/PolyTransit.ContractRegistry.Api.csproj" />

@@ -25,11 +25,14 @@ public static class ContractEndpoints
             Results.Ok((await service.GetAllAsync(ct)).Select(ContractResponse.From)));
 
         app.MapPost("/contracts", async (
-            RegisterContractRequest request, ContractService service, CancellationToken ct) =>
+            RegisterContractRequest request, ContractService service, CancellationToken ct, bool dryRun = false) =>
         {
-            var result = await service.RegisterAsync(request, ct);
+            // ?dryRun=true runs every check (validity, immutability, compatibility) and stores nothing.
+            var result = await service.RegisterAsync(request, ct, dryRun);
             return result.Outcome switch
             {
+                RegisterOutcome.Created when dryRun => Results.Ok(new { dryRun = true, outcome = "created" }),
+                RegisterOutcome.AlreadyRegistered when dryRun => Results.Ok(new { dryRun = true, outcome = "alreadyRegistered" }),
                 RegisterOutcome.Created => Results.Created(
                     $"/contracts/{result.Contract!.Identity.Name}/{result.Contract.Identity.Version}",
                     ContractResponse.From(result.Contract)),
