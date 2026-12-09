@@ -14,3 +14,4 @@ __all__ = [
     "ValidationError", "PublishRejectedError", "UnroutableMessageError", "PublishOutcomeUnknownError",
 ]
 __version__ = "0.1.0a1"
+from .inbox import BeginResult, InboxGuard, InboxOptions, InboxStore, InMemoryInboxStore, PostgresInboxStore  # noqa: E402

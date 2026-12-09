@@ -180,6 +180,7 @@ One repository, one language-neutral core, one folder per language SDK. `contrac
 | --- | --- |
 | `contracts/` | Canonical JSON Schemas (`<domain>/<name>/<version>.json`), the source of truth for every language |
 | `docs/protocol.md` | The language-neutral wire protocol |
+| `docs/idempotency.md` | Optional duplicate suppression (inbox) with PostgreSQL |
 | `docs/operations.md` | Inspecting and replaying failed messages (`polytransit-admin`) |
 | `conformance/` | Language-neutral test vectors every SDK must pass |
 | `interop/` | Cross-language matrix (every SDK publishes, every SDK consumes) |

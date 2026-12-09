@@ -173,6 +173,12 @@ the original. The message id and all other headers are kept; `x-error-*`, `x-inv
 | `x-replayed-at` | ISO-8601 replay time |
 | `x-replayed-from` | The error or invalid queue it was replayed from |
 
+### 6.5 Idempotency (optional, no wire change)
+
+A consumer may suppress duplicate execution by remembering the envelope `messageId` per consumer queue before running the
+handler ([idempotency.md](idempotency.md)). Nothing is added to the wire. A claim is released when the handler fails, so retry,
+`_error` and replay behave exactly as above; a message id that was processed successfully is acknowledged without running the handler.
+
 ## 7. Operational behaviour
 
 These are protocol-level expectations so that SDKs behave the same way, not implementation details.

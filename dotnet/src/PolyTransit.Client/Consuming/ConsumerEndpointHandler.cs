@@ -1,7 +1,9 @@
 using System.Text.Json;
 using PolyTransit.Client.Configuration;
 using PolyTransit.Consumers;
+using PolyTransit.Client.Inbox;
 using PolyTransit.Contracts;
+using PolyTransit.Inbox;
 using PolyTransit.Messages;
 using PolyTransit.Serialization;
 using PolyTransit.Transport;
@@ -21,7 +23,9 @@ public sealed class ConsumerEndpointHandler<TMessage, TConsumer>(
     int maxAttempts,
     IMessageSerializer serializer,
     IServiceScopeFactory scopeFactory,
-    ILogger logger) : IInboundMessageHandler
+    ILogger logger,
+    InboxGuard? inbox = null,
+    string consumerKey = "") : IInboundMessageHandler
     where TConsumer : class, IMessageConsumer<TMessage>
 {
     public async Task<InboundResult> HandleAsync(InboundTransportMessage message, CancellationToken cancellationToken)
@@ -61,19 +65,41 @@ public sealed class ConsumerEndpointHandler<TMessage, TConsumer>(
             Source = envelope.Source,
         };
 
+        var messageKey = envelope.MessageId.ToString();
+        var claimed = false;
         try
         {
+            if (inbox is not null)
+            {
+                await inbox.PurgeIfDueAsync(cancellationToken);
+                switch (await inbox.Store.TryBeginAsync(consumerKey, messageKey, inbox.Options.Lease, cancellationToken))
+                {
+                    case InboxBeginResult.Duplicate:
+                        logger.LogInformation("Message {MessageId} ({Contract}) was already processed by {Consumer}; acknowledged without running the handler",
+                            envelope.MessageId, envelope.Contract, typeof(TConsumer).Name);
+                        return InboundResult.Ack;
+                    case InboxBeginResult.InProgress:
+                        // Another worker is on it. Not acknowledged: if it fails, this copy is the retry; if it succeeds, the retry is a duplicate.
+                        throw new InvalidOperationException($"Message {envelope.MessageId} is being processed by another worker.");
+                }
+                claimed = true;
+            }
+
             await using var scope = scopeFactory.CreateAsyncScope();
             var consumer = scope.ServiceProvider.GetRequiredService<TConsumer>();
             await consumer.ConsumeAsync(context, cancellationToken);
+            if (claimed) await inbox!.Store.CompleteAsync(consumerKey, messageKey, cancellationToken);
             return InboundResult.Ack;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
+            // Shutting down mid-handler: release the claim so the redelivery is not blocked until the lease runs out.
+            if (claimed) await ReleaseAsync(messageKey);
             throw;
         }
         catch (Exception ex)
         {
+            if (claimed) await ReleaseAsync(messageKey);
             // Attempts so far travel with the message (x-retry-count), so the policy needs no state in this process.
             var attempt = ReadRetryCount(message.Headers) + 1;
             var exhausted = attempt >= maxAttempts;
@@ -83,6 +109,12 @@ public sealed class ConsumerEndpointHandler<TMessage, TConsumer>(
                 typeof(TConsumer).Name, envelope.MessageId, envelope.Contract, attempt, maxAttempts, disposition);
             return new InboundResult(disposition, $"Consumer {typeof(TConsumer).Name} threw {ex.GetType().Name} on attempt {attempt}.");
         }
+    }
+
+    private async Task ReleaseAsync(string messageKey)
+    {
+        try { await inbox!.Store.AbandonAsync(consumerKey, messageKey, CancellationToken.None); }
+        catch (Exception ex) { logger.LogWarning(ex, "Could not release the inbox claim for {MessageId}; it expires with the lease", messageKey); }
     }
 
     private static int ReadRetryCount(IReadOnlyDictionary<string, string> headers) =>

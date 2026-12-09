@@ -11,6 +11,7 @@ import { ConsumerPipeline, readRetryCount, type Handler } from "./pipeline.js";
 import { RegistryClient } from "./registry.js";
 import * as topology from "./topology.js";
 import { RetrySchedule } from "./retry.js";
+import { InboxGuard, type InboxOptions, type InboxStore } from "./inbox.js";
 
 export interface MessagingOptions {
   applicationName: string;
@@ -28,6 +29,12 @@ export interface MessagingOptions {
   retryBackoffFactor?: number;
   /** Wait either the delay or half of it, to spread out retries. Default true. */
   retryJitter?: boolean;
+  /**
+   * Opt in to duplicate suppression: a message id a consumer already processed is acknowledged without running its handler.
+   * See docs/idempotency.md for what this does and does not guarantee.
+   */
+  inbox?: InboxStore;
+  inboxOptions?: InboxOptions;
   /** Drop failing messages instead of retrying them. Default false. */
   discardOnFailure?: boolean;
   /** Window (ms) in which an unreachable registry or broker is retried at startup. Default 0 (fail fast). */
@@ -76,7 +83,7 @@ function normalizeHeaders(raw: Record<string, unknown> | undefined): Record<stri
  */
 export class Messaging {
   readonly applicationName: string;
-  private readonly o: Required<Omit<MessagingOptions, "logger">>;
+  private readonly o: Required<Omit<MessagingOptions, "logger" | "inbox" | "inboxOptions">>;
   private readonly log: Logger;
   private readonly pubs = new Map<string, ContractIdentity>();
   private readonly cons: { identity: ContractIdentity; handler: Handler }[] = [];
@@ -112,6 +119,7 @@ export class Messaging {
       confirmTimeoutMs: options.confirmTimeoutMs ?? 30_000,
       failOnUnroutable: options.failOnUnroutable ?? false,
     };
+    this.inboxGuard = options.inbox ? new InboxGuard(options.inbox, options.inboxOptions) : undefined;
     this.schedule = new RetrySchedule(
       this.o.maxConsumerAttempts, this.o.retryInitialDelayMs / 1000, this.o.retryMaxDelayMs / 1000, this.o.retryBackoffFactor, this.o.retryJitter,
     );
@@ -216,6 +224,7 @@ export class Messaging {
   }
 
   private readonly schedule: RetrySchedule;
+  private readonly inboxGuard: InboxGuard | undefined;
 
   private async startConsumer(ch: ConfirmChannel, identity: ContractIdentity, handler: Handler): Promise<void> {
     const exchange = topology.exchangeName(identity.name);
@@ -235,7 +244,7 @@ export class Messaging {
 
     const pipeline = new ConsumerPipeline(
       this.contracts.get(identity.toString())!, handler, this.o.maxConsumerAttempts, this.o.discardOnFailure,
-      (level, msg) => this.log[level](msg),
+      (level, msg) => this.log[level](msg), this.inboxGuard, queue,
     );
     const { consumerTag } = await ch.consume(queue, (msg) => {
       if (!msg) return;

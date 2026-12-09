@@ -1,6 +1,7 @@
 using PolyTransit.Consumers;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace PolyTransit.Client.Configuration;
 
@@ -63,6 +64,27 @@ public sealed class MessagingOptions
     public TimeSpan StartupRetryTimeout { get; set; } = TimeSpan.Zero;
 
     public TimeSpan ContractRegistryTimeout { get; set; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>
+    /// Opt in to duplicate suppression: a message id a consumer has already processed is acknowledged without running its
+    /// handler. <typeparamref name="TStore"/> is resolved from DI. See docs/idempotency.md for what this does and does not guarantee.
+    /// </summary>
+    public MessagingOptions UseInbox<TStore>(Action<PolyTransit.Client.Inbox.InboxOptions>? configure = null)
+        where TStore : class, PolyTransit.Inbox.IInboxStore =>
+        UseInbox(services => services.TryAddSingleton<PolyTransit.Inbox.IInboxStore, TStore>(), configure);
+
+    /// <summary>Opt in to duplicate suppression with a store you register yourself (for example a Postgres one).</summary>
+    public MessagingOptions UseInbox(Action<IServiceCollection> registerStore, Action<PolyTransit.Client.Inbox.InboxOptions>? configure = null)
+    {
+        var inbox = new PolyTransit.Client.Inbox.InboxOptions();
+        configure?.Invoke(inbox);
+        return ConfigureServices(services =>
+        {
+            registerStore(services);
+            services.TryAddSingleton(inbox);
+            services.TryAddSingleton<PolyTransit.Client.Inbox.InboxGuard>();
+        });
+    }
 
     public IReadOnlyList<Type> Publishers => _publishers;
 

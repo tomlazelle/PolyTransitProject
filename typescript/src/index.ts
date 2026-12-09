@@ -6,3 +6,4 @@ export {
   TransportUnavailableError, UnroutableMessageError, type ValidationError,
 } from "./errors.js";
 export { RetrySchedule } from "./retry.js";
+export { InMemoryInboxStore, PostgresInboxStore, InboxGuard, INBOX_SCHEMA, type InboxStore, type InboxOptions, type BeginResult } from "./inbox.js";

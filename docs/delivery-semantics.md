@@ -64,6 +64,8 @@ reported but nothing is on any queue.
 * Recovery is automatic (restore the connection, topology and consumers). Anything you published that was not confirmed is
   your decision to retry; the framework does not replay publishes.
 
+Consumer-side duplicate suppression is opt-in: see [idempotency.md](idempotency.md).
+
 ## Retry and deduplication guidance
 
 1. Treat **confirmed** as done and **not sent** as safe to retry.

@@ -34,7 +34,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Build and start the stack
-        run: docker compose up -d --build --wait
+        run: docker compose --profile inbox up -d --build --wait
       - name: Smoke test
         run: |
           curl -sf localhost:5051/health/ready
@@ -46,6 +46,7 @@ jobs:
         working-directory: python
         env:
           POLYTRANSIT_AMQP_URL: amqp://guest:guest@localhost:5672/
+          POLYTRANSIT_POSTGRES_URL: postgresql://polytransit:polytransit@localhost:5432/polytransit
           POLYTRANSIT_REGISTRY_URL: http://localhost:5050
           POLYTRANSIT_SAMPLE_PRODUCER_URL: http://localhost:5051
           POLYTRANSIT_RESTART_BROKER_CMD: docker compose restart rabbitmq
@@ -62,6 +63,7 @@ jobs:
         working-directory: typescript
         env:
           POLYTRANSIT_AMQP_URL: amqp://guest:guest@localhost:5672/
+          POLYTRANSIT_POSTGRES_URL: postgresql://polytransit:polytransit@localhost:5432/polytransit
           POLYTRANSIT_REGISTRY_URL: http://localhost:5050
           POLYTRANSIT_SAMPLE_PRODUCER_URL: http://localhost:5051
           POLYTRANSIT_RESTART_BROKER_CMD: docker compose restart rabbitmq
