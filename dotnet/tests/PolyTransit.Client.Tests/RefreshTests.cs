@@ -66,6 +66,7 @@ public class RefreshTests
         public Exception? Failure;
         public int Calls;
         public TaskCompletionSource? Gate;
+        public int GateAfter;   // calls up to this many pass the gate
 
         public Registry Put(ContractIdentity id, string hash, string? schema = null)
         {
@@ -75,8 +76,8 @@ public class RefreshTests
 
         public async Task<RegistryContract?> GetContractAsync(ContractIdentity identity, CancellationToken ct)
         {
-            Interlocked.Increment(ref Calls);
-            if (Gate is not null) await Gate.Task;
+            var call = Interlocked.Increment(ref Calls);
+            if (Gate is not null && call > GateAfter) await Gate.Task;
             if (Failure is not null) throw Failure;
             return Contracts.GetValueOrDefault(identity);
         }
@@ -177,6 +178,43 @@ public class RefreshTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => first);
         registry.Gate.SetResult();
         Assert.Equal(RefreshOutcome.Loaded, (await second).Outcome);
+    }
+
+    [Fact]
+    public async Task A_joining_caller_keeps_its_own_hash_check()
+    {
+        var registry = new Registry().Put(V10, A);
+        var rt = Runtime(registry);
+        await rt.StartAsync(default);
+        registry.Put(V11, A);   // the registry's hash for 1.1 is A
+        registry.Gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var first = rt.RefreshContractAsync(V11);            // e.g. a periodic reconcile: no expectation
+        var second = rt.RefreshContractAsync(V11, B);        // a notification that announced B
+        await Task.Delay(50);
+        registry.Gate.SetResult();
+
+        Assert.Equal(RefreshOutcome.Loaded, (await first).Outcome);
+        var rejected = await second;
+        Assert.Equal(RefreshOutcome.Rejected, rejected.Outcome);
+        Assert.Contains("notification", rejected.Reason);
+    }
+
+    [Fact]
+    public async Task Cancelling_startup_stops_waiting_for_a_stalled_accepted_version()
+    {
+        var registry = new Registry().Put(V10, A);
+        var rt = Runtime(registry);
+        using var cts = new CancellationTokenSource();
+        // Gate stays closed for the accepted 1.1 only after 1.0 has loaded: block every call after the first.
+        var blocker = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        registry.GateAfter = 1;
+        registry.Gate = blocker;
+        var start = rt.StartAsync(cts.Token);
+        await Task.Delay(100);
+        cts.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => start.WaitAsync(TimeSpan.FromSeconds(5)));
+        blocker.SetResult();
     }
 
     [Fact]

@@ -98,7 +98,7 @@ public sealed class MessagingRuntime
 
             _cache = new ContractCache(descriptors);
             _wanted = [.. required.Keys, .. _accepted.Values.SelectMany(v => v)];
-            await LoadAcceptedVersionsAsync(failures);
+            await LoadAcceptedVersionsAsync(failures, cancellationToken);
             if (failures.Count > 0) throw new MessagingInitializationException(failures);
             _typeContracts = required
                 .SelectMany(kv => kv.Value.Select(type => (type, identity: kv.Key)))
@@ -175,7 +175,21 @@ public sealed class MessagingRuntime
             try { return await RefreshCoreAsync(id, expectedHash); }
             finally { _refreshing.TryRemove(id, out _); }
         }));
-        return shared.Value.WaitAsync(cancellationToken);
+        return CheckCallerHashAsync(shared.Value, identity, expectedHash, cancellationToken);
+    }
+
+    /// <summary>
+    /// The fetch is shared, but each caller keeps its own check: a notification that announced hash X must not receive a success for a
+    /// registry answer with hash Y just because a reconcile fetched it first. The caller's wait (not the shared fetch) is cancelled.
+    /// </summary>
+    private async Task<RefreshResult> CheckCallerHashAsync(Task<RefreshResult> shared, ContractIdentity identity, string? expectedHash, CancellationToken ct)
+    {
+        var result = await shared.WaitAsync(ct);
+        if (expectedHash is null || !result.Ok || result.Hash is null || result.Hash == expectedHash) return result;
+        var rejected = new RefreshResult(identity, RefreshOutcome.Rejected,
+            $"The hash for {identity} differs from the one in the notification (notification {expectedHash}, registry {result.Hash}).", result.Hash);
+        Record(rejected);
+        return rejected;
     }
 
     /// <summary>Checks every configured contract against the registry: loads the missing ones, flags any that differ. Also runs on a timer and after a reconnect.</summary>
@@ -228,6 +242,13 @@ public sealed class MessagingRuntime
             result = new(identity, RefreshOutcome.Unavailable, ex.Message);
         }
 
+        Record(result);
+        return result;
+    }
+
+    private void Record(RefreshResult result)
+    {
+        var identity = result.Identity;
         RefreshCounter.Add(1, new KeyValuePair<string, object?>("outcome", result.OutcomeName),
             new KeyValuePair<string, object?>("contract", identity.ToString()));
         var level = result.Outcome switch
@@ -237,13 +258,12 @@ public sealed class MessagingRuntime
             _ => LogLevel.Error,
         };
         _logger.Log(level, "Contract refresh of {Contract}: {Outcome} {Reason}", identity, result.OutcomeName, result.Reason);
-        return result;
     }
 
     /// <summary>Accepted versions may legitimately not exist yet: load those that do, pick the rest up later. Anything wrong with one that exists fails startup.</summary>
-    private async Task LoadAcceptedVersionsAsync(List<InitializationFailure> failures)
+    private async Task LoadAcceptedVersionsAsync(List<InitializationFailure> failures, CancellationToken ct)
     {
-        var results = await Task.WhenAll(_accepted.Values.SelectMany(v => v).Distinct().Select(i => RefreshContractAsync(i)));
+        var results = await Task.WhenAll(_accepted.Values.SelectMany(v => v).Distinct().Select(i => RefreshContractAsync(i, null, ct)));
         foreach (var r in results.Where(r => r.Outcome is RefreshOutcome.Rejected or RefreshOutcome.InvalidSchema or RefreshOutcome.Conflict))
             failures.Add(new("An accepted contract version cannot be used.", r.Identity.ToString(), Detail: r.Reason));
     }

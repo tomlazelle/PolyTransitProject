@@ -2,9 +2,10 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ConsumerPipeline, ContractIdentity, ContractNotFound, ContractStore, Messaging, SchemaValidator, decide } from "../src/index.js";
 import type { AcceptedVersions } from "../src/pipeline.js";
+import { RegistryClient } from "../src/registry.js";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "conformance", "refresh");
 const cases = JSON.parse(readFileSync(join(root, "decisions.json"), "utf8")).cases as any[];
@@ -64,6 +65,38 @@ describe("ContractStore", () => {
     expect(results.every((r) => r.outcome === "loaded")).toBe(true);
     expect(store.isRefreshing(V11)).toBe(false);
   });
+});
+
+describe("shared fetches", () => {
+  it("a joining caller keeps its own hash check", async () => {
+    const store = new ContractStore();
+    let open!: () => void;
+    const gate = new Promise<void>((r) => (open = r));
+    const slow = async () => { await gate; return body(); }; // the registry's hash is A
+    const first = store.refresh(V11, slow);
+    const second = store.refresh(V11, slow, B); // a notification that announced B
+    open();
+    expect((await first).outcome).toBe("loaded");
+    const rejected = await second;
+    expect(rejected.outcome).toBe("rejected");
+    expect(rejected.reason).toContain("notification");
+    expect(store.stats.rejected).toBe(1);
+  });
+});
+
+describe("an unusable registry answer", () => {
+  afterEach(() => vi.restoreAllMocks());
+  const answers: [string, () => Response][] = [
+    ["unsupported schema", () => Response.json({ ...body(), schemaVersion: "draft-07" })],
+    ["malformed json", () => new Response("{nope", { status: 200 })],
+    ["not an object", () => Response.json(null)],
+  ];
+  for (const [name, make] of answers)
+    it(`is rejected, not unavailable: ${name}`, async () => {
+      vi.spyOn(globalThis, "fetch").mockImplementation(async () => make());
+      const registry = new RegistryClient("http://r");
+      expect((await new ContractStore().refresh(V11, (i) => registry.get(i))).outcome).toBe("rejected");
+    });
 });
 
 function message(version: string) {

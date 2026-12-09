@@ -22,6 +22,12 @@ export class ContractNotRegisteredError extends StartupError {
   readonly notFound = true;
 }
 
+/** The registry answered, but not with a usable contract. */
+export class InvalidRegistryResponseError extends StartupError {
+  /** Lets a refresh tell "rejected" from "could not ask". */
+  readonly rejected = true;
+}
+
 /** Fetches contracts from the Contract Registry (protocol section 8). Used at startup only, never per message. */
 export class RegistryClient {
   private readonly base: string;
@@ -51,9 +57,15 @@ export class RegistryClient {
         `Contract registry refused access to ${identity} (HTTP 403): the token needs the contracts:read scope and the contract's namespace.`,
       );
     if (res.status !== 200) throw new StartupError(`Contract registry returned ${res.status} for ${identity}.`, res.status >= 500);
-    const body = (await res.json()) as RegistryContract;
+    let body: RegistryContract;
+    try {
+      body = (await res.json()) as RegistryContract;
+    } catch (ex) {
+      throw new InvalidRegistryResponseError(`Contract registry returned malformed JSON for ${identity}.`, false, { cause: ex });
+    }
+    if (typeof body !== "object" || body === null) throw new InvalidRegistryResponseError(`Contract registry returned a malformed contract for ${identity}.`);
     if (body.schemaType !== "json-schema" || body.schemaVersion !== "2020-12")
-      throw new StartupError(`Contract ${identity} uses unsupported schema ${body.schemaType}/${body.schemaVersion}.`);
+      throw new InvalidRegistryResponseError(`Contract ${identity} uses unsupported schema ${body.schemaType}/${body.schemaVersion}.`);
     return body;
   }
 }

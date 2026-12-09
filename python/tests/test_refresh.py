@@ -4,10 +4,12 @@ import json
 import uuid
 from pathlib import Path
 
+import httpx
 import pytest
 
 from polytransit import Contract, ConsumerPipeline, ContractIdentity, Disposition, Messaging, RefreshOutcome, SchemaValidator
 from polytransit.refresh import ContractNotFound, ContractStore, decide
+from polytransit.registry import RegistryClient
 
 ROOT = Path(__file__).resolve().parents[2] / "conformance" / "refresh"
 CASES = json.loads((ROOT / "decisions.json").read_text())["cases"]
@@ -108,6 +110,36 @@ async def test_a_cancelled_waiter_does_not_cancel_the_shared_fetch():
     assert V11 in store
 
 
+async def test_a_joining_caller_keeps_its_own_hash_check():
+    store = ContractStore()
+    gate = asyncio.Event()
+
+    async def slow(_):
+        await gate.wait()
+        return body()   # the registry's hash is A
+
+    first = asyncio.create_task(store.refresh(V11, slow))                     # e.g. a periodic reconcile: no expectation
+    second = asyncio.create_task(store.refresh(V11, slow, expected_hash=B))   # a notification that announced B
+    await asyncio.sleep(0.05)
+    gate.set()
+    assert (await first).outcome is RefreshOutcome.LOADED
+    rejected = await second
+    assert rejected.outcome is RefreshOutcome.REJECTED and "notification" in (rejected.reason or "")
+    assert store.stats["rejected"] == 1
+
+
+@pytest.mark.parametrize("response", [
+    lambda: httpx.Response(200, json={**body(), "schemaVersion": "draft-07"}),
+    lambda: httpx.Response(200, content=b"{nope"),
+    lambda: httpx.Response(200, json=[1, 2]),
+], ids=["unsupported-schema", "malformed-json", "not-an-object"])
+async def test_an_unusable_registry_answer_is_rejected_not_unavailable(response):
+    client = httpx.AsyncClient(base_url="http://r", transport=httpx.MockTransport(lambda request: response()))
+    registry = RegistryClient("http://r", client=client)
+    assert (await ContractStore().refresh(V11, registry.get)).outcome is RefreshOutcome.REJECTED
+    await client.aclose()
+
+
 class _Accepted:
     def __init__(self, store, configured, nudged):
         self.store, self.configured, self.nudged = store, configured, nudged
@@ -185,7 +217,6 @@ async def test_an_unreachable_registry_is_an_outcome_not_an_exception_and_change
 
 import os  # noqa: E402
 
-import httpx  # noqa: E402
 
 AMQP = os.environ.get("POLYTRANSIT_AMQP_URL")
 REGISTRY = os.environ.get("POLYTRANSIT_REGISTRY_URL")

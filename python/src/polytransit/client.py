@@ -127,6 +127,7 @@ class Messaging:
         self._refresh_interval, self._refresh_on_notification = contract_refresh_interval, refresh_on_notification
         self._refresh_task: asyncio.Task[None] | None = None
         self._nudges: set[asyncio.Task[Any]] = set()
+        self._refresh_registry: RegistryClient | None = None
         self._connection: aio_pika.abc.AbstractRobustConnection | None = None
         self._channel: aio_pika.abc.AbstractRobustChannel | None = None
         self._consumer_tags: list[tuple[aio_pika.abc.AbstractQueue, str]] = []
@@ -171,20 +172,20 @@ class Messaging:
         identity = ContractIdentity.parse(contract)
         if identity not in self._wanted():
             raise ValueError(f"{identity} is not configured for this application (publishes, consumes or accept_versions).")
-        registry = RegistryClient(self._registry_url, token=self._registry_token)
-        try:
-            return await self._store.refresh(identity, registry.get, expected_hash)
-        finally:
-            await registry.aclose()
+        return await self._store.refresh(identity, self._refresh_client().get, expected_hash)
 
     async def reconcile_contracts(self) -> list[RefreshResult]:
         """Check every configured contract against the registry: load the missing ones, flag any that differ from what is loaded.
         Run on a timer (``contract_refresh_interval``) and after a broker reconnect; call it yourself for a forced refresh."""
-        registry = RegistryClient(self._registry_url, token=self._registry_token)
-        try:
-            return list(await asyncio.gather(*(self._store.refresh(i, registry.get) for i in self._wanted())))
-        finally:
-            await registry.aclose()
+        get = self._refresh_client().get
+        return list(await asyncio.gather(*(self._store.refresh(i, get) for i in self._wanted())))
+
+    def _refresh_client(self) -> RegistryClient:
+        """One registry client for all refreshes. A shared fetch outlives any single waiter, so no waiter may own (or close) it:
+        it is closed with the transport."""
+        if self._refresh_registry is None:
+            self._refresh_registry = RegistryClient(self._registry_url, token=self._registry_token)
+        return self._refresh_registry
 
     @property
     def refresh_stats(self) -> dict[str, int]:
@@ -236,7 +237,7 @@ class Messaging:
                     continue
                 if identity not in required and any(identity in extra for extra in self._accepts.values()):
                     # An extra accepted version may legitimately not exist yet: load it if it does, pick it up later if not.
-                    result = await self._store.refresh(identity, registry.get)
+                    result = await self._store.refresh(identity, self._refresh_client().get)
                     if result.outcome in (RefreshOutcome.REJECTED, RefreshOutcome.INVALID_SCHEMA, RefreshOutcome.CONFLICT):
                         problems.append(f"Accepted contract {identity} cannot be used: {result.reason}")
                     continue
@@ -452,6 +453,10 @@ class Messaging:
 
     async def _close_transport(self) -> None:
         self._ready = False
+        client, self._refresh_registry = self._refresh_registry, None
+        if client is not None:
+            await self._store.wait_idle()   # a running shared fetch finishes before its transport closes
+            await client.aclose()
         conn, self._connection, self._channel = self._connection, None, None
         if conn is not None:
             try:

@@ -8,7 +8,7 @@ import httpx
 
 from .contracts import ContractIdentity
 from .errors import StartupError
-from .refresh import ContractNotFound
+from .refresh import ContractNotFound, ContractRejected
 
 
 # A bearer token, or a (sync or async) callable returning one. A callable is asked before every request, so a rotated token
@@ -21,6 +21,10 @@ _SAFE_TOKEN = re.compile(r"[\x21-\x7e]+")
 
 class ContractNotRegistered(StartupError, ContractNotFound):
     """The registry has no such contract."""
+
+
+class InvalidRegistryResponse(StartupError, ContractRejected):
+    """The registry answered, but not with a usable contract."""
 
 
 class RegistryClient:
@@ -65,9 +69,14 @@ class RegistryClient:
             )
         if r.status_code != 200:
             raise StartupError(f"Contract registry returned {r.status_code} for {identity}.")
-        body = r.json()
+        try:
+            body = r.json()
+        except ValueError as ex:
+            raise InvalidRegistryResponse(f"Contract registry returned malformed JSON for {identity}.") from ex
+        if not isinstance(body, dict):
+            raise InvalidRegistryResponse(f"Contract registry returned a malformed contract for {identity}.")
         if body.get("schemaType") != "json-schema" or body.get("schemaVersion") != "2020-12":
-            raise StartupError(f"Contract {identity} uses unsupported schema {body.get('schemaType')}/{body.get('schemaVersion')}.")
+            raise InvalidRegistryResponse(f"Contract {identity} uses unsupported schema {body.get('schemaType')}/{body.get('schemaVersion')}.")
         return body
 
     async def aclose(self) -> None:

@@ -24,6 +24,11 @@ export interface RefreshResult {
   hash?: string;
 }
 
+/** Thrown by a fetch function when the registry answered with something unusable (an error with `rejected === true` counts too). */
+export class ContractRejected extends Error {
+  readonly rejected = true;
+}
+
 /** Thrown by a fetch function when the registry has no such contract (an error with `notFound === true` counts too). */
 export class ContractNotFound extends Error {
   readonly notFound = true;
@@ -96,11 +101,25 @@ export class ContractStore {
   /** Fetch, check and add `identity`. Concurrent calls for one identity share a single fetch. */
   refresh(identity: ContractIdentity, fetch: Fetch, expectedHash?: string): Promise<RefreshResult> {
     const key = identity.toString();
-    const running = this.inflight.get(key);
-    if (running) return running;
-    const p = this.run(identity, fetch, expectedHash).finally(() => this.inflight.delete(key));
-    this.inflight.set(key, p);
-    return p;
+    let shared = this.inflight.get(key);
+    if (!shared) {
+      shared = this.run(identity, fetch, expectedHash).finally(() => this.inflight.delete(key));
+      this.inflight.set(key, shared);
+    }
+    // The fetch is shared, but each caller keeps its own check: a notification that announced hash X must not get a success for a
+    // registry answer with hash Y just because a reconcile fetched it first.
+    return shared.then((r) =>
+      expectedHash && (r.outcome === "loaded" || r.outcome === "unchanged") && r.hash && r.hash !== expectedHash
+        ? this.done({
+            identity, outcome: "rejected", hash: r.hash,
+            reason: `The hash for ${identity} differs from the one in the notification (notification ${expectedHash}, registry ${r.hash}).`,
+          })
+        : r);
+  }
+
+  /** Resolves when no fetch is running. */
+  async idle(): Promise<void> {
+    await Promise.allSettled([...this.inflight.values()]);
   }
 
   private async run(identity: ContractIdentity, fetch: Fetch, expectedHash?: string): Promise<RefreshResult> {
@@ -108,7 +127,8 @@ export class ContractStore {
     try {
       body = await fetch(identity);
     } catch (ex) {
-      return this.done({ identity, outcome: (ex as { notFound?: boolean })?.notFound === true ? "notFound" : "unavailable", reason: (ex as Error).message });
+      const e = ex as { notFound?: boolean; rejected?: boolean };
+      return this.done({ identity, outcome: e?.notFound === true ? "notFound" : e?.rejected === true ? "rejected" : "unavailable", reason: (ex as Error).message });
     }
     const current = this.get(identity);
     const d = decide(identity, current?.hash, body, expectedHash);

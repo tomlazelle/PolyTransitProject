@@ -48,6 +48,10 @@ class ContractNotFound(Exception):
     """Raised by a fetch function when the registry has no such contract."""
 
 
+class ContractRejected(Exception):
+    """Raised by a fetch function when the registry answered with something unusable (unsupported schema, malformed body)."""
+
+
 Fetch = Callable[[ContractIdentity], Awaitable[dict[str, Any]]]
 
 
@@ -98,6 +102,10 @@ class ContractStore:
     def __contains__(self, identity: object) -> bool:
         return identity in self._items
 
+    async def wait_idle(self) -> None:
+        """Wait for running fetches to finish (they are shared, so nothing may close their transport before then)."""
+        await asyncio.gather(*self._inflight.values(), return_exceptions=True)
+
     def is_refreshing(self, identity: ContractIdentity) -> bool:
         return identity in self._inflight
 
@@ -107,18 +115,26 @@ class ContractStore:
     async def refresh(self, identity: ContractIdentity, fetch: Fetch, expected_hash: str | None = None) -> RefreshResult:
         """Fetch, check and add ``identity``. Concurrent calls for one identity share a single fetch."""
         running = self._inflight.get(identity)
-        if running is not None:
-            return await asyncio.shield(running)
-        task = asyncio.ensure_future(self._refresh(identity, fetch, expected_hash))
-        self._inflight[identity] = task
-        task.add_done_callback(lambda _t: self._inflight.pop(identity, None))
-        return await asyncio.shield(task)
+        if running is None:
+            running = asyncio.ensure_future(self._refresh(identity, fetch, expected_hash))
+            self._inflight[identity] = running
+            running.add_done_callback(lambda _t: self._inflight.pop(identity, None))
+        result = await asyncio.shield(running)   # a cancelled waiter does not cancel the shared fetch
+        # The fetch is shared, but each caller keeps its own check: a notification that announced hash X must not get a success for a
+        # registry answer with hash Y just because a reconcile fetched it first.
+        if expected_hash and result.ok and result.hash and result.hash != expected_hash:
+            return self._done(RefreshResult(identity, RefreshOutcome.REJECTED, (
+                f"The hash for {identity} differs from the one in the notification "
+                f"(notification {expected_hash}, registry {result.hash})."), result.hash))
+        return result
 
     async def _refresh(self, identity: ContractIdentity, fetch: Fetch, expected_hash: str | None) -> RefreshResult:
         try:
             body = await fetch(identity)
         except ContractNotFound as ex:
             return self._done(RefreshResult(identity, RefreshOutcome.NOT_FOUND, str(ex)))
+        except ContractRejected as ex:   # the registry answered, but with something unusable (unsupported schema, malformed body)
+            return self._done(RefreshResult(identity, RefreshOutcome.REJECTED, str(ex)))
         except Exception as ex:  # noqa: BLE001 - registry down, 401/403, bad JSON: all leave the loaded set alone
             return self._done(RefreshResult(identity, RefreshOutcome.UNAVAILABLE, str(ex)))
         current = self._items.get(identity)
