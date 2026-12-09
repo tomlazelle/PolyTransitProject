@@ -33,4 +33,9 @@ recovers automatically (amqplib recovery); `m.isReady` is false while it is down
 
 Publishing is at-least-once: a resolved `publish()` means the broker confirmed it. Failures are typed (`TransportUnavailableError` = not sent, `PublishRejectedError`, `UnroutableMessageError` with `failOnUnroutable: true`, `PublishOutcomeUnknownError` = sent but unconfirmed, retrying may duplicate). Pass `{ signal }` to cancel. See [`docs/delivery-semantics.md`](../docs/delivery-semantics.md).
 
+Inside a handler, `publish()` fills `correlationId` / `causationId` from the message being handled (override them in the options), and
+`currentMessage()` returns it. With the optional peer dependency `@opentelemetry/api` and a registered tracer provider, publish, receive and
+handler spans are emitted and the W3C `traceparent` header continues the trace across services and SDKs; without them nothing changes.
+`tracing: false` turns spans and trace headers off. See [`docs/observability.md`](../docs/observability.md).
+
 Status: alpha. Node 20+, ESM only.

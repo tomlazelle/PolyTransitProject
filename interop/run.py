@@ -6,7 +6,8 @@ built (`npm ci && npm run build` in typescript/). Python 3 standard library only
 
 Producers : .NET sample producer (HTTP), Python SDK, TypeScript SDK
 Consumers : .NET sample consumer (container logs), Python SDK, TypeScript SDK
-Pass: all 3 consumers saw all 3 producers' messages, for both contracts, with the right `source`.
+Pass: all 3 consumers saw all 3 producers' messages, for both contracts, with the right `source`; and one W3C trace runs
+.NET -> Python -> TypeScript with the correlation/causation chain of docs/observability.md (PT-304).
 """
 import json
 import os
@@ -60,6 +61,65 @@ def wait_for_producer() -> None:
     raise SystemExit("sample producer did not become ready")
 
 
+def span_lines(text: str) -> list[dict]:
+    return [json.loads(m.group(1)) for m in re.finditer(r"SPAN (\{.*\})\s*$", text, re.MULTILINE)]
+
+
+def trace_chain(run_id: str) -> bool:
+    """One W3C trace through all three SDKs: .NET (HTTP request with a traceparent) -> Python (handler republishes) -> TypeScript.
+
+    Passes when every span is in the caller's trace, each receive span is a child of the previous publish span, the handler spans
+    nest inside the receive spans, and correlation/causation follow docs/observability.md (the trace id is never the correlation id)."""
+    trace_id, caller_span = uuid.uuid4().hex, uuid.uuid4().hex[:16]
+    py_r = child([PY, "python/examples/interop.py", "relay", f"interop-py-r-{run_id}"], ROOT)
+    ts_r = child(["node", "examples/interop.mjs", "trace", f"interop-ts-r-{run_id}"], ROOT / "typescript")
+    try:
+        wait_ready(py_r, "python relay")
+        wait_ready(ts_r, "typescript trace")
+        req = urllib.request.Request(PRODUCER_URL + "/orders", method="POST", data=json.dumps({"total": 5.0}).encode(),
+                                     headers={"content-type": "application/json", "traceparent": f"00-{trace_id}-{caller_span}-01"})
+        urllib.request.urlopen(req, timeout=15).read()
+        time.sleep(5)
+        py_r.terminate(); ts_r.terminate()
+        logs = subprocess.run(["docker", "compose", "logs", "--no-color", "sample-producer"], cwd=ROOT, capture_output=True, text=True).stdout
+        spans = [s for s in span_lines(logs) + span_lines(py_r.communicate(timeout=20)[0]) + span_lines(ts_r.communicate(timeout=20)[0])
+                 if s["trace"] == trace_id]
+
+        def one(sdk: str, kind: str):
+            found = [s for s in spans if s["sdk"] == sdk and s["kind"] == kind]
+            if len(found) != 1:
+                print(f"trace chain: expected one {sdk} {kind} span in trace {trace_id}, found {len(found)}")
+                return None
+            return found[0]
+
+        dn_pub, py_proc, py_handle, py_pub, ts_proc, ts_handle = (
+            one("dotnet", "producer"), one("python", "consumer"), one("python", "internal"),
+            one("python", "producer"), one("typescript", "consumer"), one("typescript", "internal"))
+        if not all((dn_pub, py_proc, py_handle, py_pub, ts_proc, ts_handle)):
+            print("FAIL trace chain: missing spans")
+            return False
+        checks = {
+            ".NET publish -> Python receive": py_proc["parent"] == dn_pub["span"],
+            "Python receive -> Python handler": py_handle["parent"] == py_proc["span"],
+            "Python handler -> Python publish": py_pub["parent"] == py_handle["span"],
+            "Python publish -> TypeScript receive": ts_proc["parent"] == py_pub["span"],
+            "TypeScript receive -> TypeScript handler": ts_handle["parent"] == ts_proc["span"],
+            "Python publish inherits correlation": py_pub["correlation"] == dn_pub["message"],
+            "Python publish names its cause": py_pub["causation"] == dn_pub["message"],
+            "TypeScript sees the same message": ts_proc["message"] == py_pub["message"],
+            "TypeScript sees correlation and cause": ts_proc["correlation"] == dn_pub["message"] and ts_proc["causation"] == dn_pub["message"],
+            "trace id is not the correlation id": trace_id not in (py_pub["correlation"], ts_proc["correlation"]),
+        }
+        print("trace chain (.NET -> Python -> TypeScript), trace " + trace_id)
+        for name, passed in checks.items():
+            print(f"  {'ok' if passed else 'FAIL':5}{name}")
+        return all(checks.values())
+    finally:
+        for p in (py_r, ts_r):
+            if p.poll() is None:
+                p.kill()
+
+
 def main() -> int:
     wait_for_producer()
     run_id = uuid.uuid4().hex[:6]
@@ -102,7 +162,9 @@ def main() -> int:
                 cells.append("ok" if both else "MISSING")
             print(f"{c:22}" + "".join(f"{x:>14}" for x in cells))
         print("PASS" if ok else "FAIL")
-        return 0 if ok else 1
+        chain = trace_chain(run_id)
+        print("TRACE PASS" if chain else "TRACE FAIL")
+        return 0 if ok and chain else 1
     finally:
         for p in (py_c, ts_c):
             if p.poll() is None:

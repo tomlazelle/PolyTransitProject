@@ -1,0 +1,16 @@
+{
+  "description": "Choosing correlationId and causationId for a published message. inbound is the message being handled when the publish happens (null: not inside a handler); explicit is what the caller passed. Empty strings mean 'not set'.",
+  "cases": [
+    { "name": "root message, nothing given", "inbound": null, "explicit": {}, "expect": { "correlationId": null, "causationId": null } },
+    { "name": "root message, explicit values", "inbound": null, "explicit": { "correlationId": "order-42", "causationId": "c-1" }, "expect": { "correlationId": "order-42", "causationId": "c-1" } },
+    { "name": "root message, empty strings", "inbound": null, "explicit": { "correlationId": "", "causationId": "" }, "expect": { "correlationId": null, "causationId": null } },
+    { "name": "first hop starts the workflow from the inbound message id", "inbound": { "messageId": "11111111-1111-1111-1111-111111111111", "correlationId": null }, "explicit": {}, "expect": { "correlationId": "11111111-1111-1111-1111-111111111111", "causationId": "11111111-1111-1111-1111-111111111111" } },
+    { "name": "later hop keeps the workflow id", "inbound": { "messageId": "22222222-2222-2222-2222-222222222222", "correlationId": "order-42" }, "explicit": {}, "expect": { "correlationId": "order-42", "causationId": "22222222-2222-2222-2222-222222222222" } },
+    { "name": "empty inbound correlation counts as absent", "inbound": { "messageId": "33333333-3333-3333-3333-333333333333", "correlationId": "" }, "explicit": {}, "expect": { "correlationId": "33333333-3333-3333-3333-333333333333", "causationId": "33333333-3333-3333-3333-333333333333" } },
+    { "name": "explicit correlation wins, causation still derived", "inbound": { "messageId": "44444444-4444-4444-4444-444444444444", "correlationId": "order-42" }, "explicit": { "correlationId": "invoice-7" }, "expect": { "correlationId": "invoice-7", "causationId": "44444444-4444-4444-4444-444444444444" } },
+    { "name": "explicit causation wins, correlation still derived", "inbound": { "messageId": "55555555-5555-5555-5555-555555555555", "correlationId": "order-42" }, "explicit": { "causationId": "custom" }, "expect": { "correlationId": "order-42", "causationId": "custom" } },
+    { "name": "both explicit inside a handler", "inbound": { "messageId": "66666666-6666-6666-6666-666666666666", "correlationId": "order-42" }, "explicit": { "correlationId": "a", "causationId": "b" }, "expect": { "correlationId": "a", "causationId": "b" } },
+    { "name": "empty explicit values fall back to derivation", "inbound": { "messageId": "77777777-7777-7777-7777-777777777777", "correlationId": "order-42" }, "explicit": { "correlationId": "", "causationId": "" }, "expect": { "correlationId": "order-42", "causationId": "77777777-7777-7777-7777-777777777777" } },
+    { "name": "inbound message id is written in lower case", "inbound": { "messageId": "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA", "correlationId": null }, "explicit": {}, "expect": { "correlationId": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "causationId": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa" } }
+  ]
+}

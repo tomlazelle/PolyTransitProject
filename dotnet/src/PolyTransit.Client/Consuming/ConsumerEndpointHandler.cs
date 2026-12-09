@@ -1,5 +1,6 @@
 using System.Text.Json;
 using PolyTransit.Client.Configuration;
+using PolyTransit.Client.Diagnostics;
 using PolyTransit.Consumers;
 using PolyTransit.Client.Inbox;
 using PolyTransit.Contracts;
@@ -26,14 +27,33 @@ public sealed class ConsumerEndpointHandler<TMessage, TConsumer>(
     ILogger logger,
     InboxGuard? inbox = null,
     string consumerKey = "",
-    PolyTransit.Client.Contracts.IAcceptedContractVersions? accepted = null) : IInboundMessageHandler
+    PolyTransit.Client.Contracts.IAcceptedContractVersions? accepted = null,
+    bool tracing = true) : IInboundMessageHandler
     where TConsumer : class, IMessageConsumer<TMessage>
 {
     public async Task<InboundResult> HandleAsync(InboundTransportMessage message, CancellationToken cancellationToken)
     {
+        using var span = MessagingTelemetry.StartProcess(tracing, message.Headers);
+        try
+        {
+            var result = await ProcessAsync(message, span, cancellationToken);
+            MessagingTelemetry.SetOutcome(span, result.Disposition);
+            return result;
+        }
+        catch (Exception ex)
+        {
+            MessagingTelemetry.Fail(span, ex);
+            throw;
+        }
+    }
+
+    private async Task<InboundResult> ProcessAsync(InboundTransportMessage message, System.Diagnostics.Activity? span, CancellationToken cancellationToken)
+    {
         var read = EnvelopeReader.Read(message.Body, message.Headers);
         if (!read.IsValid) return Invalid(read.Reason!, read.Errors, null);
         var envelope = read.Envelope!;
+        MessagingTelemetry.DescribeProcess(span, envelope.Contract, consumerKey, envelope.MessageId,
+            envelope.CorrelationId, envelope.CausationId, ReadRetryCount(message.Headers) + 1);
 
         var active = contract;
         if (envelope.Contract != contract.Identity)
@@ -110,7 +130,19 @@ public sealed class ConsumerEndpointHandler<TMessage, TConsumer>(
 
             await using var scope = scopeFactory.CreateAsyncScope();
             var consumer = scope.ServiceProvider.GetRequiredService<TConsumer>();
-            await consumer.ConsumeAsync(context, cancellationToken);
+            using (MessageScope.Enter(new CurrentMessage(envelope.MessageId, envelope.CorrelationId, envelope.CausationId)))
+            using (var handlerSpan = MessagingTelemetry.StartHandler(tracing, envelope.Contract))
+            {
+                try
+                {
+                    await consumer.ConsumeAsync(context, cancellationToken);
+                }
+                catch (Exception ex)
+                {
+                    MessagingTelemetry.Fail(handlerSpan, ex);
+                    throw;
+                }
+            }
             if (claimToken is not null) await inbox!.Store.CompleteAsync(consumerKey, messageKey, cancellationToken);
             return InboundResult.Ack;
         }

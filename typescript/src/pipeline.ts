@@ -3,6 +3,7 @@ import type { ContractIdentity } from "./contracts.js";
 import { H, readEnvelope } from "./envelope.js";
 import type { ValidationError } from "./errors.js";
 import type { InboxGuard } from "./inbox.js";
+import * as telemetry from "./telemetry.js";
 
 /** "defer": another worker holds the message; wait and redeliver without counting an attempt. */
 export type Disposition = "ack" | "invalid" | "retry" | "defer" | "discard" | "fault";
@@ -54,12 +55,22 @@ export class ConsumerPipeline {
     private readonly inbox?: InboxGuard,
     private readonly consumerKey = "",
     private readonly accepted?: AcceptedVersions,
+    private readonly tracing = true,
   ) {}
 
   async handle(body: Uint8Array, headers: Record<string, string>): Promise<InboundResult> {
+    return telemetry.withProcessSpan(this.tracing, headers, async (span) => {
+      const result = await this.process(body, headers, span);
+      telemetry.setOutcome(span, result.disposition);
+      return result;
+    });
+  }
+
+  private async process(body: Uint8Array, headers: Record<string, string>, span: Parameters<typeof telemetry.describeProcess>[0]): Promise<InboundResult> {
     const read = readEnvelope(body, headers);
     if (!read.envelope) return this.invalid(read.reason ?? "invalid envelope", read.errors);
     const env = read.envelope;
+    telemetry.describeProcess(span, env.contract, this.consumerKey, env.messageId, env.correlationId, env.causationId, readRetryCount(headers) + 1);
     let contract = this.contract;
     if (!env.contract.equals(contract.identity)) {
       const other = this.accepted?.lookup(env.contract);
@@ -95,10 +106,13 @@ export class ConsumerPipeline {
         if (claim.result === "in-progress") return { disposition: "defer", reason: "Being processed by another worker.", errors: [] };
         token = claim.token;
       }
-      await this.handler({
-        payload: env.payload, messageId: env.messageId, contract: env.contract, timestamp: env.timestamp,
-        source: env.source, correlationId: env.correlationId, causationId: env.causationId,
-      });
+      await telemetry.runInMessageScope({ messageId: env.messageId, correlationId: env.correlationId, causationId: env.causationId }, () =>
+        telemetry.withHandlerSpan(this.tracing, env.contract, async () => {
+          await this.handler({
+            payload: env.payload, messageId: env.messageId, contract: env.contract, timestamp: env.timestamp,
+            source: env.source, correlationId: env.correlationId, causationId: env.causationId,
+          });
+        }));
       if (token) await this.inbox!.store.complete(this.consumerKey, key);
       return { disposition: "ack", errors: [] };
     } catch (ex) {

@@ -30,7 +30,7 @@ public sealed class ConsumerEndpointFactory(
             var logger = loggerFactory.CreateLogger($"PolyTransit.Consumer.{reg.ConsumerType.Name}");
             var accepted = services?.GetService<Runtime.MessagingRuntime>()?.AcceptedVersionsFor(reg.MessageType);
             var handler = (IInboundMessageHandler)Activator.CreateInstance(
-                handlerType, descriptor, options.OnConsumerFailure, Math.Max(1, options.MaxConsumerAttempts), serializer, scopeFactory, logger, inbox, $"{options.ApplicationName}.{identity.Name}", accepted)!;
+                handlerType, descriptor, options.OnConsumerFailure, Math.Max(1, options.MaxConsumerAttempts), serializer, scopeFactory, logger, inbox, $"{options.ApplicationName}.{identity.Name}", accepted, options.Tracing)!;
             return new ConsumerEndpoint(identity, handler);
         }).ToList();
 }

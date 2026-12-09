@@ -1,0 +1,20 @@
+{
+  "description": "Reading the W3C traceparent header of a delivery. valid=false means the header is ignored and a new trace starts; the message is never rejected for it.",
+  "cases": [
+    { "name": "sampled", "header": "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01", "valid": true, "traceId": "4bf92f3577b34da6a3ce929d0e0e4736", "parentId": "00f067aa0ba902b7", "sampled": true },
+    { "name": "not sampled", "header": "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-00", "valid": true, "traceId": "4bf92f3577b34da6a3ce929d0e0e4736", "parentId": "00f067aa0ba902b7", "sampled": false },
+    { "name": "absent", "header": null, "valid": false },
+    { "name": "empty", "header": "", "valid": false },
+    { "name": "upper-case hex", "header": "00-4BF92F3577B34DA6A3CE929D0E0E4736-00F067AA0BA902B7-01", "valid": false },
+    { "name": "all-zero trace id", "header": "00-00000000000000000000000000000000-00f067aa0ba902b7-01", "valid": false },
+    { "name": "all-zero parent id", "header": "00-4bf92f3577b34da6a3ce929d0e0e4736-0000000000000000-01", "valid": false },
+    { "name": "version ff", "header": "ff-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01", "valid": false },
+    { "name": "trace id too short", "header": "00-4bf92f3577b34da6a3ce929d0e0e47-00f067aa0ba902b7-01", "valid": false },
+    { "name": "parent id too long", "header": "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b700-01", "valid": false },
+    { "name": "missing flags", "header": "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7", "valid": false },
+    { "name": "non-hex characters", "header": "00-4bf92f3577b34da6a3ce929d0e0e47zz-00f067aa0ba902b7-01", "valid": false },
+    { "name": "wrong separators", "header": "00_4bf92f3577b34da6a3ce929d0e0e4736_00f067aa0ba902b7_01", "valid": false },
+    { "name": "version 00 with extra data", "header": "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01-extra", "valid": false },
+    { "name": "free text", "header": "not a trace header", "valid": false }
+  ]
+}

@@ -11,6 +11,10 @@ public static class MessageHeaders
     public const string CausationId = "x-causation-id";
     public const string Source = "x-source";
 
+    // W3C Trace Context (docs/observability.md). Written only when a trace is active; ignored when absent or invalid.
+    public const string TraceParent = "traceparent";
+    public const string TraceState = "tracestate";
+
     // Retry bookkeeping and the error store (consumer threw too many times). Original headers are always kept.
     public const string RetryCount = "x-retry-count";
     public const string RetryReason = "x-retry-reason";

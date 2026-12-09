@@ -9,3 +9,4 @@ export { ContractStore, decide, ContractNotFound, type RefreshOutcome, type Refr
 export { RetrySchedule } from "./retry.js";
 export { InMemoryInboxStore, PostgresInboxStore, InboxGuard, INBOX_SCHEMA, type InboxStore, type InboxOptions, type BeginResult } from "./inbox.js";
 export { parseNotification, NotificationDeduper, type ContractPublished, type NotificationHandler, type ResyncHandler } from "./notifications.js";
+export { currentMessage, type CurrentMessage } from "./telemetry.js";

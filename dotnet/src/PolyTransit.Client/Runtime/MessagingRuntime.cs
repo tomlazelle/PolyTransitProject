@@ -42,6 +42,9 @@ public sealed class MessagingRuntime
     /// <summary>Meter name for the metrics this runtime emits.</summary>
     public const string MeterName = "PolyTransit.Client";
 
+    /// <summary>The <c>ActivitySource</c> name of the publish / receive / handler spans (docs/observability.md).</summary>
+    public const string ActivitySourceName = Diagnostics.MessagingTelemetry.SourceName;
+
     private static readonly Meter Metrics = new(MeterName);
 
     /// <summary>One increment per refresh, tagged <c>outcome</c> (loaded, unchanged, conflict, ...) and <c>contract</c>.</summary>
