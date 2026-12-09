@@ -99,8 +99,8 @@ body and nothing is stored:
 Versions that are numerically equal but spelled differently (`1.0` and `1.0.0`) are rejected, so there is one predecessor chain.
 Registrations are serialized in the registry process (its SQLite store is single-node), so concurrent versions are each checked
 against the true latest one. Registering identical content again stays idempotent. Seeding (`Seeding:Directory`) uses the same path, in numeric version order (`1.9` before `1.10`), so an incompatible
-file fails registry startup with the findings, which fails a CI run that seeds a registry. A command-line check for pipelines is
-[PT-205](ROADMAP.md).
+file fails registry startup with the findings, which fails a CI run that seeds a registry. The command-line check for pipelines is
+[`polytransit-contracts`](contract-ci.md).
 
 ## Test vectors
 

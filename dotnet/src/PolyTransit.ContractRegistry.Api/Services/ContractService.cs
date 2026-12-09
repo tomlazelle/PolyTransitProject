@@ -21,7 +21,7 @@ public sealed class ContractService(
     public const string SupportedSchemaType = "json-schema";
     public const string SupportedSchemaVersion = "2020-12";
 
-    public async Task<RegisterResult> RegisterAsync(RegisterContractRequest request, CancellationToken ct)
+    public async Task<RegisterResult> RegisterAsync(RegisterContractRequest request, CancellationToken ct, bool dryRun = false)
     {
         var errors = new List<string>();
         ContractIdentity? identity = null;
@@ -82,6 +82,8 @@ public sealed class ContractService(
             }
         }
 
+        if (dryRun) return new RegisterResult(RegisterOutcome.Created, candidate); // would be created; nothing stored
+
         try
         {
             await repository.AddAsync(candidate, ct);
@@ -114,12 +116,23 @@ public sealed class ContractService(
 
     /// <summary>Non-mutating: compares a candidate schema with a published version (default: the latest).</summary>
     public async Task<(CompatibilityReport? Report, IReadOnlyCollection<string> Errors, bool NotFound)> CheckCompatibilityAsync(
-        string name, JsonElement? candidate, string? against, CompatibilityMode? mode, CancellationToken ct)
+        string name, JsonElement? candidate, string? against, CompatibilityMode? mode, CancellationToken ct,
+        JsonElement? previousSchema = null)
     {
         var errors = new List<string>();
         if (candidate is null) errors.Add("schema is required.");
         else errors.AddRange(schemaValidator.Validate(candidate.Value).Select(e => $"schema: {e}"));
         if (errors.Count > 0) return (null, errors, false);
+
+        // A caller-supplied previous schema (for example an unpublished earlier version in the same change) replaces the lookup.
+        if (previousSchema is { } supplied)
+        {
+            var supplyErrors = schemaValidator.Validate(supplied).Select(e => $"previousSchema: {e}").ToList();
+            if (supplyErrors.Count > 0) return (null, supplyErrors, false);
+            var chosen = mode ?? policy.ModeFor(name);
+            if (mode is null && chosen == CompatibilityMode.None) chosen = CompatibilityMode.Backward;
+            return (CompatibilityChecker.Check(chosen, against ?? "(supplied)", supplied, candidate!.Value), [], false);
+        }
 
         var versions = (await repository.GetAllAsync(ct)).Where(c => c.Identity.Name == name).ToList();
         ContractDefinition? basis;

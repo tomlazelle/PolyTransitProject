@@ -21,6 +21,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\PolyTransit.ContractRegistry.Api\PolyTransit.ContractRegistry.Api.csproj" />
     <ProjectReference Include="..\..\src\PolyTransit.Abstractions\PolyTransit.Abstractions.csproj" />
+    <ProjectReference Include="..\..\src\PolyTransit.ContractCli\PolyTransit.ContractCli.csproj" />
   </ItemGroup>
 
 </Project>

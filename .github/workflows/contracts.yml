@@ -1,0 +1,49 @@
+name: Contracts
+
+# Governs changes to contracts/ in pull requests: lints the files, then checks every new version for compatibility against
+# the versions already on the base branch. The same steps are described in docs/contract-ci.md for your own repository.
+
+on:
+  pull_request:
+    paths:
+      - "contracts/**"
+      - "dotnet/src/PolyTransit.ContractCli/**"
+      - "dotnet/src/PolyTransit.ContractRegistry.Api/**"
+      - ".github/workflows/contracts.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: contracts-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+      - name: Build the registry and the contract CLI
+        run: |
+          dotnet build dotnet/src/PolyTransit.ContractRegistry.Api --configuration Release --output /tmp/registry
+          dotnet build dotnet/src/PolyTransit.ContractCli --configuration Release --output /tmp/cli
+      - name: Lint
+        run: dotnet /tmp/cli/polytransit-contracts.dll lint --contracts contracts
+      - name: Start a registry holding the base branch's contracts
+        run: |
+          mkdir /tmp/base && git archive "origin/${{ github.base_ref }}" contracts | tar -x -C /tmp/base
+          Seeding__Directory=/tmp/base/contracts Compatibility__Mode=backward \
+          ConnectionStrings__Registry="Data Source=/tmp/registry.db" ASPNETCORE_URLS=http://127.0.0.1:5050 \
+            nohup dotnet /tmp/registry/PolyTransit.ContractRegistry.Api.dll > /tmp/registry.log 2>&1 &
+          for i in $(seq 30); do curl -sf http://127.0.0.1:5050/health && exit 0; sleep 1; done
+          cat /tmp/registry.log; exit 1
+      - name: Compatibility with the published versions
+        run: dotnet /tmp/cli/polytransit-contracts.dll compatibility --contracts contracts --registry-url http://127.0.0.1:5050 --mode backward
+      - name: Dry-run publish (everything the registry would check)
+        run: dotnet /tmp/cli/polytransit-contracts.dll publish --dry-run --contracts contracts --registry-url http://127.0.0.1:5050

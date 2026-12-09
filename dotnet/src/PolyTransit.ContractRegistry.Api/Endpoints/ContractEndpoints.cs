@@ -25,11 +25,14 @@ public static class ContractEndpoints
             Results.Ok((await service.GetAllAsync(ct)).Select(ContractResponse.From)));
 
         app.MapPost("/contracts", async (
-            RegisterContractRequest request, ContractService service, CancellationToken ct) =>
+            RegisterContractRequest request, ContractService service, CancellationToken ct, bool dryRun = false) =>
         {
-            var result = await service.RegisterAsync(request, ct);
+            // ?dryRun=true runs every check (validity, immutability, compatibility) and stores nothing.
+            var result = await service.RegisterAsync(request, ct, dryRun);
             return result.Outcome switch
             {
+                RegisterOutcome.Created when dryRun => Results.Ok(new { dryRun = true, outcome = "created" }),
+                RegisterOutcome.AlreadyRegistered when dryRun => Results.Ok(new { dryRun = true, outcome = "alreadyRegistered" }),
                 RegisterOutcome.Created => Results.Created(
                     $"/contracts/{result.Contract!.Identity.Name}/{result.Contract.Identity.Version}",
                     ContractResponse.From(result.Contract)),
@@ -61,7 +64,7 @@ public static class ContractEndpoints
                 if (mode is null)
                     return Results.Problem("mode must be one of none, backward, forward, full.", statusCode: 400);
             }
-            var (report, errors, notFound) = await service.CheckCompatibilityAsync(name, request.Schema, request.Against, mode, ct);
+            var (report, errors, notFound) = await service.CheckCompatibilityAsync(name, request.Schema, request.Against, mode, ct, request.PreviousSchema);
             if (notFound)
                 return Results.Problem($"No published version {request.Against ?? "(any)"} of '{name}' to compare with.", statusCode: 404);
             return report is null
@@ -73,4 +76,4 @@ public static class ContractEndpoints
     }
 }
 
-public sealed record CompatibilityRequest(JsonElement? Schema, string? Against, string? Mode);
+public sealed record CompatibilityRequest(JsonElement? Schema, string? Against, string? Mode, JsonElement? PreviousSchema = null);
