@@ -78,6 +78,30 @@ public sealed class MessagingOptions
         return this;
     }
 
+    /// <summary>
+    /// Reconcile every configured contract with the registry this often: load the missing ones, flag any that differ from what is
+    /// loaded (docs/contract-refresh.md). <see cref="TimeSpan.Zero"/> (the default) turns the timer off.
+    /// </summary>
+    public TimeSpan ContractRefreshInterval { get; set; } = TimeSpan.Zero;
+
+    private readonly Dictionary<Type, List<string>> _acceptedVersions = [];
+
+    /// <summary>Extra contract versions each consumed message type also accepts (see <see cref="AcceptContractVersions{TMessage}"/>).</summary>
+    public IReadOnlyDictionary<Type, IReadOnlyList<string>> AcceptedVersions =>
+        _acceptedVersions.ToDictionary(kv => kv.Key, kv => (IReadOnlyList<string>)kv.Value);
+
+    /// <summary>
+    /// The consumer of <typeparamref name="TMessage"/> also accepts these other versions of its contract, e.g. <c>"1.1"</c>. They are
+    /// loaded from the registry when they exist and picked up later (refresh, notification) when they do not yet; a version that is not
+    /// listed stays rejected. You are asserting that the message type can read those versions' payloads.
+    /// </summary>
+    public MessagingOptions AcceptContractVersions<TMessage>(params string[] versions)
+    {
+        if (!_acceptedVersions.TryGetValue(typeof(TMessage), out var list)) _acceptedVersions[typeof(TMessage)] = list = [];
+        foreach (var v in versions.Where(v => !list.Contains(v))) list.Add(v);
+        return this;
+    }
+
     public TimeSpan ContractRegistryTimeout { get; set; } = TimeSpan.FromSeconds(30);
 
     /// <summary>

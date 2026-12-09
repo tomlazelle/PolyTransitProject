@@ -18,7 +18,8 @@ public sealed class ConsumerEndpointFactory(
     IMessageSerializer serializer,
     IServiceScopeFactory scopeFactory,
     ILoggerFactory loggerFactory,
-    Inbox.InboxGuard? inbox = null) : IConsumerEndpointFactory
+    Inbox.InboxGuard? inbox = null,
+    IServiceProvider? services = null) : IConsumerEndpointFactory
 {
     public IReadOnlyCollection<ConsumerEndpoint> Create(IContractCache cache) =>
         options.Consumers.Select(reg =>
@@ -27,8 +28,9 @@ public sealed class ConsumerEndpointFactory(
             var descriptor = cache.Get(identity);
             var handlerType = typeof(ConsumerEndpointHandler<,>).MakeGenericType(reg.MessageType, reg.ConsumerType);
             var logger = loggerFactory.CreateLogger($"PolyTransit.Consumer.{reg.ConsumerType.Name}");
+            var accepted = services?.GetService<Runtime.MessagingRuntime>()?.AcceptedVersionsFor(reg.MessageType);
             var handler = (IInboundMessageHandler)Activator.CreateInstance(
-                handlerType, descriptor, options.OnConsumerFailure, Math.Max(1, options.MaxConsumerAttempts), serializer, scopeFactory, logger, inbox, $"{options.ApplicationName}.{identity.Name}")!;
+                handlerType, descriptor, options.OnConsumerFailure, Math.Max(1, options.MaxConsumerAttempts), serializer, scopeFactory, logger, inbox, $"{options.ApplicationName}.{identity.Name}", accepted)!;
             return new ConsumerEndpoint(identity, handler);
         }).ToList();
 }

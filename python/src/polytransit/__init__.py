@@ -16,3 +16,4 @@ __all__ = [
 ]
 __version__ = "0.1.0a1"
 from .inbox import BeginResult, InboxGuard, InboxOptions, InboxStore, InMemoryInboxStore, PostgresInboxStore  # noqa: E402
+from .refresh import RefreshOutcome, RefreshResult  # noqa: E402

@@ -4,7 +4,10 @@ using PolyTransit.Client.Contracts;
 using PolyTransit.ContractRegistry.Client.Http;
 using PolyTransit.Contracts;
 using PolyTransit.Transport;
+using System.Collections.Concurrent;
+using System.Diagnostics.Metrics;
 using System.Runtime.ExceptionServices;
+using PolyTransit.Notifications;
 using Microsoft.Extensions.Logging;
 using Polly;
 using Polly.Registry;
@@ -29,6 +32,21 @@ public sealed class MessagingRuntime
     private volatile ContractCache _cache = ContractCache.Empty;
     private IReadOnlyDictionary<Type, ContractIdentity> _typeContracts = new Dictionary<Type, ContractIdentity>();
     private int _state = (int)MessagingRuntimeState.NotStarted;
+    private readonly object _swap = new();
+    private readonly ConcurrentDictionary<ContractIdentity, Lazy<Task<RefreshResult>>> _refreshing = new();
+    private IReadOnlyDictionary<Type, IReadOnlyList<ContractIdentity>> _accepted = new Dictionary<Type, IReadOnlyList<ContractIdentity>>();
+    private HashSet<ContractIdentity> _wanted = [];
+    private CancellationTokenSource? _reconcileCts;
+    private Task? _reconcileLoop;
+
+    /// <summary>Meter name for the metrics this runtime emits.</summary>
+    public const string MeterName = "PolyTransit.Client";
+
+    private static readonly Meter Metrics = new(MeterName);
+
+    /// <summary>One increment per refresh, tagged <c>outcome</c> (loaded, unchanged, conflict, ...) and <c>contract</c>.</summary>
+    private static readonly Counter<long> RefreshCounter = Metrics.CreateCounter<long>(
+        "polytransit.contract.refresh", description: "Runtime contract refreshes by outcome");
 
     public MessagingRuntime(
         MessagingOptions options,
@@ -79,6 +97,9 @@ public sealed class MessagingRuntime
             if (failures.Count > 0) throw new MessagingInitializationException(failures);
 
             _cache = new ContractCache(descriptors);
+            _wanted = [.. required.Keys, .. _accepted.Values.SelectMany(v => v)];
+            await LoadAcceptedVersionsAsync(failures);
+            if (failures.Count > 0) throw new MessagingInitializationException(failures);
             _typeContracts = required
                 .SelectMany(kv => kv.Value.Select(type => (type, identity: kv.Key)))
                 .ToDictionary(x => x.type, x => x.identity);
@@ -89,6 +110,7 @@ public sealed class MessagingRuntime
                 throw new MessagingInitializationException([new("Consumers are registered but no message transport is configured.")]);
 
             Volatile.Write(ref _state, (int)MessagingRuntimeState.Ready);
+            StartReconcileLoop();
             _logger.LogInformation("Messaging runtime ready");
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -109,6 +131,7 @@ public sealed class MessagingRuntime
     public async Task StopAsync(CancellationToken cancellationToken)
     {
         var previous = (MessagingRuntimeState)Interlocked.Exchange(ref _state, (int)MessagingRuntimeState.Stopping);
+        await StopReconcileLoopAsync();
         if (previous == MessagingRuntimeState.Ready && _transport is not null)
         {
             try { await _transport.StopAsync(cancellationToken); }
@@ -119,6 +142,140 @@ public sealed class MessagingRuntime
             Volatile.Write(ref _state, (int)MessagingRuntimeState.Stopped);
         }
         _logger.LogInformation("Messaging runtime stopped");
+    }
+
+    // -- runtime refresh (docs/contract-refresh.md) ---------------------------------------------------------------
+
+    /// <summary>The extra versions the consumer of <paramref name="messageType"/> accepts, or null when it has none.</summary>
+    public IAcceptedContractVersions? AcceptedVersionsFor(Type messageType) =>
+        _accepted.TryGetValue(messageType, out var list) && list.Count > 0 ? new AcceptedVersions(this, list.ToHashSet()) : null;
+
+    private sealed class AcceptedVersions(MessagingRuntime runtime, HashSet<ContractIdentity> identities) : IAcceptedContractVersions
+    {
+        public ContractDescriptor? Lookup(ContractIdentity identity) =>
+            identities.Contains(identity) && runtime._cache.TryGet(identity, out var d) ? d : null;
+
+        public bool IsConfigured(ContractIdentity identity) => identities.Contains(identity);
+
+        public void Nudge(ContractIdentity identity) => runtime.Nudge(identity);
+    }
+
+    /// <summary>
+    /// Fetches <paramref name="identity"/> from the registry now and adds it to the loaded contracts. Only a contract this
+    /// application is configured for can be refreshed (anything else throws, so an unknown version stays rejected). A registry problem
+    /// is an outcome, not an exception: on any failure what is loaded is exactly as before. A loaded version is never changed;
+    /// different content in the registry is a <see cref="RefreshOutcome.Conflict"/>. Concurrent calls for one contract share one fetch.
+    /// </summary>
+    public Task<RefreshResult> RefreshContractAsync(ContractIdentity identity, string? expectedHash = null, CancellationToken cancellationToken = default)
+    {
+        if (!_wanted.Contains(identity))
+            throw new ArgumentException($"{identity} is not configured for this application (a publisher, a consumer or an accepted version).", nameof(identity));
+        var shared = _refreshing.GetOrAdd(identity, id => new Lazy<Task<RefreshResult>>(async () =>
+        {
+            try { return await RefreshCoreAsync(id, expectedHash); }
+            finally { _refreshing.TryRemove(id, out _); }
+        }));
+        return shared.Value.WaitAsync(cancellationToken);
+    }
+
+    /// <summary>Checks every configured contract against the registry: loads the missing ones, flags any that differ. Also runs on a timer and after a reconnect.</summary>
+    public async Task<IReadOnlyList<RefreshResult>> ReconcileContractsAsync(CancellationToken cancellationToken = default) =>
+        await Task.WhenAll(_wanted.OrderBy(i => i.ToString(), StringComparer.Ordinal).Select(i => RefreshContractAsync(i, null, cancellationToken)));
+
+    /// <summary>Refreshes the contract a notification names, if this application is configured for it. The notification is only a hint.</summary>
+    public async Task OnContractPublishedAsync(ContractPublished published, CancellationToken cancellationToken = default)
+    {
+        ContractIdentity identity;
+        try { identity = new ContractIdentity(published.Name, published.Version); }
+        catch (ArgumentException) { return; }
+        if (_wanted.Contains(identity)) await RefreshContractAsync(identity, published.Hash, cancellationToken);
+    }
+
+    private void Nudge(ContractIdentity identity)
+    {
+        if (_refreshing.ContainsKey(identity)) return;
+        _ = Task.Run(async () =>
+        {
+            try { await RefreshContractAsync(identity); }
+            catch (Exception ex) { _logger.LogError(ex, "Background refresh of {Contract} failed", identity); }
+        });
+    }
+
+    private async Task<RefreshResult> RefreshCoreAsync(ContractIdentity identity, string? expectedHash)
+    {
+        RefreshResult result;
+        try
+        {
+            var contract = await _registry.GetContractAsync(identity, CancellationToken.None);
+            if (contract is null)
+                result = new(identity, RefreshOutcome.NotFound, $"{identity} is not registered in the contract registry.");
+            else
+            {
+                var loaded = _cache.TryGet(identity, out var held) ? held.Hash : null;
+                var d = ContractRefresh.Decide(identity, loaded, contract.Identity.Name, contract.Identity.Version,
+                    contract.SchemaType, contract.SchemaVersion, contract.Hash, contract.Schema, expectedHash);
+                if (d.Outcome == RefreshOutcome.Loaded && d.Validator is not null)
+                {
+                    var descriptor = new ContractDescriptor(identity, contract.SchemaType, contract.SchemaVersion, contract.Hash, d.Validator);
+                    lock (_swap) _cache = _cache.With(descriptor);   // the single publishing step: readers see the old or the new snapshot
+                }
+                result = new(identity, d.Outcome, d.Reason, contract.Hash);
+            }
+        }
+        catch (MalformedContractException ex) { result = new(identity, RefreshOutcome.Rejected, ex.Message); }
+        catch (Exception ex) when (ex is ContractRegistryException or TimeoutRejectedException or HttpRequestException or TaskCanceledException)
+        {
+            result = new(identity, RefreshOutcome.Unavailable, ex.Message);
+        }
+
+        RefreshCounter.Add(1, new KeyValuePair<string, object?>("outcome", result.OutcomeName),
+            new KeyValuePair<string, object?>("contract", identity.ToString()));
+        var level = result.Outcome switch
+        {
+            RefreshOutcome.Loaded or RefreshOutcome.Unchanged => LogLevel.Information,
+            RefreshOutcome.NotFound or RefreshOutcome.Unavailable => LogLevel.Warning,
+            _ => LogLevel.Error,
+        };
+        _logger.Log(level, "Contract refresh of {Contract}: {Outcome} {Reason}", identity, result.OutcomeName, result.Reason);
+        return result;
+    }
+
+    /// <summary>Accepted versions may legitimately not exist yet: load those that do, pick the rest up later. Anything wrong with one that exists fails startup.</summary>
+    private async Task LoadAcceptedVersionsAsync(List<InitializationFailure> failures)
+    {
+        var results = await Task.WhenAll(_accepted.Values.SelectMany(v => v).Distinct().Select(i => RefreshContractAsync(i)));
+        foreach (var r in results.Where(r => r.Outcome is RefreshOutcome.Rejected or RefreshOutcome.InvalidSchema or RefreshOutcome.Conflict))
+            failures.Add(new("An accepted contract version cannot be used.", r.Identity.ToString(), Detail: r.Reason));
+    }
+
+    private void StartReconcileLoop()
+    {
+        if (_options.ContractRefreshInterval <= TimeSpan.Zero) return;
+        _reconcileCts = new CancellationTokenSource();
+        var token = _reconcileCts.Token;
+        _reconcileLoop = Task.Run(async () =>
+        {
+            using var timer = new PeriodicTimer(_options.ContractRefreshInterval);
+            try
+            {
+                while (await timer.WaitForNextTickAsync(token))
+                {
+                    try { await ReconcileContractsAsync(token); }
+                    catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+                    catch (Exception ex) { _logger.LogError(ex, "Periodic contract reconcile failed"); }
+                }
+            }
+            catch (OperationCanceledException) { }
+        });
+    }
+
+    private async Task StopReconcileLoopAsync()
+    {
+        if (_reconcileCts is null) return;
+        _reconcileCts.Cancel();
+        if (_reconcileLoop is not null) await _reconcileLoop;
+        _reconcileCts.Dispose();
+        _reconcileCts = null;
     }
 
     private void ValidateOptions(List<InitializationFailure> failures)
@@ -162,6 +319,36 @@ public sealed class MessagingRuntime
             failures.Add(new("Conflicting local registrations: several message types of one contract name are consumed " +
                              "by this application, which would share a queue.",
                 Contract: group.Key, LocalType: string.Join(", ", group.Select(c => c.MessageType.FullName).Distinct())));
+
+        var accepted = new Dictionary<Type, IReadOnlyList<ContractIdentity>>();
+        foreach (var (type, versions) in _options.AcceptedVersions)
+        {
+            if (!_options.Consumers.Any(c => c.MessageType == type))
+            {
+                failures.Add(new("Accepted contract versions were configured for a message type that has no consumer.",
+                    LocalType: type.FullName));
+                continue;
+            }
+            ContractIdentity primary;
+            try { primary = ContractMetadata.GetIdentity(type); }
+            catch (InvalidOperationException) { continue; }   // already reported above
+            var list = new List<ContractIdentity>();
+            foreach (var version in versions)
+            {
+                try
+                {
+                    var id = new ContractIdentity(primary.Name, version);
+                    if (id == primary) failures.Add(new("An accepted contract version is the consumed version itself.", id.ToString(), type.FullName));
+                    else list.Add(id);
+                }
+                catch (ArgumentException ex)
+                {
+                    failures.Add(new("An accepted contract version is invalid.", Detail: ex.Message, LocalType: type.FullName));
+                }
+            }
+            accepted[type] = list;
+        }
+        _accepted = accepted;
 
         foreach (var group in _options.Consumers.GroupBy(c => c.MessageType).Where(g => g.Count() > 1))
             failures.Add(new("Conflicting local registrations: several consumers are registered for one message type.",

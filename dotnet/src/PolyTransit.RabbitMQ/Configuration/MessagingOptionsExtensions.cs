@@ -48,4 +48,16 @@ public static class MessagingOptionsExtensions
         options.ConfigureServices(services => services.TryAddSingleton(sp =>
             new ContractNotificationListener(handler, onResync,
                 sp.GetRequiredService<Microsoft.Extensions.Logging.ILogger<ContractNotificationListener>>())));
+
+    /// <summary>
+    /// Refresh a configured contract when the registry announces it, and reconcile every configured contract after a broker
+    /// reconnect (docs/contract-refresh.md). A notification only hints; the contract is fetched from the registry, checked and added.
+    /// Use this instead of <see cref="UseContractNotifications"/>, or call <c>MessagingRuntime.OnContractPublishedAsync</c> from your own handler.
+    /// </summary>
+    public static MessagingOptions RefreshContractsOnNotification(this MessagingOptions options) =>
+        options.ConfigureServices(services => services.TryAddSingleton(sp =>
+            new ContractNotificationListener(
+                (published, ct) => sp.GetRequiredService<PolyTransit.Client.Runtime.MessagingRuntime>().OnContractPublishedAsync(published, ct),
+                async ct => await sp.GetRequiredService<PolyTransit.Client.Runtime.MessagingRuntime>().ReconcileContractsAsync(ct),
+                sp.GetRequiredService<Microsoft.Extensions.Logging.ILogger<ContractNotificationListener>>())));
 }

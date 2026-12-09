@@ -1,0 +1,364 @@
+{
+  "description": "Decision for one fetched contract: what a refresh does with the registry's answer. loadedHash is the hash of the entry already held for the identity (null: none). expectedHash is the hash a notification announced (optional). Outcomes: loaded (add the entry), unchanged, conflict (immutable version differs: keep the old entry), rejected (identity, schema type or hash wrong), invalidSchema (does not compile). Everything but loaded leaves the held state exactly as it was.",
+  "cases": [
+    {
+      "name": "a version that is not loaded yet is loaded",
+      "identity": "shop.order:1.1",
+      "loadedHash": null,
+      "body": {
+        "name": "shop.order",
+        "version": "1.1",
+        "schemaType": "json-schema",
+        "schemaVersion": "2020-12",
+        "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "schema": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id"
+          ]
+        }
+      },
+      "expect": {
+        "outcome": "loaded"
+      }
+    },
+    {
+      "name": "a version that is not loaded, with a matching notification hash, is loaded",
+      "identity": "shop.order:1.1",
+      "loadedHash": null,
+      "body": {
+        "name": "shop.order",
+        "version": "1.1",
+        "schemaType": "json-schema",
+        "schemaVersion": "2020-12",
+        "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "schema": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id"
+          ]
+        }
+      },
+      "expectedHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "expect": {
+        "outcome": "loaded"
+      }
+    },
+    {
+      "name": "the same content again changes nothing",
+      "identity": "shop.order:1.1",
+      "loadedHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "body": {
+        "name": "shop.order",
+        "version": "1.1",
+        "schemaType": "json-schema",
+        "schemaVersion": "2020-12",
+        "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "schema": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id"
+          ]
+        }
+      },
+      "expect": {
+        "outcome": "unchanged"
+      }
+    },
+    {
+      "name": "different content for a loaded version is a conflict, never an overwrite",
+      "identity": "shop.order:1.1",
+      "loadedHash": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "body": {
+        "name": "shop.order",
+        "version": "1.1",
+        "schemaType": "json-schema",
+        "schemaVersion": "2020-12",
+        "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "schema": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id"
+          ]
+        }
+      },
+      "expect": {
+        "outcome": "conflict",
+        "reasonContains": "immutable"
+      }
+    },
+    {
+      "name": "the registry answered for a different name",
+      "identity": "shop.order:1.1",
+      "loadedHash": null,
+      "body": {
+        "name": "shop.other",
+        "version": "1.1",
+        "schemaType": "json-schema",
+        "schemaVersion": "2020-12",
+        "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "schema": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id"
+          ]
+        }
+      },
+      "expect": {
+        "outcome": "rejected",
+        "reasonContains": "name"
+      }
+    },
+    {
+      "name": "the registry answered for a different version",
+      "identity": "shop.order:1.1",
+      "loadedHash": null,
+      "body": {
+        "name": "shop.order",
+        "version": "1.2",
+        "schemaType": "json-schema",
+        "schemaVersion": "2020-12",
+        "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "schema": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id"
+          ]
+        }
+      },
+      "expect": {
+        "outcome": "rejected",
+        "reasonContains": "version"
+      }
+    },
+    {
+      "name": "a hash that differs from the notification is rejected",
+      "identity": "shop.order:1.1",
+      "loadedHash": null,
+      "body": {
+        "name": "shop.order",
+        "version": "1.1",
+        "schemaType": "json-schema",
+        "schemaVersion": "2020-12",
+        "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "schema": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id"
+          ]
+        }
+      },
+      "expectedHash": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "expect": {
+        "outcome": "rejected",
+        "reasonContains": "notification"
+      }
+    },
+    {
+      "name": "a missing hash is rejected",
+      "identity": "shop.order:1.1",
+      "loadedHash": null,
+      "body": {
+        "name": "shop.order",
+        "version": "1.1",
+        "schemaType": "json-schema",
+        "schemaVersion": "2020-12",
+        "schema": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id"
+          ]
+        }
+      },
+      "expect": {
+        "outcome": "rejected",
+        "reasonContains": "hash"
+      }
+    },
+    {
+      "name": "a malformed hash is rejected",
+      "identity": "shop.order:1.1",
+      "loadedHash": null,
+      "body": {
+        "name": "shop.order",
+        "version": "1.1",
+        "schemaType": "json-schema",
+        "schemaVersion": "2020-12",
+        "hash": "md5:abc",
+        "schema": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id"
+          ]
+        }
+      },
+      "expect": {
+        "outcome": "rejected",
+        "reasonContains": "hash"
+      }
+    },
+    {
+      "name": "an unsupported schema type is rejected",
+      "identity": "shop.order:1.1",
+      "loadedHash": null,
+      "body": {
+        "name": "shop.order",
+        "version": "1.1",
+        "schemaType": "avro",
+        "schemaVersion": "2020-12",
+        "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "schema": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id"
+          ]
+        }
+      },
+      "expect": {
+        "outcome": "rejected",
+        "reasonContains": "schema"
+      }
+    },
+    {
+      "name": "an unsupported schema version is rejected",
+      "identity": "shop.order:1.1",
+      "loadedHash": null,
+      "body": {
+        "name": "shop.order",
+        "version": "1.1",
+        "schemaType": "json-schema",
+        "schemaVersion": "draft-07",
+        "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "schema": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id"
+          ]
+        }
+      },
+      "expect": {
+        "outcome": "rejected",
+        "reasonContains": "schema"
+      }
+    },
+    {
+      "name": "a schema that does not compile is reported and not loaded",
+      "identity": "shop.order:1.1",
+      "loadedHash": null,
+      "body": {
+        "name": "shop.order",
+        "version": "1.1",
+        "schemaType": "json-schema",
+        "schemaVersion": "2020-12",
+        "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "schema": {
+          "type": 42
+        }
+      },
+      "expect": {
+        "outcome": "invalidSchema"
+      }
+    },
+    {
+      "name": "a conflict is reported even when the new schema would not compile",
+      "identity": "shop.order:1.1",
+      "loadedHash": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "body": {
+        "name": "shop.order",
+        "version": "1.1",
+        "schemaType": "json-schema",
+        "schemaVersion": "2020-12",
+        "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "schema": {
+          "type": 42
+        }
+      },
+      "expect": {
+        "outcome": "conflict",
+        "reasonContains": "immutable"
+      }
+    },
+    {
+      "name": "the registry agreeing with what is loaded is unchanged",
+      "identity": "shop.order:1.1",
+      "loadedHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "body": {
+        "name": "shop.order",
+        "version": "1.1",
+        "schemaType": "json-schema",
+        "schemaVersion": "2020-12",
+        "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "schema": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id"
+          ]
+        }
+      },
+      "expectedHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "expect": {
+        "outcome": "unchanged"
+      }
+    }
+  ]
+}

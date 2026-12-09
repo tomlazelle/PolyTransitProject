@@ -8,6 +8,7 @@ import httpx
 
 from .contracts import ContractIdentity
 from .errors import StartupError
+from .refresh import ContractNotFound
 
 
 # A bearer token, or a (sync or async) callable returning one. A callable is asked before every request, so a rotated token
@@ -16,6 +17,10 @@ RegistryToken = Union[str, Callable[[], Union[str, None, Awaitable[Union[str, No
 
 
 _SAFE_TOKEN = re.compile(r"[\x21-\x7e]+")
+
+
+class ContractNotRegistered(StartupError, ContractNotFound):
+    """The registry has no such contract."""
 
 
 class RegistryClient:
@@ -47,7 +52,7 @@ class RegistryClient:
         except httpx.HTTPError as ex:
             raise StartupError(f"Contract registry unreachable while loading {identity}: {ex}") from ex
         if r.status_code == 404:
-            raise StartupError(f"Contract {identity} is not registered in the contract registry.")
+            raise ContractNotRegistered(f"Contract {identity} is not registered in the contract registry.")
         if r.status_code == 401:
             raise StartupError(
                 f"Contract registry rejected the credentials for {identity} (HTTP 401): the token is missing, expired or not "

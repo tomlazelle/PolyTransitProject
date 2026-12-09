@@ -6,7 +6,7 @@ import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any
+from typing import Any, Protocol
 from uuid import UUID
 
 from .contracts import Contract, ContractIdentity
@@ -49,6 +49,19 @@ class MessageContext:
 Handler = Callable[[MessageContext], Awaitable[None]]
 
 
+class AcceptedVersions(Protocol):
+    """Other versions of the consumed contract this consumer was explicitly configured to accept (docs/contract-refresh.md)."""
+
+    def lookup(self, identity: ContractIdentity) -> Contract | None:
+        """The loaded contract, or None."""
+
+    def is_configured(self, identity: ContractIdentity) -> bool:
+        """True when ``identity`` was configured but may not be loaded yet."""
+
+    def nudge(self, identity: ContractIdentity) -> None:
+        """Ask for a background refresh of a configured contract that is not loaded."""
+
+
 def read_retry_count(headers: dict[str, str]) -> int:
     try:
         n = int(headers.get(H_RETRY_COUNT, "0"))
@@ -61,8 +74,9 @@ class ConsumerPipeline:
     """Protocol -> envelope -> contract identity -> payload validation -> handler (protocol section 6)."""
 
     def __init__(self, contract: Contract, handler: Handler, max_attempts: int = 5, discard_on_failure: bool = False,
-                 inbox: InboxGuard | None = None, consumer_key: str = ""):
-        self.contract, self.handler = contract, handler
+                 inbox: InboxGuard | None = None, consumer_key: str = "",
+                 accepted: AcceptedVersions | None = None):
+        self.contract, self.handler, self.accepted = contract, handler, accepted
         self.inbox, self.consumer_key = inbox, consumer_key
         self.max_attempts, self.discard_on_failure = max_attempts, discard_on_failure
 
@@ -71,11 +85,22 @@ class ConsumerPipeline:
         if read.envelope is None:
             return self._invalid(read.reason or "invalid envelope", read.errors, None)
         env = read.envelope
-        if env.contract != self.contract.identity:
-            return self._invalid(f"Unknown contract {env.contract}; this consumer handles {self.contract.identity}.", None, env.message_id)
-        errors = self.contract.validator.validate(env.payload)
+        contract = self.contract
+        if env.contract != contract.identity:
+            contract = self.accepted.lookup(env.contract) if self.accepted is not None else None
+            if contract is None:
+                if self.accepted is not None and self.accepted.is_configured(env.contract):
+                    # Expected but not loaded yet: not the sender's fault, so it must not be dropped as invalid. It is retried
+                    # (and ends in the error queue, not lost, if the contract never arrives).
+                    self.accepted.nudge(env.contract)
+                    log.warning("Contract %s is configured but not loaded yet; message %s will be retried", env.contract, env.message_id)
+                    reason = f"Contract {env.contract} is not loaded yet."
+                    attempt = read_retry_count(headers) + 1
+                    return InboundResult(Disposition.FAULT if attempt >= self.max_attempts else Disposition.RETRY, reason)
+                return self._invalid(f"Unknown contract {env.contract}; this consumer handles {self.contract.identity}.", None, env.message_id)
+        errors = contract.validator.validate(env.payload)
         if errors:
-            return self._invalid(f"Payload failed validation against {self.contract.identity}.", errors, env.message_id)
+            return self._invalid(f"Payload failed validation against {contract.identity}.", errors, env.message_id)
 
         ctx = MessageContext(env.payload, env.message_id, env.contract, env.timestamp, env.source,
                              env.correlation_id, env.causation_id)

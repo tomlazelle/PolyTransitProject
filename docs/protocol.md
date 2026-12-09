@@ -235,6 +235,16 @@ carries the schema. Every running instance listens on its own exclusive queue. N
 reordered or lost), so a receiver deduplicates by `eventId` and reconciles with the registry. See
 [contract-notifications.md](contract-notifications.md) and [`conformance/notifications/`](../conformance/notifications).
 
+### 8.2 Runtime contract refresh
+
+A running SDK may add contracts after startup ([contract-refresh.md](contract-refresh.md)). It fetches `name:version` from the registry,
+requires the answer to be for that identity, `json-schema`/`2020-12`, with a valid `hash` (and, when triggered by a notification, the
+announced one), compiles the schema, and only then adds it to the loaded set in one step. A version that is already loaded is never
+changed: different registry content for it is a conflict and the loaded entry is kept. Concurrent refreshes of one contract share
+one fetch. A message for a version that is not loaded is rejected as invalid unless the application explicitly configured it, in
+which case it is retried (and ends in the error queue, never lost) until the version loads. Decisions are pinned by
+[`conformance/refresh/`](../conformance/refresh).
+
 ## 9. Interoperability checklist for a new language
 
 * [ ] Reads/writes the envelope exactly as in section 2.1, ignoring unknown fields.
@@ -243,3 +253,4 @@ reordered or lost), so a receiver deduplicates by `eventId` and reconciles with 
 * [ ] Uses the topology names in section 4.
 * [ ] Implements the consumer pipeline and ACK rules of section 6, including `x-retry-count`, the delayed-retry wait queues (retry vectors in `conformance/retry`) and the error queue.
 * [ ] Behaves as described in section 7 on connection loss, startup and shutdown.
+* [ ] If it refreshes contracts at runtime, follows section 8.2 and passes `conformance/refresh`.

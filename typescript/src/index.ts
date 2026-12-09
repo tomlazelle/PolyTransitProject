@@ -5,6 +5,7 @@ export {
   ContractValidationError, PolyTransitError, PublishOutcomeUnknownError, PublishRejectedError, StartupError,
   TransportUnavailableError, UnroutableMessageError, type ValidationError,
 } from "./errors.js";
+export { ContractStore, decide, ContractNotFound, type RefreshOutcome, type RefreshResult } from "./refresh.js";
 export { RetrySchedule } from "./retry.js";
 export { InMemoryInboxStore, PostgresInboxStore, InboxGuard, INBOX_SCHEMA, type InboxStore, type InboxOptions, type BeginResult } from "./inbox.js";
 export { parseNotification, NotificationDeduper, type ContractPublished, type NotificationHandler, type ResyncHandler } from "./notifications.js";

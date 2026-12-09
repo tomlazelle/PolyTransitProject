@@ -4,8 +4,8 @@ When a contract version is published, the registry announces it on the broker, s
 polling the registry or restarting. A notification is a **hint**: it tells a service *which* contract to look at, and the service
 then asks the registry (the authority) for it. Runtime message validation stays local; nothing is fetched per message.
 
-This is the signalling half of contract refresh. What a service does with a hint (fetch, verify, swap its validators atomically) is
-[PT-203](ROADMAP.md).
+This is the signalling half of contract refresh. What a service does with a hint (fetch, verify, add the validator atomically) is
+[contract-refresh.md](contract-refresh.md).
 
 ## The notification
 
