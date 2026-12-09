@@ -1,6 +1,8 @@
 using System.Text.Json;
 using PolyTransit.ContractRegistry.Api.Compatibility;
+using System.Security.Claims;
 using PolyTransit.ContractRegistry.Api.Models;
+using PolyTransit.ContractRegistry.Api.Security;
 using PolyTransit.ContractRegistry.Api.Services;
 using PolyTransit.Contracts;
 
@@ -8,11 +10,22 @@ namespace PolyTransit.ContractRegistry.Api.Endpoints;
 
 public static class ContractEndpoints
 {
-    public static IEndpointRouteBuilder MapContractEndpoints(this IEndpointRouteBuilder app)
+    private static IResult Forbidden(Permission permission, string? contract) =>
+        Results.Problem(
+            permission == Permission.Read
+                ? $"The token may not read {(contract is null ? "contracts" : $"contracts in namespace '{RegistryAccess.NamespaceOf(contract)}'")}. Required: scope contracts:read (or contracts:manage) and the namespace."
+                : $"The token may not publish {(contract is null ? "contracts" : $"to namespace '{RegistryAccess.NamespaceOf(contract)}'")}. Required: scope contracts:publish (or contracts:manage) and the namespace.",
+            statusCode: 403, extensions: new Dictionary<string, object?> { ["code"] = "forbidden" });
+
+    public static IEndpointRouteBuilder MapContractEndpoints(this IEndpointRouteBuilder root)
     {
+        var app = root.MapGroup("");
+        if (root.ServiceProvider.GetRequiredService<RegistryAccess>().Enabled) app.RequireAuthorization(); // 401 without a valid token
+
         app.MapGet("/contracts/{name}/{version}", async (
-            string name, string version, ContractService service, CancellationToken ct) =>
+            string name, string version, ContractService service, RegistryAccess access, ClaimsPrincipal user, CancellationToken ct) =>
         {
+            if (access.Check(user, Permission.Read, name) != AccessDecision.Allowed) return Forbidden(Permission.Read, name);
             if (!ContractIdentity.TryParse($"{name}:{version}", out var identity))
                 return Results.Problem($"'{name}:{version}' is not a valid contract identity.", statusCode: 400);
             var contract = await service.GetAsync(identity, ct);
@@ -21,12 +34,20 @@ public static class ContractEndpoints
                 : Results.Ok(ContractResponse.From(contract));
         });
 
-        app.MapGet("/contracts", async (ContractService service, CancellationToken ct) =>
-            Results.Ok((await service.GetAllAsync(ct)).Select(ContractResponse.From)));
+        app.MapGet("/contracts", async (ContractService service, RegistryAccess access, ClaimsPrincipal user, CancellationToken ct) =>
+        {
+            if (access.Check(user, Permission.Read, null) != AccessDecision.Allowed) return Forbidden(Permission.Read, null);
+            var visible = access.Namespaces(user);
+            return Results.Ok((await service.GetAllAsync(ct))
+                .Where(c => visible.Allows(RegistryAccess.NamespaceOf(c.Identity.Name))).Select(ContractResponse.From));
+        });
 
         app.MapPost("/contracts", async (
-            RegisterContractRequest request, ContractService service, CancellationToken ct, bool dryRun = false) =>
+            RegisterContractRequest request, ContractService service, RegistryAccess access, ClaimsPrincipal user,
+            CancellationToken ct, bool dryRun = false) =>
         {
+            if (access.Check(user, Permission.Publish, request.Name) != AccessDecision.Allowed)
+                return Forbidden(Permission.Publish, request.Name);
             // ?dryRun=true runs every check (validity, immutability, compatibility) and stores nothing.
             var result = await service.RegisterAsync(request, ct, dryRun);
             return result.Outcome switch
@@ -55,8 +76,10 @@ public static class ContractEndpoints
 
         // Non-mutating compatibility check of a candidate schema against a published version.
         app.MapPost("/contracts/{name}/compatibility", async (
-            string name, CompatibilityRequest request, ContractService service, CancellationToken ct) =>
+            string name, CompatibilityRequest request, ContractService service, RegistryAccess access, ClaimsPrincipal user,
+            CancellationToken ct) =>
         {
+            if (access.Check(user, Permission.Read, name) != AccessDecision.Allowed) return Forbidden(Permission.Read, name);
             CompatibilityMode? mode = null;
             if (request.Mode is not null)
             {
@@ -72,7 +95,7 @@ public static class ContractEndpoints
                 : Results.Ok(report);
         });
 
-        return app;
+        return root;
     }
 }
 

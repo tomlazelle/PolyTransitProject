@@ -16,7 +16,7 @@ public sealed class ContractCliTests : IDisposable
     {
         protected override void ConfigureWebHost(IWebHostBuilder builder)
         {
-            builder.ConfigureAppConfiguration((_, c) => c.AddInMemoryCollection(new Dictionary<string, string?> { ["Compatibility:Mode"] = mode }));
+            builder.ConfigureAppConfiguration((_, c) => c.AddInMemoryCollection(new Dictionary<string, string?> { ["Compatibility:Mode"] = mode, ["Auth:Mode"] = "Disabled" }));
             builder.ConfigureServices(s =>
             {
                 s.RemoveAll<IContractRepository>();
@@ -233,6 +233,57 @@ public sealed class ContractCliTests : IDisposable
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct) =>
             Task.FromResult(new HttpResponseMessage(status) { Content = new StringContent("busy") });
+    }
+
+    private HttpClient Authed(RegistryAuthTests.Factory factory, string? scope, string? namespaces)
+    {
+        var client = factory.CreateClient();
+        if (scope is not null)
+        {
+            var spec = JsonSerializer.Serialize(new { state = "valid", scope, namespaces });
+            client.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue(
+                "Bearer", RegistryAuthTests.Token(JsonDocument.Parse(spec).RootElement));
+        }
+        return client;
+    }
+
+    [Fact]
+    public async Task Credentials_are_honoured_rejected_with_3_and_namespace_denials_are_per_file_failures()
+    {
+        using var secured = new RegistryAuthTests.Factory();
+        Write("shop/order/1.0.json", Schema("shop.order:1.0"));
+
+        // no token: the registry cannot be used
+        var (code, _, err) = await Run(Authed(secured, null, null), "publish");
+        Assert.Equal(3, code);
+        Assert.Contains("rejected the credentials", err);
+
+        // a token for another namespace: a failed check, not an outage
+        var (denied, output, _) = await Run(Authed(secured, "contracts:publish contracts:read", "payments"), "publish");
+        Assert.Equal(1, denied);
+        Assert.Contains("shop.order:1.0  [forbidden]", output);
+        Assert.Contains("namespace 'shop'", output);
+
+        // a token without the read scope cannot list published contracts
+        Assert.Equal(3, (await Run(Authed(secured, "contracts:publish", "shop"), "compatibility")).Code);
+
+        // reading a contract in another namespace is denied per file, not treated as "new"
+        var (readDenied, deniedOut, _) = await Run(Authed(secured, "contracts:read", "payments"), "compatibility");
+        Assert.Equal(1, readDenied);
+        Assert.Contains("shop.order:1.0  [forbidden]", deniedOut);
+
+        // the right token publishes
+        var good = Authed(secured, "contracts:publish contracts:read", "shop");
+        Assert.Equal(0, (await Run(good, "publish")).Code);
+        Assert.Equal(0, (await Run(good, "compatibility")).Code);
+    }
+
+    [Fact]
+    public async Task An_unreadable_token_file_is_a_usage_error()
+    {
+        Write("shop/order/1.0.json", Schema("shop.order:1.0"));
+        Assert.Equal(2, (await Run(null, "publish", "--registry-url", "http://localhost:1", "--token-file", _root)).Code); // a directory
+        Assert.Equal(2, (await Run(null, "publish", "--registry-url", "http://localhost:1", "--token-file", "/nonexistent/token")).Code);
     }
 
     [Fact]

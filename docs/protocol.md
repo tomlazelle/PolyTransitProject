@@ -210,6 +210,11 @@ Contract body:
   "schemaVersion": "2020-12", "schema": { }, "hash": "sha256:…" }
 ```
 
+**Authentication.** A registry may require `Authorization: Bearer <JWT>`; an SDK sends a configured token with each request.
+`401` means the token is missing, malformed, expired or not valid for the registry; `403` means it lacks the scope
+(`contracts:read`, `contracts:publish`, `contracts:manage`) or the contract's namespace (the name before the first dot). Neither is
+retried at startup, and no message or log carries the token. See [registry-security.md](registry-security.md).
+
 Clients fetch the contracts they declare **once at startup**, compile validators, and cache them. The registry is never
 called per message. Only `json-schema` / `2020-12` is supported in protocol v1.
 

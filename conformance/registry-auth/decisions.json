@@ -1,0 +1,429 @@
+{
+ "description": "Registry authorization decisions. token.state: valid | expired | wrongAudience | wrongKey | malformed; scope and namespaces are space-separated claims (scp is accepted as scope). Seeded contracts: orders.order-submitted:1.0, payments.payment-authorized:1.0. POST bodies are a valid contract with the given name, version 1.0.",
+ "cases": [
+  {
+   "name": "health is anonymous",
+   "token": null,
+   "request": {
+    "method": "GET",
+    "path": "/health"
+   },
+   "expect": {
+    "status": 200
+   }
+  },
+  {
+   "name": "no token is 401",
+   "token": null,
+   "request": {
+    "method": "GET",
+    "path": "/contracts"
+   },
+   "expect": {
+    "status": 401
+   }
+  },
+  {
+   "name": "no token cannot publish",
+   "token": null,
+   "request": {
+    "method": "POST",
+    "path": "/contracts",
+    "contract": "orders.new-thing"
+   },
+   "expect": {
+    "status": 401
+   }
+  },
+  {
+   "name": "malformed token is 401",
+   "token": {
+    "state": "malformed"
+   },
+   "request": {
+    "method": "GET",
+    "path": "/contracts"
+   },
+   "expect": {
+    "status": 401
+   }
+  },
+  {
+   "name": "expired token is 401",
+   "token": {
+    "state": "expired",
+    "scope": "contracts:read",
+    "namespaces": "orders"
+   },
+   "request": {
+    "method": "GET",
+    "path": "/contracts/orders.order-submitted/1.0"
+   },
+   "expect": {
+    "status": 401
+   }
+  },
+  {
+   "name": "wrong audience is 401",
+   "token": {
+    "state": "wrongAudience",
+    "scope": "contracts:read",
+    "namespaces": "orders"
+   },
+   "request": {
+    "method": "GET",
+    "path": "/contracts/orders.order-submitted/1.0"
+   },
+   "expect": {
+    "status": 401
+   }
+  },
+  {
+   "name": "wrong signature is 401",
+   "token": {
+    "state": "wrongKey",
+    "scope": "contracts:read",
+    "namespaces": "orders"
+   },
+   "request": {
+    "method": "GET",
+    "path": "/contracts/orders.order-submitted/1.0"
+   },
+   "expect": {
+    "status": 401
+   }
+  },
+  {
+   "name": "reader reads its namespace",
+   "token": {
+    "state": "valid",
+    "scope": "contracts:read",
+    "namespaces": "orders"
+   },
+   "request": {
+    "method": "GET",
+    "path": "/contracts/orders.order-submitted/1.0"
+   },
+   "expect": {
+    "status": 200
+   }
+  },
+  {
+   "name": "reader cannot read another namespace",
+   "token": {
+    "state": "valid",
+    "scope": "contracts:read",
+    "namespaces": "orders"
+   },
+   "request": {
+    "method": "GET",
+    "path": "/contracts/payments.payment-authorized/1.0"
+   },
+   "expect": {
+    "status": 403
+   }
+  },
+  {
+   "name": "list is filtered to the namespaces",
+   "token": {
+    "state": "valid",
+    "scope": "contracts:read",
+    "namespaces": "orders"
+   },
+   "request": {
+    "method": "GET",
+    "path": "/contracts"
+   },
+   "expect": {
+    "status": 200,
+    "visible": [
+     "orders.order-submitted"
+    ]
+   }
+  },
+  {
+   "name": "several namespaces",
+   "token": {
+    "state": "valid",
+    "scope": "contracts:read",
+    "namespaces": "orders payments"
+   },
+   "request": {
+    "method": "GET",
+    "path": "/contracts"
+   },
+   "expect": {
+    "status": 200,
+    "visible": [
+     "orders.order-submitted",
+     "payments.payment-authorized"
+    ]
+   }
+  },
+  {
+   "name": "wildcard namespace reads everything",
+   "token": {
+    "state": "valid",
+    "scope": "contracts:read",
+    "namespaces": "*"
+   },
+   "request": {
+    "method": "GET",
+    "path": "/contracts"
+   },
+   "expect": {
+    "status": 200,
+    "visible": [
+     "orders.order-submitted",
+     "payments.payment-authorized"
+    ]
+   }
+  },
+  {
+   "name": "no namespaces claim sees nothing",
+   "token": {
+    "state": "valid",
+    "scope": "contracts:read"
+   },
+   "request": {
+    "method": "GET",
+    "path": "/contracts"
+   },
+   "expect": {
+    "status": 200,
+    "visible": []
+   }
+  },
+  {
+   "name": "no namespaces claim cannot read one",
+   "token": {
+    "state": "valid",
+    "scope": "contracts:read"
+   },
+   "request": {
+    "method": "GET",
+    "path": "/contracts/orders.order-submitted/1.0"
+   },
+   "expect": {
+    "status": 403
+   }
+  },
+  {
+   "name": "scp is accepted like scope",
+   "token": {
+    "state": "valid",
+    "scp": "contracts:read",
+    "namespaces": "orders"
+   },
+   "request": {
+    "method": "GET",
+    "path": "/contracts/orders.order-submitted/1.0"
+   },
+   "expect": {
+    "status": 200
+   }
+  },
+  {
+   "name": "read scope cannot publish",
+   "token": {
+    "state": "valid",
+    "scope": "contracts:read",
+    "namespaces": "orders"
+   },
+   "request": {
+    "method": "POST",
+    "path": "/contracts",
+    "contract": "orders.new-thing"
+   },
+   "expect": {
+    "status": 403
+   }
+  },
+  {
+   "name": "publish scope publishes to its namespace",
+   "token": {
+    "state": "valid",
+    "scope": "contracts:publish",
+    "namespaces": "orders"
+   },
+   "request": {
+    "method": "POST",
+    "path": "/contracts",
+    "contract": "orders.new-thing"
+   },
+   "expect": {
+    "status": 201
+   }
+  },
+  {
+   "name": "publish scope cannot publish elsewhere",
+   "token": {
+    "state": "valid",
+    "scope": "contracts:publish",
+    "namespaces": "orders"
+   },
+   "request": {
+    "method": "POST",
+    "path": "/contracts",
+    "contract": "payments.new-thing"
+   },
+   "expect": {
+    "status": 403
+   }
+  },
+  {
+   "name": "dry run needs publish too",
+   "token": {
+    "state": "valid",
+    "scope": "contracts:read",
+    "namespaces": "orders"
+   },
+   "request": {
+    "method": "POST",
+    "path": "/contracts?dryRun=true",
+    "contract": "orders.new-thing"
+   },
+   "expect": {
+    "status": 403
+   }
+  },
+  {
+   "name": "dry run with publish",
+   "token": {
+    "state": "valid",
+    "scope": "contracts:publish",
+    "namespaces": "orders"
+   },
+   "request": {
+    "method": "POST",
+    "path": "/contracts?dryRun=true",
+    "contract": "orders.new-thing"
+   },
+   "expect": {
+    "status": 200
+   }
+  },
+  {
+   "name": "publish does not imply read",
+   "token": {
+    "state": "valid",
+    "scope": "contracts:publish",
+    "namespaces": "orders"
+   },
+   "request": {
+    "method": "GET",
+    "path": "/contracts/orders.order-submitted/1.0"
+   },
+   "expect": {
+    "status": 403
+   }
+  },
+  {
+   "name": "compatibility check needs read",
+   "token": {
+    "state": "valid",
+    "scope": "contracts:publish",
+    "namespaces": "orders"
+   },
+   "request": {
+    "method": "POST",
+    "path": "/contracts/orders.order-submitted/compatibility"
+   },
+   "expect": {
+    "status": 403
+   }
+  },
+  {
+   "name": "compatibility check with read",
+   "token": {
+    "state": "valid",
+    "scope": "contracts:read",
+    "namespaces": "orders"
+   },
+   "request": {
+    "method": "POST",
+    "path": "/contracts/orders.order-submitted/compatibility"
+   },
+   "expect": {
+    "status": 200
+   }
+  },
+  {
+   "name": "compatibility check in another namespace",
+   "token": {
+    "state": "valid",
+    "scope": "contracts:read",
+    "namespaces": "orders"
+   },
+   "request": {
+    "method": "POST",
+    "path": "/contracts/payments.payment-authorized/compatibility"
+   },
+   "expect": {
+    "status": 403
+   }
+  },
+  {
+   "name": "manage reads everywhere",
+   "token": {
+    "state": "valid",
+    "scope": "contracts:manage"
+   },
+   "request": {
+    "method": "GET",
+    "path": "/contracts/payments.payment-authorized/1.0"
+   },
+   "expect": {
+    "status": 200
+   }
+  },
+  {
+   "name": "manage lists everything",
+   "token": {
+    "state": "valid",
+    "scope": "contracts:manage"
+   },
+   "request": {
+    "method": "GET",
+    "path": "/contracts"
+   },
+   "expect": {
+    "status": 200,
+    "visible": [
+     "orders.order-submitted",
+     "payments.payment-authorized"
+    ]
+   }
+  },
+  {
+   "name": "manage publishes everywhere",
+   "token": {
+    "state": "valid",
+    "scope": "contracts:manage"
+   },
+   "request": {
+    "method": "POST",
+    "path": "/contracts",
+    "contract": "payments.new-thing"
+   },
+   "expect": {
+    "status": 201
+   }
+  },
+  {
+   "name": "unrelated scopes grant nothing",
+   "token": {
+    "state": "valid",
+    "scope": "openid profile",
+    "namespaces": "orders"
+   },
+   "request": {
+    "method": "GET",
+    "path": "/contracts/orders.order-submitted/1.0"
+   },
+   "expect": {
+    "status": 403
+   }
+  }
+ ]
+}

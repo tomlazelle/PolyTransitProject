@@ -26,7 +26,7 @@ from .errors import (
     UnroutableMessageError,
 )
 from .pipeline import ConsumerPipeline, Disposition, Handler, read_retry_count
-from .registry import RegistryClient
+from .registry import RegistryClient, RegistryToken
 from .inbox import InboxGuard, InboxOptions, InboxStore
 from .retry import RetrySchedule
 
@@ -64,6 +64,7 @@ class Messaging:
         *,
         registry_url: str,
         amqp_url: str,
+        registry_token: RegistryToken = None,
         prefetch: int = 16,
         max_consumer_attempts: int = 5,
         discard_on_failure: bool = False,
@@ -82,6 +83,7 @@ class Messaging:
             raise ValueError("application_name is required")
         self.application_name = application_name
         self._registry_url, self._amqp_url = registry_url, amqp_url
+        self._registry_token = registry_token
         self._prefetch, self._max_attempts, self._discard = prefetch, max_consumer_attempts, discard_on_failure
         self._startup_retry, self._shutdown_timeout = startup_retry_timeout, shutdown_timeout
         # Delay before each retry, waited out inside the broker (docs/adr/001): initial * factor^(n-1), capped, optional jitter.
@@ -140,7 +142,7 @@ class Messaging:
 
     async def _start_once(self) -> None:
         wanted = {i for i in self._publishes.values()} | {i for i, _ in self._consumes}
-        registry = RegistryClient(self._registry_url)
+        registry = RegistryClient(self._registry_url, token=self._registry_token)
         problems: list[str] = []
         transient: BaseException | None = None
         try:

@@ -24,6 +24,8 @@ async def main():
 asyncio.run(main())
 ```
 
+A secured registry needs `registry_token="…"` (or a callable, asked before every request, for rotation); see [`docs/registry-security.md`](../docs/registry-security.md).
+
 Payloads are validated locally against the contract (JSON Schema 2020-12, `format` asserted) before publishing, and
 inbound messages are validated before your handler runs. Invalid messages go to `<queue>._invalid`; a handler that keeps
 raising is retried after a delay (`retry_initial_delay`, `retry_max_delay`, `retry_backoff_factor`, `retry_jitter`; `x-retry-count`) up to `max_consumer_attempts`, then moved to `<queue>._error`.

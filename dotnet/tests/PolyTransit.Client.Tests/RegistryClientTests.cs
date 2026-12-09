@@ -1,5 +1,7 @@
 using System.Net;
 using System.Text;
+using Microsoft.Extensions.DependencyInjection;
+using PolyTransit.Client.Hosting;
 using PolyTransit.ContractRegistry.Client.Http;
 using PolyTransit.Contracts;
 
@@ -39,6 +41,88 @@ public class RegistryClientTests
     public async Task Server_error_is_unavailable() =>
         await Assert.ThrowsAsync<ContractRegistryUnavailableException>(() =>
             Client(new StubHandler(_ => Json(HttpStatusCode.InternalServerError, "{}"))).GetContractAsync(Id, default));
+
+    [Theory]
+    [InlineData(HttpStatusCode.Unauthorized, "rejected the credentials")]
+    [InlineData(HttpStatusCode.Forbidden, "refused access")]
+    public async Task Authorization_failures_are_a_distinct_non_retried_error(HttpStatusCode status, string expected)
+    {
+        var ex = await Assert.ThrowsAsync<ContractRegistryAccessException>(() =>
+            Client(new StubHandler(_ => Json(status, "{}"))).GetContractAsync(Id, default));
+        Assert.Contains(expected, ex.Message);
+    }
+
+    [Fact]
+    public async Task Configured_token_is_sent_as_a_bearer_and_a_provider_is_asked_every_time()
+    {
+        var seen = new List<string?>();
+        var tokens = new Queue<string>(["first-token", "rotated-token"]);
+        var services = new Microsoft.Extensions.DependencyInjection.ServiceCollection();
+        services.AddMessaging(o =>
+        {
+            o.ApplicationName = "t"; o.UseContractRegistry("http://registry");
+            o.UseContractRegistryTokenProvider((_) => ValueTask.FromResult<string?>(tokens.Dequeue()));
+        });
+        services.AddHttpClient<IContractRegistryClient, HttpContractRegistryClient>()
+            .ConfigurePrimaryHttpMessageHandler(() => new StubHandler(r =>
+            {
+                seen.Add(r.Headers.Authorization?.ToString());
+                return Json(HttpStatusCode.OK, Ok);
+            }));
+        await using var provider = services.BuildServiceProvider();
+        var client = provider.GetRequiredService<IContractRegistryClient>();
+        await client.GetContractAsync(Id, default);
+        await client.GetContractAsync(Id, default);
+        Assert.Equal(["Bearer first-token", "Bearer rotated-token"], seen);
+
+        var fixedToken = new Microsoft.Extensions.DependencyInjection.ServiceCollection();
+        fixedToken.AddMessaging(o => { o.ApplicationName = "t"; o.UseContractRegistry("http://registry"); o.ContractRegistryToken = "static-token"; });
+        seen.Clear();
+        fixedToken.AddHttpClient<IContractRegistryClient, HttpContractRegistryClient>()
+            .ConfigurePrimaryHttpMessageHandler(() => new StubHandler(r => { seen.Add(r.Headers.Authorization?.ToString()); return Json(HttpStatusCode.OK, Ok); }));
+        await using var p2 = fixedToken.BuildServiceProvider();
+        await p2.GetRequiredService<IContractRegistryClient>().GetContractAsync(Id, default);
+        Assert.Equal(["Bearer static-token"], seen);
+    }
+
+    [Fact]
+    public async Task Whitespace_is_trimmed_and_unsafe_tokens_fail_without_leaking_them()
+    {
+        var seen = new List<string?>();
+        async Task<Exception?> Fetch(string token)
+        {
+            var services = new Microsoft.Extensions.DependencyInjection.ServiceCollection();
+            services.AddMessaging(o => { o.ApplicationName = "t"; o.UseContractRegistry("http://registry"); o.ContractRegistryToken = token; });
+            services.AddHttpClient<IContractRegistryClient, HttpContractRegistryClient>()
+                .ConfigurePrimaryHttpMessageHandler(() => new StubHandler(r => { seen.Add(r.Headers.Authorization?.ToString()); return Json(HttpStatusCode.OK, Ok); }));
+            await using var provider = services.BuildServiceProvider();
+            try { await provider.GetRequiredService<IContractRegistryClient>().GetContractAsync(Id, default); return null; }
+            catch (Exception ex) { return ex; }
+        }
+
+        Assert.Null(await Fetch("abc.def.ghi\n"));
+        Assert.Equal(["Bearer abc.def.ghi"], seen);
+        foreach (var bad in new[] { "abc\r\nX-Evil: 1", "has space", "tøken" })
+        {
+            var ex = Assert.IsType<ContractRegistryAccessException>(await Fetch(bad));
+            Assert.DoesNotContain("X-Evil", ex.Message);
+            Assert.DoesNotContain(bad, ex.Message);
+        }
+        Assert.Single(seen);
+    }
+
+    [Fact]
+    public async Task No_token_means_no_authorization_header()
+    {
+        var seen = new List<string?>();
+        var services = new Microsoft.Extensions.DependencyInjection.ServiceCollection();
+        services.AddMessaging(o => { o.ApplicationName = "t"; o.UseContractRegistry("http://registry"); });
+        services.AddHttpClient<IContractRegistryClient, HttpContractRegistryClient>()
+            .ConfigurePrimaryHttpMessageHandler(() => new StubHandler(r => { seen.Add(r.Headers.Authorization?.ToString()); return Json(HttpStatusCode.OK, Ok); }));
+        await using var provider = services.BuildServiceProvider();
+        await provider.GetRequiredService<IContractRegistryClient>().GetContractAsync(Id, default);
+        Assert.Equal([null], seen);
+    }
 
     [Fact]
     public async Task Network_failure_is_unavailable() =>

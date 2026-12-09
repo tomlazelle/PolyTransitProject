@@ -26,10 +26,13 @@ public static class ContractCliApp
           --registry-url URL  registry base URL (default: $POLYTRANSIT_REGISTRY_URL)
           --mode MODE         compatibility mode: none, backward, forward, full (default: the registry's configured mode for the
                               contract, or backward when that is none)
+          --token-file PATH   file holding a registry bearer token (default: $POLYTRANSIT_REGISTRY_TOKEN). There is no --token
+                              option on purpose: command lines show up in process lists and CI logs.
           --dry-run           publish: store nothing
           --json              print one machine-readable JSON document instead of text
 
-        Exit codes: 0 ok, 1 a check failed, 2 usage error, 3 registry unavailable.
+        Exit codes: 0 ok, 1 a check failed (including 403: not allowed to publish or read that contract), 2 usage error,
+        3 registry unavailable or the credentials were rejected (401).
         """;
 
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
@@ -38,7 +41,7 @@ public static class ContractCliApp
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
     };
 
-    private sealed record Options(string Command, string Contracts, string? RegistryUrl, string? Mode, bool DryRun, bool AsJson);
+    private sealed record Options(string Command, string Contracts, string? RegistryUrl, string? Mode, bool DryRun, bool AsJson, string? TokenFile);
 
     public sealed record FileResult(string Contract, string File, string Status, bool Ok, IReadOnlyList<string> Errors, JsonElement? Compatibility = null);
 
@@ -70,6 +73,19 @@ public static class ContractCliApp
                         return Usage;
                     }
                     httpClient = owned = new HttpClient { BaseAddress = baseUri, Timeout = TimeSpan.FromSeconds(30) };
+                    string? token;
+                    try { token = o.TokenFile is null ? Environment.GetEnvironmentVariable("POLYTRANSIT_REGISTRY_TOKEN") : File.ReadAllText(o.TokenFile); }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { stderr.WriteLine($"error: cannot read the token file: {ex.Message}"); return Usage; }
+                    token = token?.Trim(); // a mounted secret usually ends in a newline
+                    if (!string.IsNullOrEmpty(token))
+                    {
+                        if (token.Any(c => c <= ' ' || c > '~'))
+                        {
+                            stderr.WriteLine("error: the registry token contains whitespace or non-ASCII characters; it is not a valid bearer token.");
+                            return Usage;
+                        }
+                        httpClient.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
+                    }
                 }
             }
 
@@ -150,9 +166,11 @@ public static class ContractCliApp
         var body = new { name = f.Name, version = f.Version, schemaType = "json-schema", schemaVersion = "2020-12", schema = f.Schema };
         using var response = await http.PostAsJsonAsync("contracts" + (dryRun ? "?dryRun=true" : ""), body, ct);
         var text = await response.Content.ReadAsStringAsync(ct);
-        if ((int)response.StatusCode >= 500) throw new HttpRequestException($"the registry answered {(int)response.StatusCode}");
+        Reject(response);
         switch (response.StatusCode)
         {
+            case HttpStatusCode.Forbidden:
+                return new(f.Identity, f.Relative, "forbidden", false, [Problem(text) ?? "The token may not publish this contract."]);
             case HttpStatusCode.Created: return new(f.Identity, f.Relative, "created", true, []);
             case HttpStatusCode.OK:
                 using (var doc = JsonDocument.Parse(text))
@@ -174,11 +192,23 @@ public static class ContractCliApp
         }
     }
 
+    /// <summary>Server errors and rejected credentials mean the registry cannot be used at all: exit 3, never a per-file verdict.</summary>
+    private static void Reject(HttpResponseMessage response)
+    {
+        if ((int)response.StatusCode >= 500) throw new HttpRequestException($"the registry answered {(int)response.StatusCode}");
+        if (response.StatusCode == HttpStatusCode.Unauthorized)
+            throw new HttpRequestException(
+                "the registry rejected the credentials (HTTP 401): set POLYTRANSIT_REGISTRY_TOKEN or --token-file to a valid, unexpired token");
+    }
+
     private sealed record Published(string Name, string Version, JsonElement Schema);
 
     private static async Task<List<Published>> GetPublishedAsync(HttpClient http, CancellationToken ct)
     {
         using var list = await http.GetAsync("contracts", ct);
+        Reject(list);
+        if (list.StatusCode == HttpStatusCode.Forbidden)
+            throw new HttpRequestException("the token may not read contracts (HTTP 403): it needs the contracts:read scope");
         list.EnsureSuccessStatusCode();
         return (await list.Content.ReadFromJsonAsync<List<JsonElement>>(ct))!
             .Select(c => new Published(c.GetProperty("name").GetString()!, c.GetProperty("version").GetString()!, c.GetProperty("schema")))
@@ -206,6 +236,24 @@ public static class ContractCliApp
         {
             if (f.Errors.Count > 0) { results.Add(Lint(f)); continue; }
             var same = published.FirstOrDefault(p => p.Name == f.Name && p.Version == f.Version);
+            if (same is null)
+            {
+                // The list only holds what the token may read, so absence there proves nothing: ask for this contract itself.
+                using var one = await http.GetAsync($"contracts/{Uri.EscapeDataString(f.Name)}/{Uri.EscapeDataString(f.Version)}", ct);
+                Reject(one);
+                if (one.StatusCode == HttpStatusCode.Forbidden)
+                {
+                    results.Add(new(f.Identity, f.Relative, "forbidden", false,
+                        [Problem(await one.Content.ReadAsStringAsync(ct)) ?? "The token may not read this contract."]));
+                    continue;
+                }
+                if (one.StatusCode == HttpStatusCode.OK)
+                {
+                    using var doc = JsonDocument.Parse(await one.Content.ReadAsStringAsync(ct));
+                    same = new Published(f.Name, f.Version, doc.RootElement.GetProperty("schema").Clone());
+                    published.Add(same);
+                }
+            }
             if (same is not null)
             {
                 var identical = JsonEqual(same.Schema, f.Schema!.Value);
@@ -227,7 +275,9 @@ public static class ContractCliApp
         using var response = await http.PostAsJsonAsync($"contracts/{f.Name}/compatibility",
             new { schema = f.Schema, against = againstVersion, previousSchema = previous, mode }, ct);
         var text = await response.Content.ReadAsStringAsync(ct);
-        if ((int)response.StatusCode >= 500) throw new HttpRequestException($"the registry answered {(int)response.StatusCode}");
+        Reject(response);
+        if (response.StatusCode == HttpStatusCode.Forbidden)
+            return new(f.Identity, f.Relative, "forbidden", false, [Problem(text) ?? "The token may not read this contract."]);
         if (!response.IsSuccessStatusCode)
             return new(f.Identity, f.Relative, "invalid", false, [Problem(text) ?? $"The registry answered {(int)response.StatusCode}."]);
         using var doc = JsonDocument.Parse(text);
@@ -291,17 +341,18 @@ public static class ContractCliApp
     {
         o = null!;
         problem = null;
-        string? command = null, contracts = "contracts", url = null, mode = null;
+        string? command = null, contracts = "contracts", url = null, mode = null, tokenFile = null;
         bool dryRun = false, asJson = false;
         for (var i = 0; i < args.Length; i++)
         {
             switch (args[i])
             {
-                case "--contracts" or "--registry-url" or "--mode":
+                case "--contracts" or "--registry-url" or "--mode" or "--token-file":
                     if (i + 1 >= args.Length) { problem = $"{args[i]} needs a value."; return false; }
                     var value = args[++i];
                     if (args[i - 1] == "--contracts") contracts = value;
                     else if (args[i - 1] == "--registry-url") url = value;
+                    else if (args[i - 1] == "--token-file") tokenFile = value;
                     else mode = value.ToLowerInvariant();
                     break;
                 case "--dry-run": dryRun = true; break;
@@ -317,7 +368,7 @@ public static class ContractCliApp
         if (command is not ("lint" or "validate" or "diff" or "compatibility" or "publish")) { problem = command is null ? null : $"unknown command '{command}'."; return false; }
         if (mode is not null and not ("none" or "backward" or "forward" or "full")) { problem = "--mode must be none, backward, forward or full."; return false; }
         if (dryRun && command != "publish") { problem = "--dry-run only applies to publish (validate never stores anything)."; return false; }
-        o = new Options(command, contracts, url, mode, dryRun, asJson);
+        o = new Options(command, contracts, url, mode, dryRun, asJson, tokenFile);
         return true;
     }
 }

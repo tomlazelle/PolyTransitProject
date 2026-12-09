@@ -156,6 +156,8 @@ Standard .NET configuration; environment variables override (`Messaging__RabbitM
     "RabbitMq": { "Host": "rabbitmq", "Port": 5672, "VirtualHost": "/", "UserName": "guest", "Password": "guest" } } }
 ```
 
+A secured registry also needs `"ContractRegistry": { "Token": "…" }` or a token provider ([docs/registry-security.md](docs/registry-security.md)).
+
 Behaviour options (all also settable from configuration):
 
 | Option | Default | Meaning |
@@ -193,6 +195,7 @@ One repository, one language-neutral core, one folder per language SDK. `contrac
 | `docs/quickstart/` | Short define / publish / consume examples for .NET, Python and TypeScript |
 | `docs/protocol.md` | The language-neutral wire protocol |
 | `docs/compatibility.md` | Compatibility modes, the check API and enforcement in the registry |
+| `docs/registry-security.md` | Registry authentication (JWT), scopes, namespaces, TLS and rotation guidance |
 | `docs/contract-ci.md` | `polytransit-contracts`: lint, validate, diff, compatibility and publish in CI, with a GitHub Actions example |
 | `docs/idempotency.md` | Optional duplicate suppression (inbox) with PostgreSQL |
 | `docs/operations.md` | Inspecting and replaying failed messages (`polytransit-admin`) |
@@ -246,7 +249,7 @@ One repository, one language-neutral core, one folder per language SDK. `contrac
 ## Not implemented (by design, see the spec's non-goals)
 
 Transports other than RabbitMQ, SDKs for further languages (Java, Go), sagas, outbox, request/response, scheduling,
-code generation, registry auth/UI, automatic contract refresh (the architecture leaves room: a
+code generation, registry UI, automatic contract refresh (the architecture leaves room: a
 refresh would build a new validator and swap the cache atomically), OpenTelemetry. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 Known limits: a poison message that always throws ends in

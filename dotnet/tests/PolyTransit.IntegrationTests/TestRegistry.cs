@@ -3,6 +3,7 @@ using System.Text.Json;
 using PolyTransit.ContractRegistry.Api.Persistence;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
@@ -11,12 +12,16 @@ namespace PolyTransit.IntegrationTests;
 /// <summary>The real Contract Registry API, hosted in-process with an in-memory store.</summary>
 public sealed class TestRegistry : WebApplicationFactory<Program>
 {
-    protected override void ConfigureWebHost(IWebHostBuilder builder) =>
+    protected override void ConfigureWebHost(IWebHostBuilder builder)
+    {
+        // These tests exercise messaging, not registry security: use the explicit development bypass (docs/registry-security.md).
+        builder.ConfigureAppConfiguration((_, c) => c.AddInMemoryCollection(new Dictionary<string, string?> { ["Auth:Mode"] = "Disabled" }));
         builder.ConfigureServices(s =>
         {
             s.RemoveAll<IContractRepository>();
             s.AddSingleton<IContractRepository, InMemoryContractRepository>();
         });
+    }
 
     private static string SeedPath(string name, string version)
     {

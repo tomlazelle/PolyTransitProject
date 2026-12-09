@@ -26,3 +26,9 @@ public sealed class MalformedContractException : ContractRegistryException
 {
     public MalformedContractException(string message, Exception? inner = null) : base(message, inner) { }
 }
+
+/// <summary>The registry rejected the credentials (401) or the caller may not read the contract (403). Not retried at startup.</summary>
+public sealed class ContractRegistryAccessException : ContractRegistryException
+{
+    public ContractRegistryAccessException(string message, Exception? inner = null) : base(message, inner) { }
+}
