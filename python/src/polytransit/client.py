@@ -5,7 +5,8 @@ import json
 import logging
 import random
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 import aio_pika
@@ -19,13 +20,13 @@ from .contracts import Contract, ContractIdentity, SchemaValidator
 from .envelope import (
     H_CONTRACT_VERSION, H_ERROR_CONSUMER, H_ERROR_REASON, H_ERROR_TIMESTAMP, H_INVALID_CONSUMER, H_INVALID_ERRORS,
     H_INVALID_REASON, H_INVALID_TIMESTAMP, H_MESSAGE_ID, H_MESSAGE_TYPE, H_ORIGINAL_QUEUE, H_PROTOCOL, H_RETRY_COUNT, H_RETRY_REASON, H_RETRY_TIMESTAMP, H_SOURCE,
-    PROTOCOL_VERSION, H_ENDPOINT, H_MESSAGE_KIND,
+    PROTOCOL_VERSION, H_ENDPOINT, H_MESSAGE_KIND, H_REPLY_TO, H_EXPIRES_AT, H_IN_REPLY_TO, H_REPLY_STATUS, ERROR_RESPONSE_TYPE,
 )
 from .errors import (
-    ContractValidationError, EndpointNotFoundError, PublishOutcomeUnknownError, PublishRejectedError, StartupError, TransportUnavailableError,
-    UnroutableMessageError,
+    ContractValidationError, EndpointNotFoundError, InvalidMessageError, InvalidResponseError, PublishOutcomeUnknownError, PublishRejectedError, RequestFailedError,
+    RequestFailure, RequestTimeoutError, StartupError, TransportUnavailableError, UnroutableMessageError,
 )
-from .pipeline import ConsumerPipeline, Disposition, Handler, read_retry_count
+from .pipeline import ConsumerPipeline, Disposition, Handler, MessageContext, read_retry_count
 from .refresh import ContractStore, RefreshOutcome, RefreshResult
 from .registry import RegistryClient, RegistryToken
 from . import notifications as _notifications
@@ -39,6 +40,19 @@ _TRANSIENT = (aiormq.exceptions.AMQPConnectionError, ConnectionError, OSError, a
 
 def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+_CLOCK_TOLERANCE = 5   # seconds: x-expires-at is on the caller's clock
+
+
+def _expired(expires_at: str | None) -> bool:
+    """Whether an ``x-expires-at`` instant has passed; a missing or malformed value never expires a request."""
+    if not expires_at:
+        return False
+    try:
+        return datetime.strptime(expires_at, "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=timezone.utc) + timedelta(seconds=_CLOCK_TOLERANCE) < datetime.now(timezone.utc)
+    except ValueError:
+        return False
 
 
 def _normalize_headers(raw: Any) -> dict[str, str]:
@@ -122,6 +136,11 @@ class Messaging:
         self._consumes: list[tuple[ContractIdentity, Handler]] = []
         self._sends: dict[str, ContractIdentity] = {}
         self._commands: list[tuple[ContractIdentity, Handler]] = []
+        self._requests: dict[str, tuple[ContractIdentity, ContractIdentity]] = {}   # request name -> (request, response)
+        self._pending: dict[str, tuple[asyncio.Future[Any], ContractIdentity]] = {}   # request message id -> the caller waiting for its response
+        self._reply_queue: str | None = None
+        self._reply_consumer: tuple[aio_pika.abc.AbstractQueue, str] | None = None
+        self._responders: dict[str, ContractIdentity] = {}   # request name -> response contract
         self._store = ContractStore()
         # Extra versions a consumer was explicitly configured to accept, by contract name (docs/contract-refresh.md).
         self._accepts: dict[str, list[ContractIdentity]] = {}
@@ -187,9 +206,33 @@ class Messaging:
             raise ValueError(f"{identity.name} is already consumed as an event in this application; use one.")
         self._commands.append((identity, handler))
 
+    def requests(self, request_contract: str, response_contract: str) -> None:
+        """Declare a request this application asks with :meth:`request`, and the response contract it expects back (docs/request-response.md)."""
+        req, resp = ContractIdentity.parse(request_contract), ContractIdentity.parse(response_contract)
+        if not topology.valid_reply_address(topology.reply_queue_name(self.application_name, "0" * 32)):
+            raise ValueError(f"application_name '{self.application_name}' cannot own a reply queue: it must be a valid endpoint name.")
+        if req.name == resp.name:
+            raise ValueError("A request and its response must be different contracts.")
+        existing = self._requests.get(req.name)
+        if existing and existing != (req, resp):
+            raise ValueError(f"{req.name} is already registered as a request with different contracts.")
+        self._requests[req.name] = (req, resp)
+
+    def responds(self, request_contract: str, response_contract: str, handler: Callable[[MessageContext], Awaitable[Any]]) -> None:
+        """Answer ``request_contract`` requests addressed to this application: ``handler`` returns the response payload (validated against
+        ``response_contract`` before it is sent). Raise :class:`RequestFailure` to reject on purpose. Workers sharing ``application_name`` compete."""
+        req, resp = ContractIdentity.parse(request_contract), ContractIdentity.parse(response_contract)
+        if req.name == resp.name:
+            raise ValueError("A request and its response must be different contracts.")
+        self.handles(request_contract, self._responder(resp, handler))
+        self._responders[req.name] = resp
+
+    def _request_contracts(self) -> list[ContractIdentity]:
+        return [i for pair in self._requests.values() for i in pair] + list(self._responders.values())
+
     def _wanted(self) -> list[ContractIdentity]:
         found = {*self._publishes.values(), *self._sends.values(), *(i for i, _ in self._consumes), *(i for i, _ in self._commands),
-                 *(a for v in self._accepts.values() for a in v)}
+                 *(a for v in self._accepts.values() for a in v), *self._request_contracts()}
         return sorted(found, key=str)
 
     async def refresh_contract(self, contract: str, *, expected_hash: str | None = None) -> RefreshResult:
@@ -257,7 +300,7 @@ class Messaging:
     async def _start_once(self) -> None:
         wanted = self._wanted()
         required = {*self._publishes.values(), *self._sends.values(), *(i for i, _ in self._consumes),
-                    *(i for i, _ in self._commands)}   # a failure to load these fails startup
+                    *(i for i, _ in self._commands), *self._request_contracts()}   # a failure to load these fails startup
         registry = RegistryClient(self._registry_url, token=self._registry_token)
         problems: list[str] = []
         transient: BaseException | None = None
@@ -296,6 +339,8 @@ class Messaging:
                 await self._start_consumer(identity, handler)
             for identity, handler in self._commands:
                 await self._start_consumer(identity, handler, command=True)
+            if self._requests:
+                await self._start_reply_consumer()
             if self._notify_handler is not None or self._refresh_on_notification:
                 await self._start_notifications()
         except _TRANSIENT as ex:
@@ -425,6 +470,7 @@ class Messaging:
     async def _process(self, message: AbstractIncomingMessage, pipeline: ConsumerPipeline, queue_name: str) -> None:
         headers = _normalize_headers(message.headers)
         result = await pipeline.handle(message.body, headers)
+        failure_code: str | None = None   # set when a request reached its final failure: the caller is told after the settle
         try:
             match result.disposition:
                 case Disposition.ACK:
@@ -437,6 +483,7 @@ class Messaging:
                         H_INVALID_CONSUMER: self.application_name,
                     }, queue_name)
                     await message.ack()
+                    failure_code = "invalid-request"
                 case Disposition.RETRY:
                     failed = read_retry_count(headers) + 1
                     delay_ms = self._schedule.delay_ms(failed)
@@ -463,8 +510,10 @@ class Messaging:
                         H_ERROR_CONSUMER: self.application_name,
                     }, queue_name)
                     await message.ack()
+                    failure_code = "handler-failed"
                 case Disposition.DISCARD:
                     await message.reject(requeue=False)
+                    failure_code = "handler-failed"
         except Exception:  # noqa: BLE001 - never lose a message: give it back to the broker
             log.exception("Could not settle message; requeueing")
             await asyncio.sleep(1.0)   # avoid a hot redelivery loop when the retry/error queue is broken
@@ -472,6 +521,9 @@ class Messaging:
                 await message.nack(requeue=True)
             except Exception:  # noqa: BLE001 - connection is gone; the broker redelivers on its own
                 pass
+            return
+        if failure_code is not None and headers.get(H_MESSAGE_KIND) == "request":
+            await self._reply_failure(headers, failure_code)
 
     async def _republish(self, queue: str, original: AbstractIncomingMessage, extra: dict[str, str], original_queue: str) -> None:
         """Confirmed, mandatory copy via the default exchange: a missing target queue fails (original is requeued), never drops.
@@ -493,6 +545,11 @@ class Messaging:
         if client is not None:
             await self._store.wait_idle()   # a running shared fetch finishes before its transport closes
             await client.aclose()
+        for fut, _ in self._pending.values():   # nobody can answer any more: fail the callers instead of leaving them to time out
+            if not fut.done():
+                fut.set_exception(TransportUnavailableError("Messaging stopped, or the broker connection was closed, while waiting for a response."))
+        self._pending.clear()
+        self._reply_queue, self._reply_consumer = None, None
         conn, self._connection, self._channel = self._connection, None, None
         if conn is not None:
             try:
@@ -536,6 +593,143 @@ class Messaging:
         await self.stop()
 
     # -- publishing -----------------------------------------------------------------------------------------
+    # -- request / response (docs/request-response.md) ------------------------------------------------------
+    async def request(self, contract_name: str, endpoint: str, payload: Any, *, timeout: float = 30.0,
+                      correlation_id: str | None = None, causation_id: str | None = None) -> Any:
+        """Send ``payload`` as a request to ``endpoint`` and return the response payload (validated against the response contract).
+
+        Raises :class:`RequestTimeoutError` when nothing arrives within ``timeout`` seconds (the handler may still have run),
+        :class:`RequestFailedError` when the responder answered with an error, :class:`InvalidResponseError` when the answer does not
+        satisfy the response contract, and everything :meth:`send` raises. Cancelling the awaiting task abandons the request; there is
+        no recall, so it may still be processed. Every exit releases the pending entry."""
+        if not topology.valid_endpoint(endpoint):
+            raise ValueError(f"{endpoint!r} is not a valid endpoint name: use 1-128 ASCII letters, digits, '.', '_' or '-', "
+                             "starting with a letter or digit.")
+        if not (0 < timeout <= 3600):
+            raise ValueError("timeout must be greater than 0 and at most 3600 seconds")
+        pair = self._requests.get(contract_name)
+        if pair is None:
+            raise ValueError(f"{contract_name} is not declared as a request. Call requests('{contract_name}:<version>', '<response>:<version>').")
+        if not self.is_ready or self._channel is None or self._reply_queue is None:
+            raise TransportUnavailableError("Cannot request: messaging is not ready (not started, or the broker connection is down).")
+        identity, _ = pair
+        message_id = uuid.uuid4()
+        key = str(message_id)
+        fut: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
+        self._pending[key] = (fut, pair[1])   # registered before the send: a fast reply cannot beat it
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        try:
+            queue = topology.command_queue_name(endpoint, identity.name)
+            expires = datetime.now(timezone.utc).timestamp() + timeout
+            expires_at = datetime.fromtimestamp(expires, timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+            with telemetry.publish_span(self._tracing, identity.name, identity.version, queue, command=True) as span:
+                await self._publish(identity, payload, correlation_id, causation_id, span, endpoint, message_id=message_id,
+                                    extra_headers={H_MESSAGE_KIND: "request", H_REPLY_TO: self._reply_queue, H_EXPIRES_AT: expires_at},
+                                    ttl_seconds=timeout)
+            try:
+                return await asyncio.wait_for(fut, max(0.0, deadline - loop.time()))
+            except (asyncio.TimeoutError, TimeoutError) as ex:
+                raise RequestTimeoutError(f"No response for {identity} from endpoint '{endpoint}' within {timeout:g}s. "
+                                          "The request may still be processed.") from ex
+        finally:
+            self._pending.pop(key, None)
+
+    async def _start_reply_consumer(self) -> None:
+        assert self._channel is not None
+        name = topology.reply_queue_name(self.application_name, uuid.uuid4().hex)
+        queue = await self._channel.declare_queue(name, durable=False, exclusive=True, auto_delete=True)
+        tag = await queue.consume(self._on_reply, no_ack=True)
+        self._reply_queue, self._reply_consumer = name, (queue, tag)
+
+    async def _on_reply(self, message: AbstractIncomingMessage) -> None:
+        headers = _normalize_headers(message.headers)
+        request_id = (headers.get(H_IN_REPLY_TO) or "").lower()
+        entry = self._pending.get(request_id)
+        if entry is None or entry[0].done():
+            log.debug("Dropped a response for request %s: not waiting for it (late, duplicate or unknown)", request_id or "?")
+            return
+        fut, expected = entry
+        try:
+            fut.set_result(self._read_reply(expected, headers, message.body))
+        except (InvalidResponseError, RequestFailedError) as ex:
+            fut.set_exception(ex)
+
+    def _read_reply(self, expected: ContractIdentity, headers: dict[str, str], body: bytes) -> Any:
+        try:
+            env = json.loads(body)
+            payload, message_type = env["payload"], env["messageType"]
+        except (ValueError, KeyError, TypeError) as ex:
+            raise InvalidResponseError("The reply is not a well-formed envelope.") from ex
+        if headers.get(H_REPLY_STATUS) == "error":
+            if message_type != ERROR_RESPONSE_TYPE or not isinstance(payload, dict):
+                raise InvalidResponseError("The error reply is not a polytransit.error-response.")
+            code, text = payload.get("code"), payload.get("message")
+            if not isinstance(code, str) or not isinstance(text, str) or not topology.valid_failure_code(code) or len(text) > 1024:
+                raise InvalidResponseError("The error reply has a malformed code or message.")
+            raise RequestFailedError(code, text)
+        if headers.get(H_REPLY_STATUS) != "ok":
+            raise InvalidResponseError("The reply has no valid x-reply-status.")
+        if message_type != expected.name:
+            raise InvalidResponseError(f"Expected a response of contract {expected.name}, got '{message_type}'.")
+        errors = self._store.items[expected].validator.validate(payload)
+        if errors:
+            raise InvalidResponseError(f"The response failed validation against {expected} ({len(errors)} error(s)).")
+        return payload
+
+    def _responder(self, resp: ContractIdentity, handler: Callable[[MessageContext], Awaitable[Any]]) -> Handler:
+        async def respond(ctx: MessageContext) -> None:
+            reply_to = ctx.headers.get(H_REPLY_TO)
+            if ctx.headers.get(H_MESSAGE_KIND) != "request" or not topology.valid_reply_address(reply_to):
+                raise InvalidMessageError("A request handler received a message without a valid reply address (sent with send() instead of request()?).")
+            if _expired(ctx.headers.get(H_EXPIRES_AT)):
+                log.warning("Skipped request %s: its caller stopped waiting (or caller and responder clocks differ by more than %ss)", ctx.message_id, _CLOCK_TOLERANCE)
+                return
+            correlation = ctx.correlation_id or str(ctx.message_id).lower()
+            try:
+                result = await handler(ctx)
+            except RequestFailure as failure:
+                await self._publish_reply(reply_to, ctx.message_id, correlation, None, {"code": failure.code, "message": failure.reason})
+                return
+            wire = json.loads(json.dumps(result, ensure_ascii=False, separators=(",", ":"), allow_nan=False))
+            errors = self._store.items[resp].validator.validate(wire)
+            if errors:
+                raise ContractValidationError(str(resp), errors)   # a handler that answers badly has failed: retried, then the caller is told
+            await self._publish_reply(reply_to, ctx.message_id, correlation, resp, wire)
+        return respond
+
+    async def _reply_failure(self, headers: dict[str, str], code: str) -> None:
+        """Tell the caller its request ended in the invalid / error queue. Best effort: the request is already settled."""
+        reply_to, request_id = headers.get(H_REPLY_TO), headers.get(H_MESSAGE_ID)
+        if not topology.valid_reply_address(reply_to) or not request_id:
+            return
+        text = ("The request did not satisfy its contract." if code == "invalid-request"
+                else "The request could not be processed.")
+        try:
+            await self._publish_reply(reply_to, request_id, headers.get("x-correlation-id") or request_id.lower(), None,
+                                      {"code": code, "message": text})
+        except Exception:  # noqa: BLE001
+            log.warning("Could not send the %s response for request %s", code, request_id, exc_info=True)
+
+    async def _publish_reply(self, reply_to: str, request_id: Any, correlation: str, response: ContractIdentity | None, payload: Any) -> None:
+        if self._channel is None or self._channel.is_closed:
+            raise TransportUnavailableError("Cannot reply: the broker channel is closed (recovering).")
+        message_id = uuid.uuid4()
+        request_id = str(request_id).lower()
+        name, version = (response.name, response.version) if response else (ERROR_RESPONSE_TYPE, "1.0")
+        envelope = {"messageId": str(message_id), "messageType": name, "contractVersion": version, "timestamp": _utc_now(),
+                    "correlationId": correlation, "causationId": request_id, "source": self.application_name, "payload": payload}
+        headers = {H_MESSAGE_ID: str(message_id), H_MESSAGE_TYPE: name, H_CONTRACT_VERSION: version, H_PROTOCOL: PROTOCOL_VERSION,
+                   H_SOURCE: self.application_name, "x-correlation-id": correlation, "x-causation-id": request_id,
+                   H_MESSAGE_KIND: "response", H_IN_REPLY_TO: request_id, H_REPLY_STATUS: "ok" if response else "error"}
+        telemetry.inject(self._tracing, headers)
+        message = aio_pika.Message(json.dumps(envelope, ensure_ascii=False, separators=(",", ":")).encode("utf-8"),
+                                   content_type="application/json", message_id=str(message_id),
+                                   delivery_mode=aio_pika.DeliveryMode.NOT_PERSISTENT, headers=headers)
+        result = await self._channel.default_exchange.publish(message, routing_key=reply_to, mandatory=True, timeout=self._confirm_timeout)
+        if isinstance(result, DeliveredMessage):   # returned: the caller is gone; there is nobody to tell
+            log.info("Dropped the response to request %s: its caller's reply queue no longer exists", request_id)
+
     async def publish(self, contract_name: str, payload: Any, *, correlation_id: str | None = None,
                       causation_id: str | None = None) -> uuid.UUID:
         """Validate ``payload`` locally against the contract, wrap in the envelope and publish with a broker confirm."""
@@ -565,7 +759,8 @@ class Messaging:
             return await self._publish(identity, payload, correlation_id, causation_id, span, endpoint)
 
     async def _publish(self, identity: ContractIdentity, payload: Any, correlation_id: str | None, causation_id: str | None,
-                       span: Any, endpoint: str | None = None) -> uuid.UUID:
+                       span: Any, endpoint: str | None = None, *, message_id: uuid.UUID | None = None,
+                       extra_headers: dict[str, str] | None = None, ttl_seconds: float | None = None) -> uuid.UUID:
         contract = self._store.items[identity]
 
         # Validate exactly the JSON that will be sent.
@@ -575,7 +770,7 @@ class Messaging:
             log.warning("Contract validation failed for %s (%d error(s)); message not published", identity, len(errors))
             raise ContractValidationError(str(identity), errors)
 
-        message_id = uuid.uuid4()
+        message_id = message_id or uuid.uuid4()
         correlation_id, causation_id = telemetry.resolve_correlation(telemetry.current_message(), correlation_id, causation_id)
         telemetry.describe_publish(span, message_id, correlation_id, causation_id)
         envelope = {
@@ -592,10 +787,12 @@ class Messaging:
         if endpoint is not None:
             headers[H_MESSAGE_KIND] = "command"
             headers[H_ENDPOINT] = endpoint
+        if extra_headers:
+            headers.update(extra_headers)
         telemetry.inject(self._tracing, headers)
         body = json.dumps(envelope, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         message = aio_pika.Message(body, content_type="application/json", message_id=str(message_id),
-                                   delivery_mode=aio_pika.DeliveryMode.PERSISTENT, headers=headers)
+                                   delivery_mode=aio_pika.DeliveryMode.PERSISTENT, headers=headers, expiration=ttl_seconds)
         try:
             # A command goes to the default exchange, which routes by queue name; mandatory makes a missing queue come back.
             exchange = (self._channel.default_exchange if endpoint is not None

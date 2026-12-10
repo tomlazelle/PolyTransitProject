@@ -3,6 +3,8 @@
   interop.py consume <application-name>   prints READY, then one 'RECEIVED <contract> <orderId> <source>' per message
   interop.py produce <source-name>        publishes one order-submitted and one order-cancelled, prints the order id
   interop.py send <source-name> <endpoint> <order-id>   sends one orders.cancel-order command to the endpoint, prints {"orderId"} or {"error"}
+  interop.py respond <application-name>   env REQ_CONTRACT/RESP_CONTRACT (name:version); prints READY, answers {"n":N} with {"doubled":2N}
+  interop.py request <source-name> <endpoint>   sends {"n":21}; prints RESPONSE <json> | FAILED <code> | TIMEOUT | ENDPOINT-NOT-FOUND
   interop.py relay <application-name>     prints READY; for every order-submitted publishes an order-cancelled from inside the
                                           handler and prints this SDK's spans as 'SPAN <json>' lines (the trace proof)
 """
@@ -48,6 +50,34 @@ async def send(source: str, endpoint: str, order_id: str) -> None:
             print(json.dumps({"orderId": order_id}), flush=True)
         except EndpointNotFoundError:
             print(json.dumps({"error": "EndpointNotFound"}), flush=True)
+
+
+async def respond(app: str) -> None:
+    m = Messaging(app, registry_url=REGISTRY, amqp_url=AMQP)
+
+    async def on(ctx):
+        return {"doubled": ctx.payload["n"] * 2}
+
+    m.responds(os.environ["REQ_CONTRACT"], os.environ["RESP_CONTRACT"], on)
+    async with m:
+        print("READY", flush=True)
+        await asyncio.Event().wait()
+
+
+async def request(source: str, endpoint: str) -> None:
+    from polytransit import EndpointNotFoundError, RequestFailedError, RequestTimeoutError
+
+    m = Messaging(source, registry_url=REGISTRY, amqp_url=AMQP)
+    m.requests(os.environ["REQ_CONTRACT"], os.environ["RESP_CONTRACT"])
+    async with m:
+        try:
+            print("RESPONSE", json.dumps(await m.request(os.environ["REQ_CONTRACT"].split(":")[0], endpoint, {"n": 21}, timeout=20)), flush=True)
+        except RequestTimeoutError:
+            print("TIMEOUT", flush=True)
+        except RequestFailedError as ex:
+            print("FAILED", ex.code, flush=True)
+        except EndpointNotFoundError:
+            print("ENDPOINT-NOT-FOUND", flush=True)
 
 
 async def relay(app: str) -> None:
@@ -97,7 +127,9 @@ async def produce(source: str) -> None:
 
 if __name__ == "__main__":
     mode, name = sys.argv[1], sys.argv[2]
-    if mode == "send":
+    if mode == "request":
+        asyncio.run(request(name, sys.argv[3]))
+    elif mode == "send":
         asyncio.run(send(name, sys.argv[3], sys.argv[4]))
     else:
-        asyncio.run({"consume": consume, "relay": relay}.get(mode, produce)(name))
+        asyncio.run({"consume": consume, "relay": relay, "respond": respond}.get(mode, produce)(name))

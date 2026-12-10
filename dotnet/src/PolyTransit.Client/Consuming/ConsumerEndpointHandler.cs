@@ -103,6 +103,7 @@ public sealed class ConsumerEndpointHandler<TMessage, TConsumer>(
             CausationId = envelope.CausationId,
             Timestamp = envelope.Timestamp,
             Source = envelope.Source,
+            Headers = message.Headers,
         };
 
         var messageKey = envelope.MessageId.ToString().ToLowerInvariant();   // one spelling per message id
@@ -151,6 +152,11 @@ public sealed class ConsumerEndpointHandler<TMessage, TConsumer>(
             // Shutting down mid-handler: release the claim so the redelivery is not blocked until the lease runs out.
             if (claimToken is not null) await ReleaseAsync(messageKey, claimToken);
             throw;
+        }
+        catch (InvalidMessageException ex)
+        {
+            if (claimToken is not null) await ReleaseAsync(messageKey, claimToken);
+            return Invalid(ex.Message, null, envelope.MessageId);
         }
         catch (Exception ex)
         {

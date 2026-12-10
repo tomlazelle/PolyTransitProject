@@ -42,4 +42,7 @@ Commands: `m.sends("name:1.0")` / `await m.send("name", "endpoint", payload)` se
 `m.handles("name:1.0", handler)` receives them; workers sharing an `applicationName` compete, and a missing endpoint throws `EndpointNotFoundError`. See
 [`docs/commands.md`](../docs/commands.md).
 
+Request/response: `m.requests("req:1.0", "resp:1.0")` then `await m.request("req", "endpoint", payload, { timeoutMs })` returns the response payload; `m.responds("req:1.0", "resp:1.0", handler)` answers
+(the handler returns the response; `throw new RequestFailure("code", "text")` rejects on purpose). Errors: `RequestTimeoutError`, `RequestFailedError`, `InvalidResponseError`. See [`docs/request-response.md`](../docs/request-response.md).
+
 Status: alpha. Node 20+, ESM only.

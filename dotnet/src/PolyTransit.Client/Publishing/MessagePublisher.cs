@@ -68,8 +68,9 @@ public sealed class MessagePublisher(
     }
 
     /// <summary>The shared pipeline: serialize, validate locally, envelope, headers, transport. <paramref name="endpoint"/> set means a command.</summary>
-    private async Task SendCoreAsync<T>(
-        T message, ContractIdentity contract, string? endpoint, PublishOptions publishOptions, CancellationToken cancellationToken)
+    internal async Task SendCoreAsync<T>(
+        T message, ContractIdentity contract, string? endpoint, PublishOptions publishOptions, CancellationToken cancellationToken,
+        Guid? messageId = null, IReadOnlyDictionary<string, string>? extraHeaders = null, TimeSpan? expiration = null)
     {
         var type = typeof(T);
         var isCommand = endpoint is not null;
@@ -93,7 +94,7 @@ public sealed class MessagePublisher(
             using var payloadDocument = JsonDocument.Parse(payload);
             var envelope = new MessageEnvelope
             {
-                MessageId = Guid.NewGuid(),
+                MessageId = messageId ?? Guid.NewGuid(),
                 MessageType = contract.Name,
                 ContractVersion = contract.Version,
                 Timestamp = _time.GetUtcNow(),
@@ -119,10 +120,11 @@ public sealed class MessagePublisher(
                 headers[MessageHeaders.MessageKind] = MessageHeaders.CommandKind;
                 headers[MessageHeaders.Endpoint] = endpoint!;
             }
+            if (extraHeaders is not null) foreach (var (key, value) in extraHeaders) headers[key] = value;
             MessagingTelemetry.Inject(tracing, span, headers);
 
             await transport.PublishAsync(
-                new OutboundTransportMessage(contract.Name, serializer.Serialize(envelope), headers, endpoint), cancellationToken);
+                new OutboundTransportMessage(contract.Name, serializer.Serialize(envelope), headers, endpoint, expiration), cancellationToken);
 
             if (isCommand) logger.LogInformation("Sent command {MessageId} for contract {Contract} to endpoint {Endpoint}", envelope.MessageId, contract, endpoint);
             else logger.LogInformation("Published message {MessageId} for contract {Contract}", envelope.MessageId, contract);

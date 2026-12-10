@@ -1,0 +1,20 @@
+{
+  "description": "Reply addresses (docs/request-response.md). reply-queue: the queue a process declares for application + 32 hex id. accept: whether a responder may reply to an x-reply-to value.",
+  "reply_queue": [
+    { "application": "billing", "id": "0123456789abcdef0123456789abcdef", "queue": "billing._reply.0123456789abcdef0123456789abcdef" },
+    { "application": "acme.web_v2", "id": "ffffffffffffffffffffffffffffffff", "queue": "acme.web_v2._reply.ffffffffffffffffffffffffffffffff" }
+  ],
+  "accept": [
+    { "name": "well formed", "address": "billing._reply.0123456789abcdef0123456789abcdef", "accept": true },
+    { "name": "dotted application", "address": "acme.web_v2._reply.ffffffffffffffffffffffffffffffff", "accept": true },
+    { "name": "another contract's command queue", "address": "billing.orders.cancel-order._command", "accept": false },
+    { "name": "event queue", "address": "billing.orders.order-placed", "accept": false },
+    { "name": "empty", "address": "", "accept": false },
+    { "name": "id too short", "address": "billing._reply.0123456789abcdef", "accept": false },
+    { "name": "upper-case id", "address": "billing._reply.0123456789ABCDEF0123456789ABCDEF", "accept": false },
+    { "name": "trailing newline", "address": "billing._reply.0123456789abcdef0123456789abcdef\n", "accept": false },
+    { "name": "no application", "address": "._reply.0123456789abcdef0123456789abcdef", "accept": false },
+    { "name": "default exchange trick", "address": "amq.rabbitmq.reply-to", "accept": false },
+    { "name": "reserved amq prefix", "address": "amq._reply.0123456789abcdef0123456789abcdef", "accept": false }
+  ]
+}

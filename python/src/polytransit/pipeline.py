@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import enum
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Protocol
@@ -11,7 +11,7 @@ from uuid import UUID
 
 from .contracts import Contract, ContractIdentity
 from .envelope import H_RETRY_COUNT, read_envelope
-from .errors import ValidationError
+from .errors import InvalidMessageError, ValidationError
 from .inbox import BeginResult, InboxGuard
 from . import telemetry
 
@@ -45,6 +45,7 @@ class MessageContext:
     source: str
     correlation_id: str | None = None
     causation_id: str | None = None
+    headers: Mapping[str, str] = field(default_factory=dict)   # the transport headers of the inbound message
 
 
 Handler = Callable[[MessageContext], Awaitable[None]]
@@ -113,7 +114,7 @@ class ConsumerPipeline:
             return self._invalid(f"Payload failed validation against {contract.identity}.", errors, env.message_id)
 
         ctx = MessageContext(env.payload, env.message_id, env.contract, env.timestamp, env.source,
-                             env.correlation_id, env.causation_id)
+                             env.correlation_id, env.causation_id, headers)
         token: str | None = None
         message_key = str(env.message_id).lower()   # one spelling per message id
         try:
@@ -140,6 +141,10 @@ class ConsumerPipeline:
             if token is not None:   # shutting down mid-handler: do not block the redelivery until the lease runs out
                 await self._release(message_key, token)
             raise
+        except InvalidMessageError as ex:   # the message is unusable and always will be: no retries
+            if token is not None:
+                await self._release(message_key, token)
+            return self._invalid(str(ex), None, env.message_id)
         except Exception as ex:  # noqa: BLE001 - any handler failure is a consumer failure
             if token is not None:
                 await self._release(message_key, token)

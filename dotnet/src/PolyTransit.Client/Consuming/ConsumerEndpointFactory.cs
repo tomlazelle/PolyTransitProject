@@ -33,6 +33,8 @@ public sealed class ConsumerEndpointFactory(
             var key = reg.IsCommand ? PolyTransit.Publishing.CommandEndpoints.QueueName(options.ApplicationName!, identity.Name) : $"{options.ApplicationName}.{identity.Name}";
             var handler = (IInboundMessageHandler)Activator.CreateInstance(
                 handlerType, descriptor, options.OnConsumerFailure, Math.Max(1, options.MaxConsumerAttempts), serializer, scopeFactory, logger, inbox, key, accepted, options.Tracing)!;
+            if (reg.ResponseType is not null && services?.GetService<Publishing.RequestReplier>() is { } replier)
+                handler = new RequestFailureNotifier(handler, replier);
             return new ConsumerEndpoint(identity, handler, reg.IsCommand);
         }).ToList();
 }

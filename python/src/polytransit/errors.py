@@ -68,3 +68,42 @@ class PublishOutcomeUnknownError(TransportUnavailableError):
     Retrying can produce a duplicate, so consumers must tolerate redelivery (deduplicate on the envelope's messageId).
     Derives from TransportUnavailableError so existing handling for an unavailable broker keeps working.
     """
+
+
+class InvalidMessageError(PolyTransitError):
+    """Raised by a handler wrapper when the message itself is unusable and would fail identically on every attempt: it goes straight to
+    the invalid queue instead of through the retry schedule."""
+
+
+class RequestTimeoutError(PolyTransitError):
+    """No response arrived within the timeout. Says nothing about whether the handler ran (docs/request-response.md)."""
+
+
+class RequestFailedError(PolyTransitError):
+    """The responder answered with an error: ``code`` is ``handler-failed``, ``invalid-request`` or an application code."""
+
+    def __init__(self, code: str, message: str):
+        super().__init__(f"Request failed ({code}): {message}")
+        self.code, self.reason = code, message
+
+
+class InvalidResponseError(PolyTransitError):
+    """A reply for this request arrived but is not a valid response (not well formed, wrong contract, or failed its schema)."""
+
+
+_CODE = __import__("re").compile(r"[a-z][a-z0-9-]{0,63}")
+RESERVED_CODES = ("handler-failed", "invalid-request")
+
+
+class RequestFailure(PolyTransitError):
+    """Raise from a request handler to reject the request on purpose: the caller gets a failed response with this ``code`` and
+    ``message`` at once, and nothing is retried. ``code`` is lower-case words joined by '-'; ``handler-failed`` and ``invalid-request`` are reserved."""
+
+    def __init__(self, code: str, message: str = ""):
+        if not _CODE.fullmatch(code or "") or code in RESERVED_CODES:
+            raise ValueError(f"'{code}' is not a usable failure code: lower-case letters, digits and '-', starting with a letter, up to 64; "
+                             f"{' and '.join(RESERVED_CODES)} are reserved.")
+        if len(message) > 1024:   # Unicode code points, in every SDK (a UTF-16 count would disagree on non-BMP text)
+            raise ValueError("message is longer than 1024 characters")
+        super().__init__(message or code)
+        self.code, self.reason = code, message or code

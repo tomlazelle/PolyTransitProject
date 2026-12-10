@@ -43,5 +43,15 @@ public sealed class TestRegistry : WebApplicationFactory<Program>
         resp.EnsureSuccessStatusCode();
     }
 
+    /// <summary>Registers a schema given inline (idempotent): for contracts that exist only for a test.</summary>
+    public async Task SeedSchemaAsync(string name, string version, string schemaJson)
+    {
+        var resp = await CreateClient().PostAsJsonAsync("/contracts", new
+        {
+            name, version, schemaType = "json-schema", schemaVersion = "2020-12", schema = JsonDocument.Parse(schemaJson).RootElement,
+        });
+        resp.EnsureSuccessStatusCode();
+    }
+
     public Task SeedOrderSubmittedAsync() => SeedAsync("orders.order-submitted", "1.0");
 }

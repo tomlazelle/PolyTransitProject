@@ -2,12 +2,12 @@ import { randomUUID } from "node:crypto";
 import amqp from "amqplib";
 import type { ConfirmChannel, ConsumeMessage, RecoveringChannelModel } from "amqplib";
 import { ContractIdentity, SchemaValidator, type Contract } from "./contracts.js";
-import { H, PROTOCOL_VERSION } from "./envelope.js";
+import { ERROR_RESPONSE_TYPE, H, PROTOCOL_VERSION } from "./envelope.js";
 import {
   ContractValidationError, PublishOutcomeUnknownError, PublishRejectedError, StartupError, TransportUnavailableError,
-  UnroutableMessageError, EndpointNotFoundError,
+  UnroutableMessageError, EndpointNotFoundError, InvalidResponseError, RequestFailedError, RequestFailure, RequestTimeoutError, InvalidMessageError, codePointLength,
 } from "./errors.js";
-import { ConsumerPipeline, readRetryCount, type AcceptedVersions, type Handler } from "./pipeline.js";
+import { ConsumerPipeline, readRetryCount, type AcceptedVersions, type Handler, type MessageContext } from "./pipeline.js";
 import { ContractStore, type RefreshResult } from "./refresh.js";
 import { RegistryClient, type RegistryToken } from "./registry.js";
 import {
@@ -78,6 +78,22 @@ export interface Logger {
 
 const silent: Logger = { info() {}, warn() {}, error() {} };
 const utcNow = () => new Date().toISOString();
+/** `x-expires-at` is on the caller's clock; a few seconds of skew must not drop a live request. */
+const CLOCK_TOLERANCE_MS = 5000;
+/** Whether an `x-expires-at` instant has passed; a missing or malformed value never expires a request. */
+function expired(expiresAt: string | undefined): boolean {
+  if (!expiresAt || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d+Z$/.test(expiresAt)) return false;
+  const t = Date.parse(expiresAt);
+  return !Number.isNaN(t) && t + CLOCK_TOLERANCE_MS < Date.now();
+}
+
+interface PendingRequest {
+  resolve(value: unknown): void;
+  reject(reason: unknown): void;
+  /** The response contract this request expects back. */
+  expected: ContractIdentity;
+}
+
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 function normalizeHeaders(raw: Record<string, unknown> | undefined): Record<string, string> {
@@ -107,6 +123,11 @@ export class Messaging {
   private readonly cons: { identity: ContractIdentity; handler: Handler }[] = [];
   private readonly sendsMap = new Map<string, ContractIdentity>();
   private readonly commandHandlers: { identity: ContractIdentity; handler: Handler }[] = [];
+  private readonly requestsMap = new Map<string, { request: ContractIdentity; response: ContractIdentity }>();
+  private readonly responders = new Map<string, ContractIdentity>();
+  /** Requests waiting for their response, by request message id. */
+  private readonly pending = new Map<string, PendingRequest>();
+  private replyQueue?: string;
   private readonly store: ContractStore;
   /** Extra versions a consumer was explicitly configured to accept, by contract name. */
   private readonly accepts = new Map<string, ContractIdentity[]>();
@@ -183,6 +204,33 @@ export class Messaging {
     this.commandHandlers.push({ identity: id, handler });
   }
 
+  /** Declare a request this application asks with `request`, and the response contract it expects back (docs/request-response.md). */
+  requests(requestContract: string, responseContract: string): void {
+    const req = ContractIdentity.parse(requestContract), resp = ContractIdentity.parse(responseContract);
+    if (!topology.validReplyAddress(topology.replyQueueName(this.o.applicationName, "0".repeat(32))))
+      throw new Error(`applicationName '${this.o.applicationName}' cannot own a reply queue: it must be a valid endpoint name.`);
+    if (req.name === resp.name) throw new Error("A request and its response must be different contracts.");
+    const existing = this.requestsMap.get(req.name);
+    if (existing && !(existing.request.equals(req) && existing.response.equals(resp)))
+      throw new Error(`${req.name} is already registered as a request with different contracts.`);
+    this.requestsMap.set(req.name, { request: req, response: resp });
+  }
+
+  /**
+   * Answer `requestContract` requests addressed to this application: `handler` returns the response payload (validated against
+   * `responseContract` before it is sent). Throw `RequestFailure` to reject on purpose. Workers sharing `applicationName` compete.
+   */
+  responds(requestContract: string, responseContract: string, handler: (ctx: MessageContext) => unknown): void {
+    const req = ContractIdentity.parse(requestContract), resp = ContractIdentity.parse(responseContract);
+    if (req.name === resp.name) throw new Error("A request and its response must be different contracts.");
+    this.handles(requestContract, this.responder(resp, handler));
+    this.responders.set(req.name, resp);
+  }
+
+  private requestContracts(): ContractIdentity[] {
+    return [...[...this.requestsMap.values()].flatMap((p) => [p.request, p.response]), ...this.responders.values()];
+  }
+
   /**
    * Consume `name:version`. `acceptVersions` lists other versions of the same contract the handler also accepts, e.g. `["1.1"]`: they
    * are loaded from the registry when they exist, and picked up later (refresh, notification) when they do not yet. A version that is
@@ -200,7 +248,7 @@ export class Messaging {
 
   private wanted(): ContractIdentity[] {
     const all = new Map<string, ContractIdentity>();
-    for (const id of [...this.pubs.values(), ...this.sendsMap.values(), ...this.cons.map((c) => c.identity), ...this.commandHandlers.map((c) => c.identity), ...[...this.accepts.values()].flat()]) all.set(id.toString(), id);
+    for (const id of [...this.pubs.values(), ...this.sendsMap.values(), ...this.cons.map((c) => c.identity), ...this.commandHandlers.map((c) => c.identity), ...[...this.accepts.values()].flat(), ...this.requestContracts()]) all.set(id.toString(), id);
     return [...all.values()].sort((a, b) => a.toString().localeCompare(b.toString()));
   }
 
@@ -257,7 +305,7 @@ export class Messaging {
   }
 
   private async startOnce(): Promise<void> {
-    const required = new Set([...this.pubs.values(), ...this.sendsMap.values(), ...this.cons.map((c) => c.identity), ...this.commandHandlers.map((c) => c.identity)].map((i) => i.toString())); // failing to load these fails startup
+    const required = new Set([...this.pubs.values(), ...this.sendsMap.values(), ...this.cons.map((c) => c.identity), ...this.commandHandlers.map((c) => c.identity), ...this.requestContracts()].map((i) => i.toString())); // failing to load these fails startup
     const extras = new Set([...this.accepts.values()].flat().map((i) => i.toString()));
     const wanted = new Map<string, ContractIdentity>();
     for (const id of this.wanted()) wanted.set(id.toString(), id);
@@ -328,6 +376,7 @@ export class Messaging {
     this.consumerTags.length = 0;
     for (const { identity, handler } of this.cons) await this.startConsumer(ch, identity, handler);
     for (const { identity, handler } of this.commandHandlers) await this.startConsumer(ch, identity, handler, true);
+    if (this.requestsMap.size) await this.startReplyConsumer(ch);
     this.channel = ch;
     if (this.notifyHandler || this.o.refreshOnNotification) {
       await this.startNotifications(model as any);
@@ -465,6 +514,7 @@ export class Messaging {
   private async process(ch: ConfirmChannel, msg: ConsumeMessage, pipeline: ConsumerPipeline, queue: string): Promise<void> {
     const headers = normalizeHeaders(msg.properties.headers);
     const result = await pipeline.handle(msg.content, headers);
+    let failureCode: string | undefined;   // set when a request reached its final failure: the caller is told after the settle
     try {
       switch (result.disposition) {
         case "ack":
@@ -478,6 +528,7 @@ export class Messaging {
             [H.invalidConsumer]: this.o.applicationName,
           });
           ch.ack(msg);
+          failureCode = "invalid-request";
           break;
         case "retry":
         {
@@ -507,9 +558,11 @@ export class Messaging {
             [H.errorConsumer]: this.o.applicationName,
           });
           ch.ack(msg);
+          failureCode = "handler-failed";
           break;
         case "discard":
           ch.reject(msg, false);
+          failureCode = "handler-failed";
           break;
       }
     } catch (ex) {
@@ -521,7 +574,9 @@ export class Messaging {
       } catch {
         /* channel closed */
       }
+      return;
     }
+    if (failureCode !== undefined && headers[H.messageKind] === "request") await this.replyFailure(headers, failureCode);
   }
 
   /**
@@ -550,6 +605,10 @@ export class Messaging {
   private async closeTransport(): Promise<void> {
     this.connected = false;
     this.started = false;
+    for (const p of [...this.pending.values()])   // nobody can answer any more: fail the callers instead of leaving them to time out
+      p.reject(new TransportUnavailableError("Messaging stopped, or the broker connection was closed, while waiting for a response."));
+    this.pending.clear();
+    this.replyQueue = undefined;
     const c = this.connection;
     this.connection = undefined;
     this.channel = undefined;
@@ -619,10 +678,189 @@ export class Messaging {
       this.publishNow(ch, identity, payload, opts, span, endpoint), true);
   }
 
+  // -- request / response (docs/request-response.md) ------------------------------------------------------
+  /**
+   * Send `payload` as a request to `endpoint` and return the response payload (validated against the response contract).
+   *
+   * Rejects with `RequestTimeoutError` when nothing arrives within `timeoutMs` (the handler may still have run), `RequestFailedError`
+   * when the responder answered with an error, `InvalidResponseError` when the answer does not satisfy the response contract, and
+   * everything `send` throws. Aborting `signal` abandons the request; there is no recall, so it may still be processed. Every exit
+   * releases the pending entry.
+   */
+  async request(
+    contractName: string, endpoint: string, payload: unknown,
+    opts: { timeoutMs?: number; correlationId?: string; causationId?: string; signal?: AbortSignal } = {},
+  ): Promise<any> {
+    if (!topology.validEndpoint(endpoint))
+      throw new Error(`'${String(endpoint)}' is not a valid endpoint name: use 1-128 ASCII letters, digits, '.', '_' or '-', starting with a letter or digit.`);
+    const timeoutMs = opts.timeoutMs ?? 30_000;
+    if (!(timeoutMs > 0 && timeoutMs <= 3_600_000)) throw new Error("timeoutMs must be greater than 0 and at most 3600000");
+    const pair = this.requestsMap.get(contractName);
+    if (!pair) throw new Error(`${contractName} is not declared as a request. Call requests('${contractName}:<version>', '<response>:<version>').`);
+    const ch = this.channel;
+    if (!this.isReady || !ch || !this.replyQueue) throw new TransportUnavailableError("Cannot request: messaging is not ready (not started, or the broker connection is down).");
+    const identity = pair.request;
+    const messageId = randomUUID();
+    const deadline = Date.now() + timeoutMs;
+    // Registered before the send: a fast reply cannot beat it.
+    const response = new Promise<unknown>((resolve, reject) => this.pending.set(messageId, { resolve, reject, expected: pair.response }));
+    response.catch(() => undefined);   // a send that fails first must not leave an unhandled rejection behind
+    let timer: NodeJS.Timeout | undefined;
+    let onAbort: (() => void) | undefined;
+    try {
+      const headers = {
+        [H.messageKind]: "request", [H.replyTo]: this.replyQueue, [H.expiresAt]: new Date(deadline).toISOString(),
+      };
+      await telemetry.withPublishSpan(this.o.tracing, identity, topology.commandQueueName(endpoint, identity.name), (span) =>
+        this.publishNow(ch, identity, payload, opts, span, endpoint, { messageId, headers, expirationMs: timeoutMs }), true);
+      return await new Promise<unknown>((resolve, reject) => {
+        timer = setTimeout(() => reject(new RequestTimeoutError(
+          `No response for ${identity} from endpoint '${endpoint}' within ${timeoutMs / 1000}s. The request may still be processed.`,
+        )), Math.max(0, deadline - Date.now()));
+        if (opts.signal) {
+          if (opts.signal.aborted) return reject(opts.signal.reason);
+          onAbort = () => reject(opts.signal!.reason);
+          opts.signal.addEventListener("abort", onAbort, { once: true });
+        }
+        response.then(resolve, reject);
+      });
+    } finally {
+      clearTimeout(timer);
+      if (onAbort) opts.signal?.removeEventListener("abort", onAbort);
+      this.pending.delete(messageId);
+    }
+  }
+
+  private async startReplyConsumer(ch: ConfirmChannel): Promise<void> {
+    // A fresh name on every (re)connect: the old queue went away with the old connection.
+    const name = topology.replyQueueName(this.o.applicationName, randomUUID().replaceAll("-", ""));
+    await ch.assertQueue(name, { durable: false, exclusive: true, autoDelete: true });
+    await ch.consume(name, (msg) => { if (msg) this.onReply(msg); }, { noAck: true });
+    this.replyQueue = name;
+  }
+
+  private onReply(msg: ConsumeMessage): void {
+    const headers = normalizeHeaders(msg.properties.headers);
+    const requestId = (headers[H.inReplyTo] ?? "").toLowerCase();
+    const entry = this.pending.get(requestId);
+    if (!entry) {
+      this.log.info(`Dropped a response for request ${requestId || "?"}: not waiting for it (late, duplicate or unknown)`);
+      return;
+    }
+    this.pending.delete(requestId);   // the first reply wins; a duplicate finds nothing
+    try {
+      entry.resolve(this.readReply(entry.expected, headers, msg.content));
+    } catch (ex) {
+      entry.reject(ex);
+    }
+  }
+
+  private readReply(expected: ContractIdentity, headers: Record<string, string>, body: Buffer): unknown {
+    let payload: any, messageType: unknown;
+    try {
+      const env = JSON.parse(body.toString("utf8"));
+      payload = env.payload;
+      messageType = env.messageType;
+      if (payload === undefined || typeof messageType !== "string") throw new Error("missing fields");
+    } catch (ex) {
+      throw new InvalidResponseError("The reply is not a well-formed envelope.", { cause: ex });
+    }
+    if (headers[H.replyStatus] === "error") {
+      if (messageType !== ERROR_RESPONSE_TYPE || payload === null || typeof payload !== "object" || Array.isArray(payload))
+        throw new InvalidResponseError("The error reply is not a polytransit.error-response.");
+      const { code, message } = payload;
+      if (typeof code !== "string" || typeof message !== "string" || !topology.validFailureCode(code) || codePointLength(message) > 1024)
+        throw new InvalidResponseError("The error reply has a malformed code or message.");
+      throw new RequestFailedError(code, message);
+    }
+    if (headers[H.replyStatus] !== "ok") throw new InvalidResponseError("The reply has no valid x-reply-status.");
+    if (messageType !== expected.name) throw new InvalidResponseError(`Expected a response of contract ${expected.name}, got '${messageType}'.`);
+    const errors = this.store.get(expected)!.validator.validate(payload);
+    if (errors.length) throw new InvalidResponseError(`The response failed validation against ${expected} (${errors.length} error(s)).`);
+    return payload;
+  }
+
+  private responder(resp: ContractIdentity, handler: (ctx: MessageContext) => unknown): Handler {
+    return async (ctx) => {
+      const replyTo = ctx.headers[H.replyTo];
+      if (ctx.headers[H.messageKind] !== "request" || !topology.validReplyAddress(replyTo))
+        throw new InvalidMessageError("A request handler received a message without a valid reply address (sent with send() instead of request()?).");
+      if (expired(ctx.headers[H.expiresAt])) {
+        this.log.warn(`Skipped request ${ctx.messageId}: its caller stopped waiting (or caller and responder clocks differ by more than ${CLOCK_TOLERANCE_MS / 1000}s)`);
+        return;
+      }
+      const correlation = ctx.correlationId || ctx.messageId.toLowerCase();
+      let result: unknown;
+      try {
+        result = await handler(ctx);
+      } catch (ex) {
+        if (ex instanceof RequestFailure) {
+          await this.publishReply(replyTo, ctx.messageId, correlation, undefined, { code: ex.code, message: ex.reason });
+          return;
+        }
+        throw ex;
+      }
+      const json = JSON.stringify(result);
+      if (json === undefined) throw new Error("the response is not JSON-serializable");
+      const wire = JSON.parse(json);
+      const errors = this.store.get(resp)!.validator.validate(wire);
+      if (errors.length) throw new ContractValidationError(resp.toString(), errors); // a handler that answers badly has failed: retried, then the caller is told
+      await this.publishReply(replyTo, ctx.messageId, correlation, resp, wire);
+    };
+  }
+
+  /** Tell the caller its request ended in the invalid / error queue. Best effort: the request is already settled. */
+  private async replyFailure(headers: Record<string, string>, code: string): Promise<void> {
+    const replyTo = headers[H.replyTo], requestId = headers[H.messageId];
+    if (!topology.validReplyAddress(replyTo) || !requestId) return;
+    const text = code === "invalid-request" ? "The request did not satisfy its contract." : "The request could not be processed.";
+    try {
+      await this.publishReply(replyTo, requestId, headers[H.correlationId] || requestId.toLowerCase(), undefined, { code, message: text });
+    } catch (ex) {
+      this.log.warn(`Could not send the ${code} response for request ${requestId}: ${errorText(ex)}`);
+    }
+  }
+
+  /** Non-persistent, mandatory, to the default exchange: a returned reply means the caller is gone and there is nobody to tell. */
+  private async publishReply(replyTo: string, requestId: string, correlation: string, response: ContractIdentity | undefined, payload: unknown): Promise<void> {
+    const ch = this.channel;
+    if (!ch) throw new TransportUnavailableError("Cannot reply: the broker channel is closed (recovering).");
+    const messageId = randomUUID();
+    requestId = requestId.toLowerCase();
+    const name = response ? response.name : ERROR_RESPONSE_TYPE, version = response ? response.version : "1.0";
+    const envelope = {
+      messageId, messageType: name, contractVersion: version, timestamp: utcNow(), correlationId: correlation, causationId: requestId,
+      source: this.o.applicationName, payload,
+    };
+    const headers: Record<string, string> = {
+      [H.messageId]: messageId, [H.messageType]: name, [H.contractVersion]: version, [H.protocol]: PROTOCOL_VERSION, [H.source]: this.o.applicationName,
+      [H.correlationId]: correlation, [H.causationId]: requestId,
+      [H.messageKind]: "response", [H.inReplyTo]: requestId, [H.replyStatus]: response ? "ok" : "error",
+    };
+    telemetry.inject(this.o.tracing, headers);
+    const transferId = randomUUID();
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      await new Promise<void>((resolve, reject) => {
+        timer = setTimeout(() => reject(new Error(`RabbitMQ did not confirm the response within ${this.o.confirmTimeoutMs / 1000}s`)), this.o.confirmTimeoutMs);
+        try {
+          ch.publish("", replyTo, Buffer.from(JSON.stringify(envelope), "utf8"),
+            { contentType: "application/json", messageId, correlationId: transferId, persistent: false, mandatory: true, headers },
+            (err) => (err ? reject(err) : resolve()));
+        } catch (ex) {
+          reject(new TransportUnavailableError(`Cannot reply: ${(ex as Error).message}`, { cause: ex }));
+        }
+      });
+    } finally {
+      clearTimeout(timer);
+      if (this.returned.delete(transferId)) this.log.info(`Dropped the response to request ${requestId}: its caller's reply queue no longer exists`);
+    }
+  }
+
   private async publishNow(
     ch: ConfirmChannel, identity: ContractIdentity, payload: unknown,
     opts: { correlationId?: string; causationId?: string; signal?: AbortSignal }, span: Parameters<typeof telemetry.describePublish>[0],
-    endpoint?: string,
+    endpoint?: string, extra: { messageId?: string; headers?: Record<string, string>; expirationMs?: number } = {},
   ): Promise<string> {
     // Validate exactly the JSON that will be sent.
     const payloadJson = JSON.stringify(payload);
@@ -634,7 +872,7 @@ export class Messaging {
       throw new ContractValidationError(identity.toString(), errors);
     }
 
-    const messageId = randomUUID();
+    const messageId = extra.messageId ?? randomUUID();
     const { correlationId, causationId } = telemetry.resolveCorrelation(telemetry.currentMessage(), opts.correlationId, opts.causationId);
     telemetry.describePublish(span, messageId, correlationId, causationId);
     const envelope = {
@@ -652,6 +890,7 @@ export class Messaging {
       headers[H.messageKind] = "command";
       headers[H.endpoint] = endpoint;
     }
+    if (extra.headers) Object.assign(headers, extra.headers);
     telemetry.inject(this.o.tracing, headers);
 
     opts.signal?.throwIfAborted();   // aborted before the send: nothing was sent
@@ -661,7 +900,10 @@ export class Messaging {
     const routingKey = endpoint !== undefined ? topology.commandQueueName(endpoint, identity.name) : "";
     const content = Buffer.from(JSON.stringify(envelope), "utf8");
     const transferId = randomUUID();
-    const props = { contentType: "application/json", messageId, correlationId: transferId, persistent: true, headers, mandatory };
+    const props = {
+      contentType: "application/json", messageId, correlationId: transferId, persistent: true, headers, mandatory,
+      ...(extra.expirationMs !== undefined ? { expiration: String(Math.ceil(extra.expirationMs)) } : {}),
+    };
 
     let returnedByBroker = false;
     let timer: NodeJS.Timeout | undefined;

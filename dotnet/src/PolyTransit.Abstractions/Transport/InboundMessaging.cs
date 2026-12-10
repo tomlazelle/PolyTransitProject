@@ -47,6 +47,15 @@ public interface IInboundMessageHandler
     Task<InboundResult> HandleAsync(InboundTransportMessage message, CancellationToken cancellationToken);
 }
 
+/// <summary>
+/// Optional on an <see cref="IInboundMessageHandler"/>: told by the transport after a delivery was settled as <see cref="InboundDisposition.Invalid"/>,
+/// <see cref="InboundDisposition.Fault"/> or <see cref="InboundDisposition.Discard"/> (a final failure). Used to answer a request's caller. Best effort.
+/// </summary>
+public interface IInboundFailureNotifier
+{
+    Task NotifyFailureAsync(InboundTransportMessage message, InboundDisposition disposition, CancellationToken cancellationToken);
+}
+
 /// <summary>One consumed contract and the handler for its deliveries.</summary>
 public sealed record ConsumerEndpoint(ContractIdentity Contract, IInboundMessageHandler Handler, bool IsCommand = false);
 

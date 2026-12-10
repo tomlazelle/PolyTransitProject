@@ -2,9 +2,11 @@
 //   interop.mjs consume <application-name>   prints READY, then one 'RECEIVED <contract> <orderId> <source>' per message
 //   interop.mjs produce <source-name>        publishes one order-submitted and one order-cancelled, prints the order id
 //   interop.mjs send <source-name> <endpoint> <order-id>   sends one orders.cancel-order command to the endpoint, prints {"orderId"} or {"error"}
+//   interop.mjs respond <application-name>  prints READY; answers {"n":N} requests of env REQ_CONTRACT (name:version) with {"doubled":2N} of env RESP_CONTRACT
+//   interop.mjs request <source-name> <endpoint>   sends {"n":21} as a REQ_CONTRACT request to the endpoint; prints 'RESPONSE <json>', 'FAILED <code>', 'TIMEOUT' or 'ENDPOINT-NOT-FOUND'
 //   interop.mjs trace <application-name>     prints READY; consumes order-cancelled and prints this SDK's spans as 'SPAN <json>' lines
 import { randomUUID } from "node:crypto";
-import { EndpointNotFoundError, Messaging } from "../dist/index.js";
+import { EndpointNotFoundError, Messaging, RequestFailedError, RequestTimeoutError } from "../dist/index.js";
 
 const registryUrl = process.env.POLYTRANSIT_REGISTRY_URL ?? "http://localhost:5050";
 const amqpUrl = process.env.POLYTRANSIT_AMQP_URL ?? "amqp://guest:guest@localhost:5672/";
@@ -50,6 +52,23 @@ if (mode === "trace") {
   await m.start();
   console.log("READY");
   process.on("SIGTERM", async () => { await m.stop(); process.exit(0); });
+} else if (mode === "respond") {
+  m.responds(process.env.REQ_CONTRACT, process.env.RESP_CONTRACT, (ctx) => ({ doubled: ctx.payload.n * 2 }));
+  await m.start();
+  console.log("READY");
+  process.on("SIGTERM", async () => { await m.stop(); process.exit(0); });
+} else if (mode === "request") {
+  m.requests(process.env.REQ_CONTRACT, process.env.RESP_CONTRACT);
+  await m.start();
+  try {
+    console.log("RESPONSE " + JSON.stringify(await m.request(process.env.REQ_CONTRACT.split(":")[0], endpoint, { n: 21 }, { timeoutMs: 20_000 })));
+  } catch (e) {
+    if (e instanceof RequestFailedError) console.log("FAILED " + e.code);
+    else if (e instanceof RequestTimeoutError) console.log("TIMEOUT");
+    else if (e instanceof EndpointNotFoundError) console.log("ENDPOINT-NOT-FOUND");
+    else throw e;
+  }
+  await m.stop();
 } else if (mode === "send") {
   m.sends(CANCEL_ORDER);
   await m.start();

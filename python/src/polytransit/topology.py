@@ -32,3 +32,27 @@ def valid_endpoint(endpoint: object) -> bool:
 def command_queue_name(endpoint: str, contract_name: str) -> str:
     """Where commands for ``endpoint`` wait; bound to no exchange, reached through the default exchange (docs/adr/002-command-routing.md)."""
     return f"{endpoint}.{contract_name}._command"
+
+
+_REPLY_ADDRESS = re.compile(r"(?P<app>.+)\._reply\.[0-9a-f]{32}")
+
+
+def reply_queue_name(application: str, instance_id: str) -> str:
+    """The private reply queue of one caller process (docs/adr/003-request-response.md); ``instance_id`` is 32 lower-case hex characters."""
+    return f"{application}._reply.{instance_id}"
+
+
+def valid_reply_address(address: object) -> bool:
+    """Whether a responder may publish a reply to ``address`` (conformance/requests/reply-address.json): only ever a reply queue, never any other queue."""
+    if not isinstance(address, str):
+        return False
+    m = _REPLY_ADDRESS.fullmatch(address)
+    return m is not None and valid_endpoint(m.group("app")) and not address.lower().startswith("amq.")
+
+
+_FAILURE_CODE = re.compile(r"[a-z][a-z0-9-]{0,63}")
+
+
+def valid_failure_code(code: object) -> bool:
+    """A response error code (docs/adr/003-request-response.md)."""
+    return isinstance(code, str) and _FAILURE_CODE.fullmatch(code) is not None

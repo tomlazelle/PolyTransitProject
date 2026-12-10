@@ -60,3 +60,40 @@ export class EndpointNotFoundError extends UnroutableMessageError {
  * TransportUnavailableError so existing handling for an unavailable broker keeps working.
  */
 export class PublishOutcomeUnknownError extends TransportUnavailableError {}
+
+/** No response arrived within the timeout. Says nothing about whether the handler ran (docs/request-response.md). */
+export class RequestTimeoutError extends PolyTransitError {}
+
+/** The responder answered with an error: `code` is `handler-failed`, `invalid-request` or an application code. */
+export class RequestFailedError extends PolyTransitError {
+  constructor(readonly code: string, readonly reason: string, options?: ErrorOptions) {
+    super(`Request failed (${code}): ${reason}`, options);
+  }
+}
+
+/** A reply for this request arrived but is not a valid response (not well formed, wrong contract, or failed its schema). */
+export class InvalidResponseError extends PolyTransitError {}
+
+/** Thrown by a handler wrapper when the message itself is unusable and would fail identically on every attempt: it goes straight to the invalid queue. */
+export class InvalidMessageError extends PolyTransitError {}
+
+/** Length in Unicode code points, the unit of the 1024-character failure message limit in every SDK (not UTF-16 units). */
+export const codePointLength = (s: string): number => { let n = 0; for (const _ of s) n++; return n; };
+
+const FAILURE_CODE = /^[a-z][a-z0-9-]{0,63}$/;
+export const RESERVED_FAILURE_CODES = ["handler-failed", "invalid-request"] as const;
+
+/**
+ * Throw from a request handler to reject the request on purpose: the caller gets a failed response with this `code` and `message` at
+ * once, and nothing is retried. `code` is lower-case words joined by '-'; `handler-failed` and `invalid-request` are reserved.
+ */
+export class RequestFailure extends PolyTransitError {
+  readonly reason: string;
+  constructor(readonly code: string, message = "") {
+    if (!FAILURE_CODE.test(code ?? "") || (RESERVED_FAILURE_CODES as readonly string[]).includes(code))
+      throw new Error(`'${code}' is not a usable failure code: lower-case letters, digits and '-', starting with a letter, up to 64; ${RESERVED_FAILURE_CODES.join(" and ")} are reserved.`);
+    if (codePointLength(message) > 1024) throw new Error("message is longer than 1024 characters");
+    super(message || code);
+    this.reason = message || code;
+  }
+}
