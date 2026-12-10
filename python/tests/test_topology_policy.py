@@ -123,3 +123,28 @@ async def test_changing_the_type_of_an_existing_queue_fails_startup_and_leaves_i
     assert err.value.queue == f"{app}.{contract}" and err.value.requested == "quorum"
     assert "never deletes" in str(err.value)
     assert _type_of(f"{app}.{contract}") == "classic"   # neither mutated nor deleted
+
+
+@live
+async def test_a_conflict_on_a_later_contract_prevents_any_consumer_from_starting():
+    first, second = _contract(), _contract()
+    app = f"topo-p-{uuid.uuid4().hex[:8]}"
+
+    def make(**options) -> Messaging:
+        m = Messaging(app, registry_url=REGISTRY, amqp_url=AMQP, **options)
+        m.consumes(f"{first}:1.0", lambda c: None)
+        m.consumes(f"{second}:1.0", lambda c: None)
+        return m
+
+    ok = make()
+    await ok.start()
+    await ok.stop()                                                            # both queues exist as classic
+    with pytest.raises(TopologyConflictError):
+        await make(contract_queue_types={second: "quorum"}).start()          # the second conflicts
+    for _ in range(40):                                                        # the management stats lag the broker by a few seconds
+        info = httpx.get(f"{MGMT}/api/queues/%2F/{app}.{first}", auth=("guest", "guest")).json()
+        if "consumers" in info:
+            break
+        await asyncio.sleep(0.5)
+    assert "consumers" in info, f"no queue stats from the management API: {info}"
+    assert info["consumers"] == 0                                              # the first never consumed

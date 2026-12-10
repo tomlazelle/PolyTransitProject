@@ -45,7 +45,7 @@ public sealed class RabbitMqOptions
         foreach (var child in section.GetSection("ContractQueueTypes").GetChildren())
         {
             if (child.Value is not { Length: > 0 } type) continue;
-            var key = child.Key.ToLowerInvariant();   // contract names are lower case; environment variables arrive upper-cased
+            var key = child.Key.ToLowerInvariant();   // contract names are lower case; configuration keys are case-insensitive, so normalize (code-set keys must already be lower case)
             ContractQueueTypes[key] = type;
         }
     }

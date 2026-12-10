@@ -63,11 +63,13 @@ Either configure the type the queue already has, or migrate it:
 4. Start the application with the new policy.
 
 **In .NET the conflict arrives wrapped:** host startup throws `MessagingInitializationException` and the `TopologyConflictException` is its `InnerException`
-(Python and TypeScript throw `TopologyConflictError` directly, a `StartupError`). Override keys must be the exact lower-case contract name in every SDK (anything else fails at startup; .NET lower-cases keys read from configuration because environment variables arrive upper-cased).
+(Python and TypeScript throw `TopologyConflictError` directly, a `StartupError`). Override keys must be the exact lower-case contract name in every SDK (anything else fails at startup; .NET lower-cases keys read from configuration, because configuration keys are case-insensitive. Dots and hyphens are awkward in environment-variable names, so set per-contract overrides in appsettings or code).
 
 **After a reconnect.** Queues are declared again whenever the connection is re-established. If someone has recreated a queue with a different type while the
 application runs, that re-declaration conflicts too: the TypeScript client reports `isReady === false` and logs the conflict at error level (.NET and Python surface it through their own reconnect
-logging), and none of them touch the queue. Restart it with a matching policy.
+logging), and none of them touch the queue.
+**Only TypeScript changes its readiness.** In .NET and Python the broker library restores queues itself, so a conflict there shows up only in the
+library's reconnect logging and `is_ready` / health can still read true while that queue has no consumer. Alert on the logged error, and restart with a matching policy.
 
 Commands and events use different queue names for the same contract, so they can be migrated independently.
 

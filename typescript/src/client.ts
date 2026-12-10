@@ -351,6 +351,7 @@ export class Messaging {
     }
     if (problems.length) throw new StartupError(`Messaging startup failed:\n  - ${problems.join("\n  - ")}`, transient);
 
+    this.firstConflict = undefined;
     try {
       this.connection = await amqp.connect(this.o.amqpUrl, {
         recovery: {
@@ -362,6 +363,7 @@ export class Messaging {
       });
     } catch (ex) {
       // A configuration problem, not an outage: do not retry it, however the connection layer wrapped it.
+      if (this.firstConflict && !this.started) throw this.firstConflict;
       for (let e: unknown = ex, depth = 0; e && depth < 5; e = (e as { cause?: unknown }).cause, depth++) if (e instanceof TopologyConflictError) throw e;
       throw new StartupError(`RabbitMQ unavailable: ${(ex as Error).message}`, true, { cause: ex });
     }
@@ -504,6 +506,7 @@ export class Messaging {
   }
 
   private warnedOverrides = false;
+  private firstConflict: TopologyConflictError | undefined;
   /** Set when queues could not be restored after a reconnect because of a conflict; makes isReady false until a restart. */
   private topologyConflict: TopologyConflictError | undefined;
   private readonly schedule: RetrySchedule;
@@ -517,6 +520,7 @@ export class Messaging {
     } catch (ex) {
       if ((ex as { code?: number }).code === 406) {
         const conflict = new TopologyConflictError(name, queueType, (ex as Error).message, waitQueue, { cause: ex });
+        this.firstConflict ??= conflict;   // remembered so startup need not depend on how the connection layer wraps the error
         // After startup this runs on a reconnect, where nothing awaits it: say so loudly instead of leaving only generic connection warnings.
         if (this.started) {
           this.topologyConflict = conflict;
