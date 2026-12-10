@@ -43,7 +43,7 @@ more than one.
 The **request id is the envelope `messageId`**. The correlation id follows PT-304 (explicit, else inherited from the handler the
 request is sent from, else absent). The AMQP per-message `expiration` is set to the
 timeout in milliseconds so the broker drops a request that nobody is waiting for any more; a responder additionally skips
-(acks, no reply) a request whose `x-expires-at` has passed, because expiry is only enforced at the head of a queue.
+(acks, no reply) a request whose `x-expires-at` passed more than **5 seconds** ago, because expiry is only enforced at the head of a queue. `x-expires-at` is on the caller's clock, so the tolerance absorbs small skew; clocks that differ by more than that make a responder skip live requests (logged as a warning) and callers see timeouts, so keep hosts time-synchronised.
 
 ### Reply address
 
@@ -72,7 +72,7 @@ response contract, validated before it is sent (a handler that returns an invali
 
 `x-reply-status: error` carries an envelope with reserved `messageType` **`polytransit.error-response`**, `contractVersion` `1.0`,
 payload `{ "code": <string>, "message": <string> }`. It is defined by the protocol, not the registry. Codes match
-`^[a-z][a-z0-9-]{0,63}$`; `message` is at most 1024 characters.
+`^[a-z][a-z0-9-]{0,63}$`; `message` is at most **1024 Unicode code points** (not UTF-16 units or bytes; `conformance/requests/failure-message.json`).
 
 | Code | Sent when | `message` |
 | --- | --- | --- |
@@ -100,6 +100,15 @@ contract, or was not a well-formed envelope for this request).
 Replies that match no pending entry (late, duplicate, from a request already cancelled or timed out, or for another process) are
 **dropped** and counted at debug level; they never grow state and never fail anything. A duplicate of a reply already
 delivered is dropped the same way. The first reply wins.
+
+### Unusable requests and a lost connection
+
+A message on a request queue without `x-message-kind: request` and a valid `x-reply-to` (for example a plain `send`) can never be answered: it goes
+**straight to the invalid queue**, without retries, and no reply is attempted.
+
+When the caller's broker connection drops, its exclusive reply queue is deleted by the broker. SDKs may fail the pending requests at once with
+*transport unavailable* (TypeScript does) or let them run into their timeout (.NET, Python's automatic recovery); a caller must handle both, and
+requests sent while the connection is recovering may time out. Nothing is retried on the caller's behalf.
 
 ### Delivery semantics
 

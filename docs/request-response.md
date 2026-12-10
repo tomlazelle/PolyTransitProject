@@ -34,7 +34,7 @@ invalid request, the responder will not send an invalid response, and the caller
 | Endpoint does not exist | Endpoint not found | As for commands |
 | Caller's cancellation | Cancelled | The request may still be processed; there is no recall |
 
-`handler-failed` and `invalid-request` are reserved; use your own codes (`order-not-found`) for business rejections.
+The failure `message` is at most 1024 Unicode code points. `handler-failed` and `invalid-request` are reserved; use your own codes (`order-not-found`) for business rejections.
 
 ## Waiting, timeouts and leaks
 
@@ -42,6 +42,12 @@ The default timeout is 30 seconds (allowed: more than 0, at most 1 hour). It als
 `expiration` and an `x-expires-at` header), so a request that nobody waits for is not processed later. Every request registers a
 pending entry before it is sent and **every** exit (answer, error, timeout, cancellation, send failure, shutdown) removes it. A
 response that matches no pending entry (late, duplicate, or for another process) is dropped and logged at debug level.
+
+## Clocks and connection loss
+
+`x-expires-at` is on the caller's clock; a responder tolerates 5 seconds of skew and otherwise skips what looks expired (a warning is logged), so keep
+hosts time-synchronised. If the caller's broker connection drops, its pending requests either fail at once with *transport unavailable* or time out,
+depending on the SDK; handle both. A request that cannot be answered (sent with `send`, no reply address) goes straight to the invalid queue.
 
 ## Delivery
 

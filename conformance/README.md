@@ -87,6 +87,11 @@ the caller's explicit values; empty strings mean "not set". See [docs/observabil
 (`<application>._reply.<id>`, `id` = 32 lower-case hex characters); a responder may publish a reply to `address` only when `accept` is
 true (anything that is not a well-formed, non-`amq.` reply queue must be refused). See [docs/request-response.md](../docs/request-response.md).
 
+## `requests/failure-message.json` – failure message length
+
+`{ cases: [{ name, length, unit, valid }] }`. The text is `unit` repeated `length` times; a failure message is valid when it has at most
+1024 Unicode **code points** (so 1024 emoji pass although they are 2048 UTF-16 units). A caller that receives a longer one reports an invalid response.
+
 ## `commands/addressing.json` – command endpoints
 
 `{ cases: [{ name, endpoint, contract, valid, queue? }] }`. A sender must refuse an `endpoint` that does not match

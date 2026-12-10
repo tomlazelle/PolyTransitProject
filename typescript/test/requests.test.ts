@@ -22,6 +22,17 @@ describe("conformance: reply addresses", () => {
   it("rejects a non-string", () => expect(topology.validReplyAddress(undefined)).toBe(false));
 });
 
+const failureText: { name: string; length: number; unit: string; valid: boolean }[] =
+  JSON.parse(readFileSync(join(root, "conformance", "requests", "failure-message.json"), "utf8")).cases;
+
+describe("conformance: failure message length (code points)", () => {
+  it.each(failureText)("$name", (c) => {
+    const make = () => new RequestFailure("some-code", c.unit.repeat(c.length));
+    if (c.valid) expect(make).not.toThrow();
+    else expect(make).toThrow();
+  });
+});
+
 describe("failure codes", () => {
   it.each(["handler-failed", "invalid-request", "Bad", "1x", "", "a".repeat(65), "has space"])("'%s' is unusable", (code) => {
     expect(() => new RequestFailure(code)).toThrow();

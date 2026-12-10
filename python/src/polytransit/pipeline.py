@@ -11,7 +11,7 @@ from uuid import UUID
 
 from .contracts import Contract, ContractIdentity
 from .envelope import H_RETRY_COUNT, read_envelope
-from .errors import ValidationError
+from .errors import InvalidMessageError, ValidationError
 from .inbox import BeginResult, InboxGuard
 from . import telemetry
 
@@ -141,6 +141,10 @@ class ConsumerPipeline:
             if token is not None:   # shutting down mid-handler: do not block the redelivery until the lease runs out
                 await self._release(message_key, token)
             raise
+        except InvalidMessageError as ex:   # the message is unusable and always will be: no retries
+            if token is not None:
+                await self._release(message_key, token)
+            return self._invalid(str(ex), None, env.message_id)
         except Exception as ex:  # noqa: BLE001 - any handler failure is a consumer failure
             if token is not None:
                 await self._release(message_key, token)

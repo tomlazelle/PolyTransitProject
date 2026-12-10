@@ -3,7 +3,7 @@ export { ContractIdentity, SchemaValidator, type Contract } from "./contracts.js
 export { ConsumerPipeline, type Disposition, type InboundResult, type MessageContext, type Handler } from "./pipeline.js";
 export {
   ContractValidationError, PolyTransitError, PublishOutcomeUnknownError, PublishRejectedError, StartupError,
-  TransportUnavailableError, UnroutableMessageError, EndpointNotFoundError, RequestTimeoutError, RequestFailedError, InvalidResponseError, RequestFailure, type ValidationError,
+  TransportUnavailableError, UnroutableMessageError, EndpointNotFoundError, RequestTimeoutError, RequestFailedError, InvalidResponseError, RequestFailure, InvalidMessageError, type ValidationError,
 } from "./errors.js";
 export { ContractStore, decide, ContractNotFound, type RefreshOutcome, type RefreshResult } from "./refresh.js";
 export { RetrySchedule } from "./retry.js";

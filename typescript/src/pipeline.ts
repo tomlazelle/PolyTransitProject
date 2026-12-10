@@ -1,7 +1,7 @@
 import type { Contract } from "./contracts.js";
 import type { ContractIdentity } from "./contracts.js";
 import { H, readEnvelope } from "./envelope.js";
-import type { ValidationError } from "./errors.js";
+import { InvalidMessageError, type ValidationError } from "./errors.js";
 import type { InboxGuard } from "./inbox.js";
 import * as telemetry from "./telemetry.js";
 
@@ -119,6 +119,7 @@ export class ConsumerPipeline {
       return { disposition: "ack", errors: [] };
     } catch (ex) {
       if (token) await this.inbox!.store.abandon(this.consumerKey, key, token).catch(() => this.log("warn", `Could not release the inbox claim for ${key}; it expires with the lease`));
+      if (ex instanceof InvalidMessageError) return this.invalid(ex.message);   // unusable and always will be: no retries
       const attempt = readRetryCount(headers) + 1;
       const disposition: Disposition = this.discardOnFailure ? "discard" : attempt >= this.maxAttempts ? "fault" : "retry";
       this.log("error", `Consumer failed for message ${env.messageId} (${env.contract}), attempt ${attempt} of ${this.maxAttempts}: ${disposition}`);

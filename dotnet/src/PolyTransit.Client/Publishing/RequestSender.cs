@@ -38,7 +38,7 @@ public sealed class RequestSender(
 
         var messageId = Guid.NewGuid();
         var entry = correlator.Register(messageId, runtime.Contracts.Get(responseContract));   // registered before the send: a fast reply cannot beat it
-        var deadline = _time.GetTimestamp();
+        var started = _time.GetTimestamp();
         try
         {
             var headers = new Dictionary<string, string>
@@ -51,7 +51,7 @@ public sealed class RequestSender(
                 new PublishOptions { CorrelationId = requestOptions.CorrelationId, CausationId = requestOptions.CausationId },
                 cancellationToken, messageId, headers, timeout);
 
-            var remaining = timeout - _time.GetElapsedTime(deadline);
+            var remaining = timeout - _time.GetElapsedTime(started);
             try
             {
                 var payload = await entry.Completion.Task.WaitAsync(remaining < TimeSpan.Zero ? TimeSpan.Zero : remaining, cancellationToken);

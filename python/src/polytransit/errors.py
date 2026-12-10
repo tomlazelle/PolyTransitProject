@@ -70,6 +70,11 @@ class PublishOutcomeUnknownError(TransportUnavailableError):
     """
 
 
+class InvalidMessageError(PolyTransitError):
+    """Raised by a handler wrapper when the message itself is unusable and would fail identically on every attempt: it goes straight to
+    the invalid queue instead of through the retry schedule."""
+
+
 class RequestTimeoutError(PolyTransitError):
     """No response arrived within the timeout. Says nothing about whether the handler ran (docs/request-response.md)."""
 
@@ -98,7 +103,7 @@ class RequestFailure(PolyTransitError):
         if not _CODE.fullmatch(code or "") or code in RESERVED_CODES:
             raise ValueError(f"'{code}' is not a usable failure code: lower-case letters, digits and '-', starting with a letter, up to 64; "
                              f"{' and '.join(RESERVED_CODES)} are reserved.")
-        if len(message) > 1024:
+        if len(message) > 1024:   # Unicode code points, in every SDK (a UTF-16 count would disagree on non-BMP text)
             raise ValueError("message is longer than 1024 characters")
         super().__init__(message or code)
         self.code, self.reason = code, message or code

@@ -1,0 +1,35 @@
+{
+  "description": "Failure message length (docs/request-response.md): at most 1024 Unicode code points, not UTF-16 units or bytes. The text is `unit` repeated `length` times.",
+  "cases": [
+    {
+      "name": "ascii at the limit",
+      "length": 1024,
+      "unit": "a",
+      "valid": true
+    },
+    {
+      "name": "ascii over the limit",
+      "length": 1025,
+      "unit": "a",
+      "valid": false
+    },
+    {
+      "name": "emoji at the limit (1024 code points, 2048 UTF-16 units)",
+      "length": 1024,
+      "unit": "😀",
+      "valid": true
+    },
+    {
+      "name": "emoji over the limit",
+      "length": 1025,
+      "unit": "😀",
+      "valid": false
+    },
+    {
+      "name": "empty",
+      "length": 0,
+      "unit": "a",
+      "valid": true
+    }
+  ]
+}

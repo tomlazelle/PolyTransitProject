@@ -5,7 +5,7 @@ import { ContractIdentity, SchemaValidator, type Contract } from "./contracts.js
 import { ERROR_RESPONSE_TYPE, H, PROTOCOL_VERSION } from "./envelope.js";
 import {
   ContractValidationError, PublishOutcomeUnknownError, PublishRejectedError, StartupError, TransportUnavailableError,
-  UnroutableMessageError, EndpointNotFoundError, InvalidResponseError, RequestFailedError, RequestFailure, RequestTimeoutError,
+  UnroutableMessageError, EndpointNotFoundError, InvalidResponseError, RequestFailedError, RequestFailure, RequestTimeoutError, InvalidMessageError, codePointLength,
 } from "./errors.js";
 import { ConsumerPipeline, readRetryCount, type AcceptedVersions, type Handler, type MessageContext } from "./pipeline.js";
 import { ContractStore, type RefreshResult } from "./refresh.js";
@@ -78,11 +78,13 @@ export interface Logger {
 
 const silent: Logger = { info() {}, warn() {}, error() {} };
 const utcNow = () => new Date().toISOString();
+/** `x-expires-at` is on the caller's clock; a few seconds of skew must not drop a live request. */
+const CLOCK_TOLERANCE_MS = 5000;
 /** Whether an `x-expires-at` instant has passed; a missing or malformed value never expires a request. */
 function expired(expiresAt: string | undefined): boolean {
   if (!expiresAt || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d+Z$/.test(expiresAt)) return false;
   const t = Date.parse(expiresAt);
-  return !Number.isNaN(t) && t < Date.now();
+  return !Number.isNaN(t) && t + CLOCK_TOLERANCE_MS < Date.now();
 }
 
 interface PendingRequest {
@@ -767,7 +769,7 @@ export class Messaging {
       if (messageType !== ERROR_RESPONSE_TYPE || payload === null || typeof payload !== "object" || Array.isArray(payload))
         throw new InvalidResponseError("The error reply is not a polytransit.error-response.");
       const { code, message } = payload;
-      if (typeof code !== "string" || typeof message !== "string" || !topology.validFailureCode(code) || message.length > 1024)
+      if (typeof code !== "string" || typeof message !== "string" || !topology.validFailureCode(code) || codePointLength(message) > 1024)
         throw new InvalidResponseError("The error reply has a malformed code or message.");
       throw new RequestFailedError(code, message);
     }
@@ -782,9 +784,9 @@ export class Messaging {
     return async (ctx) => {
       const replyTo = ctx.headers[H.replyTo];
       if (ctx.headers[H.messageKind] !== "request" || !topology.validReplyAddress(replyTo))
-        throw new Error("A request handler received a message without a valid reply address (sent with send() instead of request()?).");
+        throw new InvalidMessageError("A request handler received a message without a valid reply address (sent with send() instead of request()?).");
       if (expired(ctx.headers[H.expiresAt])) {
-        this.log.info(`Skipped request ${ctx.messageId}: its caller stopped waiting`);
+        this.log.warn(`Skipped request ${ctx.messageId}: its caller stopped waiting (or caller and responder clocks differ by more than ${CLOCK_TOLERANCE_MS / 1000}s)`);
         return;
       }
       const correlation = ctx.correlationId || ctx.messageId.toLowerCase();

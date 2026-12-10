@@ -5,7 +5,7 @@ import json
 import logging
 import random
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -23,7 +23,7 @@ from .envelope import (
     PROTOCOL_VERSION, H_ENDPOINT, H_MESSAGE_KIND, H_REPLY_TO, H_EXPIRES_AT, H_IN_REPLY_TO, H_REPLY_STATUS, ERROR_RESPONSE_TYPE,
 )
 from .errors import (
-    ContractValidationError, EndpointNotFoundError, InvalidResponseError, PublishOutcomeUnknownError, PublishRejectedError, RequestFailedError,
+    ContractValidationError, EndpointNotFoundError, InvalidMessageError, InvalidResponseError, PublishOutcomeUnknownError, PublishRejectedError, RequestFailedError,
     RequestFailure, RequestTimeoutError, StartupError, TransportUnavailableError, UnroutableMessageError,
 )
 from .pipeline import ConsumerPipeline, Disposition, Handler, MessageContext, read_retry_count
@@ -42,12 +42,15 @@ def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
+_CLOCK_TOLERANCE = 5   # seconds: x-expires-at is on the caller's clock
+
+
 def _expired(expires_at: str | None) -> bool:
     """Whether an ``x-expires-at`` instant has passed; a missing or malformed value never expires a request."""
     if not expires_at:
         return False
     try:
-        return datetime.strptime(expires_at, "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=timezone.utc) < datetime.now(timezone.utc)
+        return datetime.strptime(expires_at, "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=timezone.utc) + timedelta(seconds=_CLOCK_TOLERANCE) < datetime.now(timezone.utc)
     except ValueError:
         return False
 
@@ -678,9 +681,9 @@ class Messaging:
         async def respond(ctx: MessageContext) -> None:
             reply_to = ctx.headers.get(H_REPLY_TO)
             if ctx.headers.get(H_MESSAGE_KIND) != "request" or not topology.valid_reply_address(reply_to):
-                raise ValueError("A request handler received a message without a valid reply address (sent with send() instead of request()?).")
+                raise InvalidMessageError("A request handler received a message without a valid reply address (sent with send() instead of request()?).")
             if _expired(ctx.headers.get(H_EXPIRES_AT)):
-                log.info("Skipped request %s: its caller stopped waiting", ctx.message_id)
+                log.warning("Skipped request %s: its caller stopped waiting (or caller and responder clocks differ by more than %ss)", ctx.message_id, _CLOCK_TOLERANCE)
                 return
             correlation = ctx.correlation_id or str(ctx.message_id).lower()
             try:

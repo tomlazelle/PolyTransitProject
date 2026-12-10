@@ -51,7 +51,7 @@ public sealed class RequestFailureException : Exception
             throw new ArgumentException(
                 $"'{code}' is not a usable failure code: lower-case letters, digits and '-', starting with a letter, up to 64; " +
                 $"{ReplyAddresses.HandlerFailed} and {ReplyAddresses.InvalidRequest} are reserved.", nameof(code));
-        if (reason is { Length: > 1024 }) throw new ArgumentException("reason is longer than 1024 characters", nameof(reason));
+        if (reason is not null && !ReplyAddresses.IsValidFailureText(reason)) throw new ArgumentException("reason is longer than 1024 characters", nameof(reason));
         Code = code;
         Reason = string.IsNullOrEmpty(reason) ? code : reason;
     }
@@ -76,6 +76,9 @@ public static partial class ReplyAddresses
         var m = ReplyPattern().Match(address);
         return m.Success && CommandEndpoints.IsValid(m.Groups["app"].Value) && !address.StartsWith("amq.", StringComparison.OrdinalIgnoreCase);
     }
+
+    /// <summary>A failure message is at most 1024 Unicode code points (not UTF-16 units: the same text must pass in every SDK).</summary>
+    public static bool IsValidFailureText(string? text) => text is not null && text.EnumerateRunes().Count() <= 1024;
 
     public static bool IsValidFailureCode(string? code) => code is not null && FailureCodePattern().IsMatch(code);
 

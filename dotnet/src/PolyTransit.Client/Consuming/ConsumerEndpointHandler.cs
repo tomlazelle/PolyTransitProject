@@ -153,6 +153,11 @@ public sealed class ConsumerEndpointHandler<TMessage, TConsumer>(
             if (claimToken is not null) await ReleaseAsync(messageKey, claimToken);
             throw;
         }
+        catch (InvalidMessageException ex)
+        {
+            if (claimToken is not null) await ReleaseAsync(messageKey, claimToken);
+            return Invalid(ex.Message, null, envelope.MessageId);
+        }
         catch (Exception ex)
         {
             if (claimToken is not null) await ReleaseAsync(messageKey, claimToken);

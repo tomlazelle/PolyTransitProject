@@ -17,7 +17,8 @@ public sealed class RequestCorrelator(ILogger<RequestCorrelator> logger)
     private readonly ConcurrentDictionary<string, Pending> _pending = new();
 
     /// <summary>The reply queue of this process, set when the transport has started consuming it.</summary>
-    public string? ReplyAddress { get; internal set; }
+    public string? ReplyAddress { get => _replyAddress; internal set => _replyAddress = value; }
+    private volatile string? _replyAddress;
 
     public int PendingCount => _pending.Count;
 
@@ -25,6 +26,12 @@ public sealed class RequestCorrelator(ILogger<RequestCorrelator> logger)
     {
         var entry = new Pending(response);
         _pending[Key(requestId)] = entry;
+        // FailAll clears the address *before* it drains, so an entry added after the drain is caught here instead of waiting out its timeout.
+        if (_replyAddress is null)
+        {
+            _pending.TryRemove(Key(requestId), out _);
+            throw new TransportUnavailableException("Cannot request: the reply queue is not available (broker connection is down or stopped).");
+        }
         return entry;
     }
 
@@ -33,9 +40,9 @@ public sealed class RequestCorrelator(ILogger<RequestCorrelator> logger)
     /// <summary>Nobody can answer any more: fail the callers now instead of leaving them to time out.</summary>
     internal void FailAll(Exception error)
     {
+        ReplyAddress = null;
         foreach (var key in _pending.Keys)
             if (_pending.TryRemove(key, out var entry)) entry.Completion.TrySetException(error);
-        ReplyAddress = null;
     }
 
     private static string Key(Guid id) => id.ToString().ToLowerInvariant();
@@ -74,7 +81,7 @@ public sealed class RequestCorrelator(ILogger<RequestCorrelator> logger)
                     throw new InvalidResponseException("The error reply is not a polytransit.error-response.");
                 if (!payload.TryGetProperty("code", out var code) || code.ValueKind != JsonValueKind.String
                     || !payload.TryGetProperty("message", out var text) || text.ValueKind != JsonValueKind.String
-                    || !ReplyAddresses.IsValidFailureCode(code.GetString()) || text.GetString()!.Length > 1024)
+                    || !ReplyAddresses.IsValidFailureCode(code.GetString()) || !ReplyAddresses.IsValidFailureText(text.GetString()))
                     throw new InvalidResponseException("The error reply has a malformed code or message.");
                 throw new RequestFailedException(code.GetString()!, text.GetString()!);
             }

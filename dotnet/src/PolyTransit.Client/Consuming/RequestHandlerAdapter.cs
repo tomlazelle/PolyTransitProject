@@ -22,10 +22,10 @@ public sealed class RequestHandlerAdapter<TRequest, TResponse, THandler>(
     {
         context.Headers.TryGetValue(MessageHeaders.ReplyTo, out var replyTo);
         if (context.Headers.GetValueOrDefault(MessageHeaders.MessageKind) != MessageHeaders.RequestKind || !ReplyAddresses.IsValid(replyTo))
-            throw new InvalidOperationException("A request handler received a message without a valid reply address (sent with SendAsync instead of RequestAsync?).");
+            throw new InvalidMessageException("A request handler received a message without a valid reply address (sent with SendAsync instead of RequestAsync?).");
         if (Expired(context.Headers.GetValueOrDefault(MessageHeaders.ExpiresAt)))
         {
-            logger.LogInformation("Skipped request {MessageId}: its caller stopped waiting", context.MessageId);
+            logger.LogWarning("Skipped request {MessageId}: its caller stopped waiting (or the clocks of caller and responder differ by more than {Tolerance}s)", context.MessageId, ClockTolerance.TotalSeconds);
             return;
         }
 
@@ -50,5 +50,8 @@ public sealed class RequestHandlerAdapter<TRequest, TResponse, THandler>(
         expiresAt is not null
         && DateTimeOffset.TryParseExact(expiresAt, "yyyy-MM-dd'T'HH:mm:ss.fff'Z'", System.Globalization.CultureInfo.InvariantCulture,
             System.Globalization.DateTimeStyles.AssumeUniversal, out var at)
-        && at < timeProvider.GetUtcNow();
+        && at + ClockTolerance < timeProvider.GetUtcNow();
+
+    /// <summary>x-expires-at is an absolute time on the caller's clock; a few seconds of skew must not drop a live request.</summary>
+    private static readonly TimeSpan ClockTolerance = TimeSpan.FromSeconds(5);
 }

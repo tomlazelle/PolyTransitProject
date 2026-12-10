@@ -55,6 +55,24 @@ public class RequestTests
         Assert.Equal(c.GetProperty("accept").GetBoolean(), ReplyAddresses.IsValid(c.GetProperty("address").GetString()));
     }
 
+    public static TheoryData<string> FailureTextCases()
+    {
+        var data = new TheoryData<string>();
+        using var doc = JsonDocument.Parse(File.ReadAllText(Path.Combine(Root(), "failure-message.json")));
+        foreach (var c in doc.RootElement.GetProperty("cases").EnumerateArray()) data.Add(c.GetProperty("name").GetString()!);
+        return data;
+    }
+
+    [Theory]
+    [MemberData(nameof(FailureTextCases))]
+    public void Failure_message_length_vector(string name)
+    {
+        using var doc = JsonDocument.Parse(File.ReadAllText(Path.Combine(Root(), "failure-message.json")));
+        var c = doc.RootElement.GetProperty("cases").EnumerateArray().Single(x => x.GetProperty("name").GetString() == name);
+        var text = string.Concat(Enumerable.Repeat(c.GetProperty("unit").GetString()!, c.GetProperty("length").GetInt32()));
+        Assert.Equal(c.GetProperty("valid").GetBoolean(), ReplyAddresses.IsValidFailureText(text));
+    }
+
     [Fact]
     public void Reply_queue_vector()
     {
@@ -370,7 +388,7 @@ public class RequestTests
     {
         var r = await Responder.CreateAsync();
         var called = false;
-        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+        await Assert.ThrowsAsync<PolyTransit.Client.Consuming.InvalidMessageException>(() =>
             r.Adapter(new Lambda(_ => { called = true; return Task.FromResult(new DoubleResponse(1)); })).ConsumeAsync(Context(1, replyTo, kind), default));
         Assert.False(called);
         Assert.Empty(r.Transport.Replies);

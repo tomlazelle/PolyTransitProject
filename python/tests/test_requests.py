@@ -32,6 +32,19 @@ def test_unusable_failure_codes(code):
         RequestFailure(code)
 
 
+FAILURE_TEXT = json.loads((CONFORMANCE / "requests" / "failure-message.json").read_text())["cases"]
+
+
+@pytest.mark.parametrize("case", FAILURE_TEXT, ids=lambda c: c["name"])
+def test_failure_message_length_vector(case):
+    text = case["unit"] * case["length"]
+    if case["valid"]:
+        assert RequestFailure("some-code", text).reason == (text or "some-code")
+    else:
+        with pytest.raises(ValueError):
+            RequestFailure("some-code", text)
+
+
 def test_failure_code_and_message():
     f = RequestFailure("order-not-found", "no such order")
     assert (f.code, f.reason) == ("order-not-found", "no such order")
@@ -271,6 +284,34 @@ async def test_orphan_and_duplicate_responses_are_dropped_without_effect():
             assert caller._pending == {} and caller.is_ready
     finally:
         await conn.close()
+
+
+@live
+async def test_a_message_that_can_never_be_answered_goes_straight_to_the_invalid_queue():
+    req, resp = _pair()
+    server = _app("server")
+    s = _client(server, max_consumer_attempts=5, retry_initial_delay=0)
+    called = []
+    s.responds(f"{req}:1.0", f"{resp}:1.0", lambda ctx: called.append(1))
+    sender = _client(_app("sender"))
+    sender.sends(f"{req}:1.0")   # a plain command to a request endpoint: nothing to reply to
+    async with s, sender:
+        await sender.send(req, server, {"n": 1})
+        queue = topology.invalid_queue_name(topology.command_queue_name(server, req))
+        conn = await aio_pika.connect_robust(AMQP)
+        try:
+            ch = await conn.channel()
+            q = await ch.declare_queue(queue, durable=True)
+            m = None
+            for _ in range(20):
+                m = await q.get(fail=False)
+                if m:
+                    break
+                await asyncio.sleep(0.5)
+            assert m is not None and called == []
+            await m.ack()
+        finally:
+            await conn.close()
 
 
 @live

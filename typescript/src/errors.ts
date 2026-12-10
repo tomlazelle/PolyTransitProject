@@ -74,6 +74,12 @@ export class RequestFailedError extends PolyTransitError {
 /** A reply for this request arrived but is not a valid response (not well formed, wrong contract, or failed its schema). */
 export class InvalidResponseError extends PolyTransitError {}
 
+/** Thrown by a handler wrapper when the message itself is unusable and would fail identically on every attempt: it goes straight to the invalid queue. */
+export class InvalidMessageError extends PolyTransitError {}
+
+/** Length in Unicode code points, the unit of the 1024-character failure message limit in every SDK (not UTF-16 units). */
+export const codePointLength = (s: string): number => { let n = 0; for (const _ of s) n++; return n; };
+
 const FAILURE_CODE = /^[a-z][a-z0-9-]{0,63}$/;
 export const RESERVED_FAILURE_CODES = ["handler-failed", "invalid-request"] as const;
 
@@ -86,7 +92,7 @@ export class RequestFailure extends PolyTransitError {
   constructor(readonly code: string, message = "") {
     if (!FAILURE_CODE.test(code ?? "") || (RESERVED_FAILURE_CODES as readonly string[]).includes(code))
       throw new Error(`'${code}' is not a usable failure code: lower-case letters, digits and '-', starting with a letter, up to 64; ${RESERVED_FAILURE_CODES.join(" and ")} are reserved.`);
-    if (message.length > 1024) throw new Error("message is longer than 1024 characters");
+    if (codePointLength(message) > 1024) throw new Error("message is longer than 1024 characters");
     super(message || code);
     this.reason = message || code;
   }
