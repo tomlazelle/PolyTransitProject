@@ -120,6 +120,12 @@ exactly-once effects). The response is at-most-once. A timeout therefore says no
 The request is sent with the `<contract> send` span; the handler's `<contract> handle` span is the parent of the reply publish;
 trace context travels in `traceparent` on both messages as for any message. No new span kinds.
 
+## Threat notes
+
+Anyone who can publish a request can name another process's reply queue in `x-reply-to`, which lets a responder drop a message into it. A caller
+accepts only a reply whose `x-in-reply-to` matches a pending request id (a random v4 UUID it never published elsewhere), so such a message is
+dropped, but it is noise. Use broker permissions (who may publish to which queues) where that matters.
+
 ## Consequences
 
 * Responder workers need no knowledge of callers beyond `x-reply-to`. Callers need an exclusive queue per process, so a
