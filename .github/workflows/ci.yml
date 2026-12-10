@@ -77,10 +77,24 @@ jobs:
           npm run typecheck
           npm run build
           npm test
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go/go.mod
+          cache-dependency-path: go/go.sum
+      - name: Go SDK (format, vet, conformance + integration with the race detector)
+        working-directory: go
+        env:
+          POLYTRANSIT_AMQP_URL: amqp://guest:guest@localhost:5672/
+          POLYTRANSIT_REGISTRY_URL: http://localhost:5050
+          POLYTRANSIT_MGMT_URL: http://localhost:15672
+        run: |
+          test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+          go vet ./...
+          go test -race -count=1 ./...
       - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: 10.0.x
-      - name: Cross-language interop matrix (3 producers x 3 consumers)
+      - name: Cross-language interop matrix (4 producers x 4 consumers)
         run: python interop/run.py
       - name: Contract catalog in a real browser (Playwright, chromium)
         working-directory: e2e/catalog

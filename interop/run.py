@@ -1,21 +1,25 @@
 #!/usr/bin/env python3
 """Cross-language interop matrix: every SDK publishes both sample contracts and every SDK consumes them.
 
-Needs the Compose stack running (`docker compose up -d --build --wait`), the Python SDK installed and the TypeScript SDK
-built (`npm ci && npm run build` in typescript/). Python 3 standard library only here; the Python SDK is run as a child.
+Needs the Compose stack running (`docker compose up -d --build --wait`), the Python SDK installed, the TypeScript SDK
+built (`npm ci && npm run build` in typescript/) and Go on the PATH (the Go interop CLI is built here). Python 3 standard
+library only here; the Python SDK is run as a child.
 
-Producers : .NET sample producer (HTTP), Python SDK, TypeScript SDK
-Consumers : .NET sample consumer (container logs), Python SDK, TypeScript SDK
-Pass: all 3 consumers saw all 3 producers' messages, for both contracts, with the right `source`; and one W3C trace runs
-.NET -> Python -> TypeScript with the correlation/causation chain of docs/observability.md (PT-304); and every SDK sends a
+Producers : .NET sample producer (HTTP), Python SDK, TypeScript SDK, Go SDK
+Consumers : .NET sample consumer (container logs), Python SDK, TypeScript SDK, Go SDK
+Pass: all 4 consumers saw all 4 producers' messages, for both contracts, with the right `source`; and one W3C trace runs
+.NET -> Python -> TypeScript with the correlation/causation chain of docs/observability.md (PT-304; the Go SDK is covered by
+the shared conformance/tracing vectors and its own propagation test, not by this span-exporter check); and every SDK sends a
 command to every SDK's endpoint, exactly one delivery each, with a missing endpoint an error everywhere (PT-301); and every SDK
-asks every SDK's responder and gets the typed answer (PT-302).
+asks every SDK's responder and gets the typed answer (PT-302). The Go SDK is the fourth language (PT-405, ADR 006).
 """
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -25,7 +29,20 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 PY = os.environ.get("POLYTRANSIT_PYTHON", sys.executable)
 PRODUCER_URL = os.environ.get("POLYTRANSIT_SAMPLE_PRODUCER_URL", "http://localhost:5051")
-SOURCES = {"dotnet": "sample-producer", "python": "interop-py", "typescript": "interop-ts"}
+SOURCES = {"dotnet": "sample-producer", "python": "interop-py", "typescript": "interop-ts", "go": "interop-go"}
+_GO_BIN: list[str] = []
+
+
+def go_bin() -> str:
+    """The Go interop CLI, built once per run."""
+    if not _GO_BIN:
+        go = os.environ.get("POLYTRANSIT_GO") or shutil.which("go")
+        if not go:
+            raise SystemExit("Go is required for the interop matrix (install it or set POLYTRANSIT_GO)")
+        out = Path(tempfile.mkdtemp(prefix="polytransit-interop-")) / "interop-go"
+        subprocess.run([go, "build", "-o", str(out), "./examples/interop"], cwd=ROOT / "go", check=True)
+        _GO_BIN.append(str(out))
+    return _GO_BIN[0]
 
 
 def child(cmd, cwd):
@@ -66,7 +83,7 @@ def wait_for_producer() -> None:
 
 def send_commands(run_id: str) -> dict:
     """Every SDK sends a cancel-order command to every receiver's endpoint, and to an endpoint that does not exist."""
-    endpoints = {"dotnet": "sample-consumer", "python": f"interop-py-c-{run_id}", "typescript": f"interop-ts-c-{run_id}"}
+    endpoints = {"dotnet": "sample-consumer", "python": f"interop-py-c-{run_id}", "typescript": f"interop-ts-c-{run_id}", "go": f"interop-go-c-{run_id}"}
     sent: dict = {"orders": {}, "missing": {}}
     for sender, source in SOURCES.items():
         for target, endpoint in endpoints.items():
@@ -89,8 +106,9 @@ def send_one(sender: str, source: str, endpoint: str, order_id: str) -> dict:
                 return {"orderId": json.loads(r.read())["orderId"]}
         except urllib.error.HTTPError as ex:
             return {"error": "EndpointNotFound"} if ex.code == 404 else {"error": f"HTTP {ex.code}"}
-    cmd = ([PY, "python/examples/interop.py", "send", source, endpoint, order_id], ROOT) if sender == "python" else (
-        ["node", "examples/interop.mjs", "send", source, endpoint, order_id], ROOT / "typescript")
+    cmd = {"python": ([PY, "python/examples/interop.py", "send", source, endpoint, order_id], ROOT),
+           "typescript": (["node", "examples/interop.mjs", "send", source, endpoint, order_id], ROOT / "typescript"),
+           "go": ([go_bin(), "send", source, endpoint, order_id], ROOT)}[sender]
     out = subprocess.run(cmd[0], cwd=cmd[1], check=True, capture_output=True, text=True).stdout
     return json.loads(out.strip().splitlines()[-1])
 
@@ -100,6 +118,7 @@ def check_commands(sent: dict, received: dict, logs: str) -> bool:
     got = {
         "python": re.findall(r"COMMAND (\S+) (\S+)", received["python_raw"]),
         "typescript": re.findall(r"COMMAND (\S+) (\S+)", received["typescript_raw"]),
+        "go": re.findall(r"COMMAND (\S+) (\S+)", received["go_raw"]),
         "dotnet": [(m.group(1), m.group(2)) for m in re.finditer(r"Command cancel-order (\S+) \(\S+, \S+\) from (\S+)", logs)],
     }
     ok = True
@@ -141,6 +160,7 @@ def request_one(caller: str, source: str, endpoint: str) -> str:
     env = {**os.environ, "REQ_CONTRACT": REQ, "RESP_CONTRACT": RESP}
     cmd = {"python": ([PY, "python/examples/interop.py", "request", source, endpoint], ROOT),
            "typescript": (["node", "examples/interop.mjs", "request", source, endpoint], ROOT / "typescript"),
+           "go": ([go_bin(), "request", source, endpoint], ROOT),
            "dotnet": (DOTNET_CLI + ["request", source, endpoint], ROOT)}[caller]
     out = subprocess.run(cmd[0], cwd=cmd[1], env=env, capture_output=True, text=True, timeout=120).stdout.strip().splitlines()
     return out[-1] if out else "NO OUTPUT"
@@ -150,9 +170,10 @@ def request_matrix(run_id: str) -> bool:
     """Every SDK asks every SDK's responder (PT-302): the typed answer comes back, and a missing endpoint is an error everywhere."""
     register_double_contracts()
     env = {**os.environ, "REQ_CONTRACT": REQ, "RESP_CONTRACT": RESP}
-    apps = {"dotnet": f"interop-net-r-{run_id}", "python": f"interop-py-r-{run_id}", "typescript": f"interop-ts-r-{run_id}"}
+    apps = {"dotnet": f"interop-net-r-{run_id}", "python": f"interop-py-r-{run_id}", "typescript": f"interop-ts-r-{run_id}", "go": f"interop-go-r-{run_id}"}
     cmds = {"dotnet": (DOTNET_CLI + ["respond", apps["dotnet"]], ROOT), "python": ([PY, "python/examples/interop.py", "respond", apps["python"]], ROOT),
-            "typescript": (["node", "examples/interop.mjs", "respond", apps["typescript"]], ROOT / "typescript")}
+            "typescript": (["node", "examples/interop.mjs", "respond", apps["typescript"]], ROOT / "typescript"),
+            "go": ([go_bin(), "respond", apps["go"]], ROOT)}
     procs = []
     ok = True
     try:
@@ -246,9 +267,11 @@ def main() -> int:
     run_id = uuid.uuid4().hex[:6]
     py_c = child([PY, "python/examples/interop.py", "consume", f"interop-py-c-{run_id}"], ROOT)
     ts_c = child(["node", "examples/interop.mjs", "consume", f"interop-ts-c-{run_id}"], ROOT / "typescript")
+    go_c = child([go_bin(), "consume", f"interop-go-c-{run_id}"], ROOT)
     try:
         wait_ready(py_c, "python")
         wait_ready(ts_c, "typescript")
+        wait_ready(go_c, "go")
 
         orders = {}
         o = http("POST", "/orders", {"total": 19.99})
@@ -258,14 +281,17 @@ def main() -> int:
         orders["python"] = json.loads(out.strip().splitlines()[-1])["orderId"]
         out = subprocess.run(["node", "examples/interop.mjs", "produce", SOURCES["typescript"]], cwd=ROOT / "typescript", check=True, capture_output=True, text=True).stdout
         orders["typescript"] = json.loads(out.strip().splitlines()[-1])["orderId"]
+        out = subprocess.run([go_bin(), "produce", SOURCES["go"]], cwd=ROOT, check=True, capture_output=True, text=True).stdout
+        orders["go"] = json.loads(out.strip().splitlines()[-1])["orderId"]
 
         commands = send_commands(run_id)
         time.sleep(3)
-        py_c.terminate(); ts_c.terminate()
-        py_out, ts_out = py_c.communicate(timeout=20)[0], ts_c.communicate(timeout=20)[0]
+        py_c.terminate(); ts_c.terminate(); go_c.terminate()
+        py_out, ts_out, go_out = py_c.communicate(timeout=20)[0], ts_c.communicate(timeout=20)[0], go_c.communicate(timeout=20)[0]
         received = {
             "python": set(re.findall(r"RECEIVED (\S+) (\S+) (\S+)", py_out)),
             "typescript": set(re.findall(r"RECEIVED (\S+) (\S+) (\S+)", ts_out)),
+            "go": set(re.findall(r"RECEIVED (\S+) (\S+) (\S+)", go_out)),
         }
         logs = subprocess.run(["docker", "compose", "logs", "--no-color", "sample-consumer"], cwd=ROOT, capture_output=True, text=True).stdout
         dn = set()
@@ -285,13 +311,13 @@ def main() -> int:
                 cells.append("ok" if both else "MISSING")
             print(f"{c:22}" + "".join(f"{x:>14}" for x in cells))
         print("PASS" if ok else "FAIL")
-        cmd_ok = check_commands(commands, {"python_raw": py_out, "typescript_raw": ts_out}, logs)
+        cmd_ok = check_commands(commands, {"python_raw": py_out, "typescript_raw": ts_out, "go_raw": go_out}, logs)
         chain = trace_chain(run_id)
         print("TRACE PASS" if chain else "TRACE FAIL")
         req_ok = request_matrix(run_id)
         return 0 if ok and chain and cmd_ok and req_ok else 1
     finally:
-        for p in (py_c, ts_c):
+        for p in (py_c, ts_c, go_c):
             if p.poll() is None:
                 p.kill()
 

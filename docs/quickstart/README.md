@@ -1,6 +1,6 @@
 # Quickstart: define, publish, consume
 
-Each guide is short and does the same three things with the same contract, so the three SDKs can talk to each other:
+Each guide is short and does the same three things with the same contract, so the SDKs can talk to each other:
 
 1. **Define** a message (a contract).
 2. **Publish** it.
@@ -11,6 +11,7 @@ Each guide is short and does the same three things with the same contract, so th
 | .NET 10 | [dotnet.md](dotnet.md) |
 | Python 3.11+ | [python.md](python.md) |
 | TypeScript / Node 20+ | [typescript.md](typescript.md) |
+| Go 1.26+ | [go.md](go.md) |
 
 ## Before you start: the contract and a local broker
 

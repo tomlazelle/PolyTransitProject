@@ -4,7 +4,7 @@
 
 A messaging framework with the developer experience of MassTransit, but whose **contracts and wire protocol are
 language-neutral from day one**. This repository holds the wire protocol, a shared conformance suite, and SDKs for **.NET**
-(the reference implementation), **Python** and **TypeScript**, all over RabbitMQ. Any other language can interoperate by
+(the reference implementation), **Python**, **TypeScript** and **Go**, all over RabbitMQ. Any other language can interoperate by
 following [docs/protocol.md](docs/protocol.md) and passing [`conformance/`](conformance/README.md).
 
 ```text
@@ -25,6 +25,7 @@ so they interoperate):
 * [.NET](docs/quickstart/dotnet.md): a C# record implements the contract; `AddPublisher<T>()`, `IMessageConsumer<T>`
 * [Python](docs/quickstart/python.md): `Messaging(...)`, `publishes(...)`, `consumes(...)`
 * [TypeScript / Node](docs/quickstart/typescript.md): the same shape as Python, with `await m.start()`
+* [Go](docs/quickstart/go.md): `polytransit.New(...)`, `Publishes`, `Consumes`, `Start(ctx)`
 
 Start with the [overview](docs/quickstart/README.md) (the contract file and a local broker), or jump to the Compose demo below.
 
@@ -100,14 +101,15 @@ The target framework, version and shared package metadata are set in one place, 
 | .NET (reference) | [`dotnet/`](dotnet) | four NuGet packages (`PolyTransit.*`), see below | alpha |
 | Python 3.11+ | [`python/`](python/README.md) | `pip install -e python` (aio-pika, jsonschema) | alpha |
 | TypeScript / Node 20+ | [`typescript/`](typescript/README.md) | `npm ci && npm run build` in `typescript/` (amqplib, ajv) | alpha |
+| Go 1.26+ | [`go/`](go/README.md) | `go get github.com/tomlazelle/PolyTransitProject/go` (amqp091-go, jsonschema) | alpha |
 
-All three pass the same conformance suite and are tested against each other.
+All four pass the same conformance suite and are tested against each other. Go is the fourth language ([ADR 006](docs/adr/006-fourth-language-go.md)); runtime contract refresh, the inbox, the outbox and the admin API are not in the Go SDK yet.
 
 ### Cross-language interop
 
-[`interop/run.py`](interop/run.py) runs a 3 x 3 matrix against the Compose stack: the .NET sample, the Python SDK and the
-TypeScript SDK each publish both sample contracts, and each consumes what all three published, checking the message and its
-`source`. CI runs it on every push. Releases (NuGet, PyPI, npm) go through [`release.yml`](.github/workflows/release.yml),
+[`interop/run.py`](interop/run.py) runs a 4 x 4 matrix against the Compose stack: the .NET sample and the Python, TypeScript and Go SDKs
+each publish both sample contracts, and each consumes what all four published, checking the message and its
+`source`; commands and request/response are checked the same way. CI runs it on every push. Releases (NuGet, PyPI, npm, and a tag for the Go module) go through [`release.yml`](.github/workflows/release.yml),
 which uses OIDC trusted publishing behind a protected `release` environment and only runs when a GitHub Release is published.
 
 ## Delivery semantics
@@ -195,7 +197,7 @@ One repository, one language-neutral core, one folder per language SDK. `contrac
 | Path | Purpose |
 | --- | --- |
 | `contracts/` | Canonical JSON Schemas (`<domain>/<name>/<version>.json`), the source of truth for every language |
-| `docs/quickstart/` | Short define / publish / consume examples for .NET, Python and TypeScript |
+| `docs/quickstart/` | Short define / publish / consume examples for .NET, Python, TypeScript and Go |
 | `docs/protocol.md` | The language-neutral wire protocol |
 | `docs/codegen.md` | Generating C#, Python and TypeScript model types from the contracts: supported constructs, refusals, determinism |
 | `docs/catalog.md` | The optional contract catalog page in the registry: browse, search, examples, version changes; security model |
@@ -240,10 +242,10 @@ One repository, one language-neutral core, one folder per language SDK. `contrac
   unknown-version and wrong-protocol inbound messages never reach the handler and land in the invalid queue with body
   and headers preserved; poison messages do not block later ones; independent subscribers each receive a copy;
   bounded retry then error queue / discard on consumer failure; broker outage and connection kill recovery; graceful shutdown; startup waits for a late broker; concurrency; two contracts side by side; missing contract / registry down / RabbitMQ down all fail startup.
-* **Conformance:** [`conformance/`](conformance/README.md) holds language-neutral vectors (38 consumer-pipeline cases and contract payload cases) that every SDK must pass; the .NET, Python and TypeScript suites all run them.
+* **Conformance:** [`conformance/`](conformance/README.md) holds language-neutral vectors (38 consumer-pipeline cases and contract payload cases) that every SDK must pass; the .NET, Python, TypeScript and Go suites all run them.
 * **Python and TypeScript SDKs:** conformance, integration against a real broker (round trip, wire format, retry then error
   queue, invalid queue, startup failure, graceful stop, broker restart) and .NET producer to each SDK's consumer.
-* **Interop matrix:** [`interop/run.py`](interop/run.py), 3 producers x 3 consumers x 2 contracts.
+* **Interop matrix:** [`interop/run.py`](interop/run.py), 4 producers x 4 consumers x 2 contracts, plus commands and request/response.
 * **Coffee shop:** [`samples/coffee-shop/smoke.py`](samples/coffee-shop/smoke.py), the full order flow across four services,
   a declined payment, and contract rejection.
 * **Wire interoperability (section 43):** a message hand-written like a foreign producer is consumed; a framework
