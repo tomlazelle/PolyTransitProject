@@ -57,8 +57,12 @@ public sealed class RabbitMqOptions
         if (!PolyTransit.RabbitMQ.Topology.RabbitMqTopology.ValidQueueType(QueueType))
             throw new ArgumentException($"RabbitMqOptions.QueueType '{QueueType}' is not supported; use 'classic' or 'quorum'.");
         foreach (var (contract, type) in ContractQueueTypes)
+        {
+            if (contract != contract.ToLowerInvariant())
+                throw new ArgumentException($"RabbitMqOptions.ContractQueueTypes key '{contract}' must be the lower-case contract name (contract names are lower case).");
             if (!PolyTransit.RabbitMQ.Topology.RabbitMqTopology.ValidQueueType(type))
                 throw new ArgumentException($"RabbitMqOptions.ContractQueueTypes['{contract}'] '{type}' is not supported; use 'classic' or 'quorum'.");
+        }
     }
 
     /// <summary>Messages a consumer may process at the same time per queue. 1 preserves per-queue ordering.</summary>

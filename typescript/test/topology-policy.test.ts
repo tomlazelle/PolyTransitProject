@@ -28,6 +28,9 @@ describe("conformance: queue-type policy", () => {
     expect(topology.validPrefetch("16")).toBe(false);
   });
 
+  it("an override key must be the lower-case contract name", () =>
+    expect(() => make({ contractQueueTypes: { "Orders.Order-Submitted": "quorum" } })).toThrow(/lower-case/));
+
   it("a bad contract override is refused", () => expect(() => make({ contractQueueTypes: { "a.b": "stream" } })).toThrow(/contractQueueTypes/));
 });
 
@@ -63,13 +66,16 @@ describe.skipIf(!(amqpUrl && registryUrl && mgmtUrl))("live", () => {
     const name = await contract();
     const q = `topo-q-${id()}`, c = `topo-c-${id()}`;
     const m1 = await start(q, name, { queueType: "quorum" });
-    const m2 = await start(c, name);
     try {
-      for (const suffix of ["", "._invalid", "._error"]) expect(await typeOf(`${q}.${name}${suffix}`)).toBe("quorum");
-      expect(await typeOf(`${c}.${name}`)).toBe("classic");
+      const m2 = await start(c, name);
+      try {
+        for (const suffix of ["", "._invalid", "._error"]) expect(await typeOf(`${q}.${name}${suffix}`)).toBe("quorum");
+        expect(await typeOf(`${c}.${name}`)).toBe("classic");
+      } finally {
+        await m2.stop();
+      }
     } finally {
       await m1.stop();
-      await m2.stop();
     }
   });
 

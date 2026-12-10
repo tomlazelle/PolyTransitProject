@@ -110,6 +110,10 @@ public class QueuePolicyTests
         Assert.Throws<ArgumentException>(() => new RabbitMqOptions { ConsumerConcurrency = 0 }.Validate());
 
     [Fact]
+    public void An_override_key_must_be_the_lower_case_contract_name() =>
+        Assert.Throws<ArgumentException>(() => new RabbitMqOptions { ContractQueueTypes = { ["Orders.Order-Submitted"] = "quorum" } }.Validate());
+
+    [Fact]
     public void A_contract_override_wins_and_is_validated()
     {
         var o = new RabbitMqOptions { QueueType = "classic", ContractQueueTypes = { ["orders.order-submitted"] = "quorum" } };

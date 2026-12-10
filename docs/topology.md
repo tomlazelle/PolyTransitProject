@@ -63,7 +63,7 @@ Either configure the type the queue already has, or migrate it:
 4. Start the application with the new policy.
 
 **In .NET the conflict arrives wrapped:** host startup throws `MessagingInitializationException` and the `TopologyConflictException` is its `InnerException`
-(Python and TypeScript throw `TopologyConflictError` directly, a `StartupError`). Override keys are exact, case-sensitive contract names in every SDK.
+(Python and TypeScript throw `TopologyConflictError` directly, a `StartupError`). Override keys must be the exact lower-case contract name in every SDK (anything else fails at startup; .NET lower-cases keys read from configuration because environment variables arrive upper-cased).
 
 **After a reconnect.** Queues are declared again whenever the connection is re-established. If someone has recreated a queue with a different type while the
 application runs, that re-declaration conflicts too: the TypeScript client reports `isReady === false` and logs the conflict at error level (.NET and Python surface it through their own reconnect

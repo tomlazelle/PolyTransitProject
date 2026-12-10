@@ -59,7 +59,7 @@ public class TopologyPolicyTests(TestRegistry registry, RabbitMqFixture rabbit) 
     }
 
     [Fact]
-    public async Task A_conflict_on_a_later_endpoint_leaves_no_consumer_running()
+    public async Task A_conflict_on_a_later_endpoint_prevents_any_consumer_from_starting()
     {
         var name = $"topo-p-{Guid.NewGuid():N}"[..20];
         Task<TestApp> Start(Action<PolyTransit.RabbitMQ.Configuration.RabbitMqOptions> tune) => TestApp.StartAsync(registry, rabbit, "topo",
@@ -68,7 +68,7 @@ public class TopologyPolicyTests(TestRegistry registry, RabbitMqFixture rabbit) 
         await Assert.ThrowsAnyAsync<Exception>(() => Start(r => r.ContractQueueTypes["orders.order-cancelled"] = "quorum"));   // the second conflicts
         var listing = await rabbit.CtlOutputAsync("list_queues", "name", "consumers");
         var line = listing.Split('\n').Single(l => l.StartsWith($"{name}.{Contract}\t"));
-        Assert.EndsWith("\t0", line.TrimEnd());                                  // the first endpoint's consumer was stopped
+        Assert.EndsWith("\t0", line.TrimEnd());                                  // all queues are declared before any consumer starts, so the first endpoint never consumed
     }
 
     [Fact]

@@ -129,6 +129,9 @@ class Messaging:
         for where, value in [("queue_type", queue_type), *((f"contract_queue_types[{c!r}]", t) for c, t in self._contract_queue_types.items())]:
             if not topology.valid_queue_type(value):
                 raise ValueError(f"{where} {value!r} is not supported; use 'classic' or 'quorum'")
+        for contract in self._contract_queue_types:
+            if contract != contract.lower():
+                raise ValueError(f"contract_queue_types key {contract!r} must be the lower-case contract name")
         self._prefetch, self._max_attempts, self._discard = prefetch, max_consumer_attempts, discard_on_failure
         self._startup_retry, self._shutdown_timeout = startup_retry_timeout, shutdown_timeout
         # Delay before each retry, waited out inside the broker (docs/adr/001): initial * factor^(n-1), capped, optional jitter.
@@ -450,13 +453,13 @@ class Messaging:
         except Exception:  # noqa: BLE001 - a failing handler must not break the listener
             log.exception("The contract notification handler failed for %s:%s", event.name, event.version)
 
-    async def _declare_queue(self, name: str, queue_type: str, arguments: dict | None = None):
+    async def _declare_queue(self, name: str, queue_type: str, arguments: dict | None = None, wait_queue: bool = False):
         """Declares a durable queue. A mismatch with an existing queue is a 406 from the broker, reported as TopologyConflictError; nothing is deleted or altered."""
         assert self._channel is not None
         try:
             return await self._channel.declare_queue(name, durable=True, arguments=arguments or topology.queue_arguments(queue_type) or None)
         except aio_pika.exceptions.ChannelPreconditionFailed as ex:
-            raise TopologyConflictError(name, queue_type, str(ex), wait_queue=arguments is not None) from ex
+            raise TopologyConflictError(name, queue_type, str(ex), wait_queue=wait_queue) from ex
 
     def _warn_unused_queue_overrides(self) -> None:
         if self._warned_overrides:
@@ -481,7 +484,7 @@ class Messaging:
         for delay_ms in self._schedule.tiers():   # one uniform-TTL wait queue per delay; expiry dead-letters back to the consumer queue
             await self._declare_queue(topology.retry_queue_name(queue_name, delay_ms), "quorum", {
                 "x-queue-type": "quorum", "x-dead-letter-strategy": "at-least-once", "x-overflow": "reject-publish",
-                "x-message-ttl": delay_ms, "x-dead-letter-exchange": "", "x-dead-letter-routing-key": queue_name})
+                "x-message-ttl": delay_ms, "x-dead-letter-exchange": "", "x-dead-letter-routing-key": queue_name}, wait_queue=True)
         return queue_name, queues
 
     async def _start_consumer(self, identity: ContractIdentity, handler: Handler, declared: tuple[str, dict]) -> None:

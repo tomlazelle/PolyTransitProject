@@ -313,9 +313,8 @@ public sealed class RabbitMqTransport(
     /// <paramref name="arguments"/> is supplied only for retry wait queues, whose settings are fixed by the SDK rather than by the queue policy.
     /// </summary>
     private static async Task DeclareQueueAsync(IChannel channel, string queue, string queueType, CancellationToken ct,
-        Dictionary<string, object?>? arguments = null)
+        Dictionary<string, object?>? arguments = null, bool waitQueue = false)
     {
-        var waitQueue = arguments is not null;
         arguments ??= RabbitMqTopology.QueueArguments(queueType);
         try
         {
@@ -403,7 +402,7 @@ public sealed class RabbitMqTransport(
                         ["x-message-ttl"] = delayMs,
                         ["x-dead-letter-exchange"] = string.Empty,
                         ["x-dead-letter-routing-key"] = queue,
-                    });
+                    }, waitQueue: true);
             await channel.BasicQosAsync(0, rabbitOptions.PrefetchCount, global: false, cancellationToken);
             if (endpoint.IsCommand)
                 logger.LogInformation("Topology created: command queue {Queue}; invalid queue {InvalidQueue}; error queue {ErrorQueue}",

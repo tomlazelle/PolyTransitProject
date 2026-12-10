@@ -124,7 +124,9 @@ function normalizeHeaders(raw: Record<string, unknown> | undefined): Record<stri
  */
 export class Messaging {
   readonly applicationName: string;
-  private readonly o: Required<Omit<MessagingOptions, "logger" | "inbox" | "inboxOptions" | "registryToken">>;
+  private readonly o: Required<Omit<MessagingOptions, "logger" | "inbox" | "inboxOptions" | "registryToken" | "contractQueueTypes">> & {
+    contractQueueTypes: Map<string, topology.QueueType>;   // a Map: a plain object would inherit keys such as "constructor"
+  };
   private readonly registryToken?: RegistryToken;
   private readonly log: Logger;
   private readonly pubs = new Map<string, ContractIdentity>();
@@ -157,6 +159,8 @@ export class Messaging {
     this.store = new ContractStore((level, msg) => this.log[level](msg));
     this.registryToken = options.registryToken;
     if (!topology.validPrefetch(options.prefetch ?? 16)) throw new RangeError(`prefetch must be an integer from 1 to 65535, not ${options.prefetch}`);
+    for (const contract of Object.keys(options.contractQueueTypes ?? {}))
+      if (contract !== contract.toLowerCase()) throw new RangeError(`contractQueueTypes key '${contract}' must be the lower-case contract name`);
     for (const [where, value] of [["queueType", options.queueType ?? "classic"], ...Object.entries(options.contractQueueTypes ?? {}).map(([c, t]) => [`contractQueueTypes[${c}]`, t] as const)] as const)
       if (!topology.validQueueType(value)) throw new RangeError(`${where} '${String(value)}' is not supported; use 'classic' or 'quorum'`);
     this.o = {
@@ -165,7 +169,7 @@ export class Messaging {
       amqpUrl: options.amqpUrl,
       prefetch: options.prefetch ?? 16,
       queueType: options.queueType ?? "classic",
-      contractQueueTypes: { ...(options.contractQueueTypes ?? {}) },
+      contractQueueTypes: new Map(Object.entries(options.contractQueueTypes ?? {})),
       maxConsumerAttempts: options.maxConsumerAttempts ?? 5,
       discardOnFailure: options.discardOnFailure ?? false,
       retryInitialDelayMs: options.retryInitialDelayMs ?? 1_000,
@@ -506,16 +510,17 @@ export class Messaging {
   private readonly inboxGuard: InboxGuard | undefined;
 
   /** Declares a durable queue. A mismatch with an existing queue is a 406 from the broker, reported as TopologyConflictError; nothing is deleted or altered. */
-  private async declareQueue(ch: ConfirmChannel, name: string, queueType: topology.QueueType, args?: Record<string, unknown>): Promise<void> {
+  private async declareQueue(ch: ConfirmChannel, name: string, queueType: topology.QueueType, args?: Record<string, unknown>, waitQueue = false): Promise<void> {
     const merged = args ?? topology.queueArguments(queueType);
     try {
       await ch.assertQueue(name, { durable: true, ...(Object.keys(merged).length ? { arguments: merged } : {}) });
     } catch (ex) {
       if ((ex as { code?: number }).code === 406) {
-        const conflict = new TopologyConflictError(name, queueType, (ex as Error).message, args !== undefined, { cause: ex });
+        const conflict = new TopologyConflictError(name, queueType, (ex as Error).message, waitQueue, { cause: ex });
         // After startup this runs on a reconnect, where nothing awaits it: say so loudly instead of leaving only generic connection warnings.
         if (this.started) {
           this.topologyConflict = conflict;
+          this.channel = undefined;   // the 406 closed it: fail publishes fast instead of using a dead channel
           this.log.error(`Topology conflict while restoring queues after a reconnect: ${conflict.message}`);
         }
         throw conflict;
@@ -528,7 +533,7 @@ export class Messaging {
     if (this.warnedOverrides) return;
     this.warnedOverrides = true;
     const used = new Set([...this.cons, ...this.commandHandlers].map((c) => c.identity.name));
-    for (const k of Object.keys(this.o.contractQueueTypes)) if (!used.has(k)) this.log.warn(`contractQueueTypes has an entry for '${k}', which this application does not consume; the default queue type applies to its queues`);
+    for (const k of this.o.contractQueueTypes.keys()) if (!used.has(k)) this.log.warn(`contractQueueTypes has an entry for '${k}', which this application does not consume; the default queue type applies to its queues`);
   }
 
   /** Declares the consumer, invalid, error and retry wait queues of one contract and returns the consumer queue name. */
@@ -537,14 +542,14 @@ export class Messaging {
     // A command handler consumes its own queue, bound to nothing: it never sees events of the same contract (docs/commands.md).
     const queue = command ? topology.commandQueueName(this.o.applicationName, identity.name) : topology.queueName(this.o.applicationName, identity.name);
     if (!command) await ch.assertExchange(exchange, "fanout", { durable: true });
-    const queueType = this.o.contractQueueTypes[identity.name] ?? this.o.queueType;
+    const queueType = this.o.contractQueueTypes.get(identity.name) ?? this.o.queueType;
     for (const q of [queue, topology.invalidQueueName(queue), topology.errorQueueName(queue)]) await this.declareQueue(ch, q, queueType);
     if (!command) await ch.bindQueue(queue, exchange, "");
     // One uniform-TTL wait queue per retry delay; expiry dead-letters back to the consumer queue (docs/adr/001).
     for (const delayMs of this.schedule.tiers()) {
       await this.declareQueue(ch, topology.retryQueueName(queue, delayMs), "quorum", {
         "x-queue-type": "quorum", "x-dead-letter-strategy": "at-least-once", "x-overflow": "reject-publish",
-        "x-message-ttl": delayMs, "x-dead-letter-exchange": "", "x-dead-letter-routing-key": queue });
+        "x-message-ttl": delayMs, "x-dead-letter-exchange": "", "x-dead-letter-routing-key": queue }, true);
     }
     return queue;
   }
@@ -663,6 +668,7 @@ export class Messaging {
     const c = this.connection;
     this.connection = undefined;
     this.channel = undefined;
+    this.topologyConflict = undefined;
     try {
       await c?.close();
     } catch {

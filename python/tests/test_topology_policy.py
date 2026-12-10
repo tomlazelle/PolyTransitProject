@@ -36,6 +36,11 @@ def test_prefetch_must_be_an_integer():
     assert not topology.valid_prefetch(1.5)
 
 
+def test_an_override_key_must_be_the_lower_case_contract_name():
+    with pytest.raises(ValueError, match="lower-case"):
+        Messaging("app", registry_url="http://x", amqp_url="amqp://x", contract_queue_types={"Orders.Order-Submitted": "quorum"})
+
+
 def test_a_bad_contract_override_is_refused():
     with pytest.raises(ValueError, match="contract_queue_types"):
         Messaging("app", registry_url="http://x", amqp_url="amqp://x", contract_queue_types={"a.b": "stream"})
@@ -76,14 +81,16 @@ async def test_quorum_policy_declares_quorum_queues_and_default_declares_classic
     contract = _contract()
     q, c = f"topo-q-{uuid.uuid4().hex[:8]}", f"topo-c-{uuid.uuid4().hex[:8]}"
     m1 = await _start(q, contract, queue_type="quorum")
-    m2 = await _start(c, contract)
     try:
-        for suffix in ("", "._invalid", "._error"):
-            assert _type_of(f"{q}.{contract}{suffix}") == "quorum"
-        assert _type_of(f"{c}.{contract}") == "classic"
+        m2 = await _start(c, contract)
+        try:
+            for suffix in ("", "._invalid", "._error"):
+                assert _type_of(f"{q}.{contract}{suffix}") == "quorum"
+            assert _type_of(f"{c}.{contract}") == "classic"
+        finally:
+            await m2.stop()
     finally:
         await m1.stop()
-        await m2.stop()
 
 
 @live
