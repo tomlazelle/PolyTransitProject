@@ -54,8 +54,10 @@ curl -H 'content-type: application/json' -d '{"total":-5}' http://localhost:5051
 
 The registry also serves an optional contract catalog at <http://localhost:5050/catalog/> ([Contract Catalog (wiki)](https://github.com/tomlazelle/PolyTransitProject/wiki/Contract-Catalog)): search contracts, read schemas, copy examples, see what changed between versions.
 
-Canonical schemas in [`contracts/`](contracts) are seeded into the registry at startup. Re-running is idempotent;
-changing an already-registered version fails loudly (versions are immutable, so add a new version file instead).
+For local development, the canonical schemas in [`contracts/`](contracts) are seeded into the registry at startup (idempotent;
+changing an already-registered version fails loudly). That is a bootstrap, not the production path: contracts are schema files that
+are reviewed in a pull request, registered by CI with a namespace-scoped credential, verified, and only then deployed against.
+Services only ever read the registry. See [Contract Lifecycle](https://github.com/tomlazelle/PolyTransitProject/wiki/Contract-Lifecycle).
 
 To see invalid-message handling, publish garbage straight to the exchange from the RabbitMQ UI
 (exchange `message.orders.order-submitted`) and inspect queue `sample-consumer.orders.order-submitted._invalid`: the
@@ -200,6 +202,7 @@ One repository, one language-neutral core, one folder per language SDK. `contrac
 | [Quickstart (wiki)](https://github.com/tomlazelle/PolyTransitProject/wiki/Quickstart) | Short define / publish / consume examples for .NET, Python, TypeScript and Go |
 | `docs/protocol.md` | The language-neutral wire protocol |
 | [Code Generation (wiki)](https://github.com/tomlazelle/PolyTransitProject/wiki/Code-Generation) | Generating C#, Python and TypeScript model types from the contracts: supported constructs, refusals, determinism |
+| [Contract Lifecycle (wiki)](https://github.com/tomlazelle/PolyTransitProject/wiki/Contract-Lifecycle) | Schema-first registration: author, review, CI publication, verify, deploy; the registration API's responses; credentials and namespaces; seeding vs publishing |
 | [Contract Catalog (wiki)](https://github.com/tomlazelle/PolyTransitProject/wiki/Contract-Catalog) | The optional contract catalog page in the registry: browse, search, examples, version changes; security model |
 | `docs/compatibility.md` | Compatibility modes, the check API and enforcement in the registry |
 | [Contract Notifications (wiki)](https://github.com/tomlazelle/PolyTransitProject/wiki/Contract-Notifications) | Registry announcements of new contract versions and how instances subscribe |

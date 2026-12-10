@@ -52,8 +52,9 @@ public static class ContractEndpoints
             var result = await service.RegisterAsync(request, ct, dryRun);
             return result.Outcome switch
             {
-                RegisterOutcome.Created when dryRun => Results.Ok(new { dryRun = true, outcome = "created" }),
-                RegisterOutcome.AlreadyRegistered when dryRun => Results.Ok(new { dryRun = true, outcome = "alreadyRegistered" }),
+                // The hash is the artifact identity the registry would store (or already holds): compare it with the version-controlled file.
+                RegisterOutcome.Created when dryRun => Results.Ok(new { dryRun = true, outcome = "created", hash = result.Contract!.Hash }),
+                RegisterOutcome.AlreadyRegistered when dryRun => Results.Ok(new { dryRun = true, outcome = "alreadyRegistered", hash = result.Contract!.Hash }),
                 RegisterOutcome.Created => Results.Created(
                     $"/contracts/{result.Contract!.Identity.Name}/{result.Contract.Identity.Version}",
                     ContractResponse.From(result.Contract)),

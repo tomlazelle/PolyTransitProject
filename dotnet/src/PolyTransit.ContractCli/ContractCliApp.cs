@@ -19,6 +19,7 @@ public static class ContractCliApp
           validate        lint, then ask the registry (dry run) whether each file would be accepted
           diff            show how each unpublished version differs from its published predecessor (always exit 0 unless it cannot run)
           compatibility   like diff, but exit 1 when a version is not compatible
+          verify          check that each file is published with identical content, and print the registry's content hash
           publish         register versions in the registry; --dry-run checks everything and stores nothing
           generate        write C#, Python or TypeScript model types from the files (offline); --check fails when they are out of date
 
@@ -49,7 +50,7 @@ public static class ContractCliApp
     private sealed record Options(string Command, string Contracts, string? RegistryUrl, string? Mode, bool DryRun, bool AsJson, string? TokenFile,
         string? Language = null, string? Out = null, string? Namespace = null, bool Check = false);
 
-    public sealed record FileResult(string Contract, string File, string Status, bool Ok, IReadOnlyList<string> Errors, JsonElement? Compatibility = null);
+    public sealed record FileResult(string Contract, string File, string Status, bool Ok, IReadOnlyList<string> Errors, JsonElement? Compatibility = null, string? Hash = null);
 
     public static async Task<int> RunAsync(string[] args, TextWriter stdout, TextWriter stderr, HttpClient? httpClient, CancellationToken ct)
     {
@@ -105,6 +106,7 @@ public static class ContractCliApp
                     case "validate": await ValidateAsync(files, httpClient!, o, results, ct); break;
                     case "diff" or "compatibility": await CompareAsync(files, httpClient!, o, results, ct); break;
                     case "publish": await PublishAsync(files, httpClient!, o, results, ct); break;
+                    case "verify": await VerifyAsync(files, httpClient!, results, ct); break;
                 }
             }
             catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException)
@@ -179,12 +181,12 @@ public static class ContractCliApp
         {
             case HttpStatusCode.Forbidden:
                 return new(f.Identity, f.Relative, "forbidden", false, [Problem(text) ?? "The token may not publish this contract."]);
-            case HttpStatusCode.Created: return new(f.Identity, f.Relative, "created", true, []);
+            case HttpStatusCode.Created: return new(f.Identity, f.Relative, "created", true, [], Hash: HashOf(text));
             case HttpStatusCode.OK:
                 using (var doc = JsonDocument.Parse(text))
                 {
                     var created = dryRun && doc.RootElement.TryGetProperty("outcome", out var oc) && oc.GetString() == "created";
-                    return new(f.Identity, f.Relative, created ? "wouldCreate" : "alreadyPublished", true, []);
+                    return new(f.Identity, f.Relative, created ? "wouldCreate" : "alreadyPublished", true, [], Hash: HashOf(text));
                 }
             case HttpStatusCode.Conflict:
                 using (var doc = JsonDocument.Parse(text))
@@ -197,6 +199,59 @@ public static class ContractCliApp
                 }
             default:
                 return new(f.Identity, f.Relative, "invalid", false, [Problem(text) ?? $"The registry answered {(int)response.StatusCode}."]);
+        }
+    }
+
+    private static string? HashOf(string json)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            return doc.RootElement.TryGetProperty("hash", out var h) ? h.GetString() : null;
+        }
+        catch (JsonException) { return null; }
+    }
+
+    /// <summary>
+    /// The step between publishing and deploying: each local file must be in the registry with the same content, and the registry's
+    /// content hash is printed so a pipeline can record or compare it. A missing or different version fails.
+    /// </summary>
+    private static async Task VerifyAsync(IReadOnlyList<ContractFile> files, HttpClient http, List<FileResult> results, CancellationToken ct)
+    {
+        foreach (var f in files)
+        {
+            if (f.Errors.Count > 0) { results.Add(Lint(f)); continue; }
+            using var response = await http.GetAsync($"contracts/{Uri.EscapeDataString(f.Name)}/{Uri.EscapeDataString(f.Version)}", ct);
+            var text = await response.Content.ReadAsStringAsync(ct);
+            Reject(response);
+            switch (response.StatusCode)
+            {
+                case HttpStatusCode.Forbidden:
+                    results.Add(new(f.Identity, f.Relative, "forbidden", false, [Problem(text) ?? "The token may not read this contract."]));
+                    break;
+                case HttpStatusCode.NotFound:
+                    results.Add(new(f.Identity, f.Relative, "missing", false, [$"{f.Identity} is not published. Publish it before deploying services that use it."]));
+                    break;
+                case HttpStatusCode.OK:
+                    using (var doc = JsonDocument.Parse(text))
+                    {
+                        var root = doc.RootElement;
+                        if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("schema", out var schema) || !root.TryGetProperty("hash", out var h))
+                        {
+                            results.Add(new(f.Identity, f.Relative, "invalid", false, ["The registry's answer is not a contract (no schema or hash)."]));
+                            break;
+                        }
+                        var hash = h.GetString();
+                        results.Add(JsonEqual(schema, f.Schema!.Value)
+                            ? new(f.Identity, f.Relative, "verified", true, [], Hash: hash)
+                            : new(f.Identity, f.Relative, "mismatch", false,
+                                [$"{f.Identity} is published with different content than this file. Versions are immutable; add a new version."], Hash: hash));
+                    }
+                    break;
+                default:
+                    results.Add(new(f.Identity, f.Relative, "invalid", false, [Problem(text) ?? $"The registry answered {(int)response.StatusCode}."]));
+                    break;
+            }
         }
     }
 
@@ -302,6 +357,7 @@ public static class ContractCliApp
         foreach (var r in results)
         {
             w.WriteLine($"{(r.Ok ? "ok  " : "FAIL")} {r.Contract}  [{r.Status}]  ({r.File})");
+            if (r.Hash is not null) w.WriteLine($"       hash {r.Hash}");
             foreach (var e in r.Errors) w.WriteLine($"       {e}");
             if (r.Compatibility is { } c && c.TryGetProperty("findings", out var findings))
             {
@@ -377,7 +433,7 @@ public static class ContractCliApp
                     break;
             }
         }
-        if (command is not ("lint" or "validate" or "diff" or "compatibility" or "publish" or "generate")) { problem = command is null ? null : $"unknown command '{command}'."; return false; }
+        if (command is not ("lint" or "validate" or "diff" or "compatibility" or "publish" or "verify" or "generate")) { problem = command is null ? null : $"unknown command '{command}'."; return false; }
         if (mode is not null and not ("none" or "backward" or "forward" or "full")) { problem = "--mode must be none, backward, forward or full."; return false; }
         if (dryRun && command != "publish") { problem = "--dry-run only applies to publish (validate never stores anything)."; return false; }
         if (command == "generate")

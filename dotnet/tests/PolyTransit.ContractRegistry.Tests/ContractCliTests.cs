@@ -118,6 +118,44 @@ public sealed class ContractCliTests : IDisposable
     }
 
     [Fact]
+    public async Task Verify_passes_only_when_every_file_is_published_with_identical_content_and_prints_the_registry_hash()
+    {
+        var http = _factory.CreateClient();
+        Write("shop/order/1.0.json", Schema("shop.order:1.0"));
+
+        var before = await Run(http, "verify");                       // nothing published yet
+        Assert.Equal(1, before.Code);
+        Assert.Contains("[missing]", before.Out);
+
+        var published = await Run(http, "publish", "--json");
+        var hash = JsonDocument.Parse(published.Out).RootElement.GetProperty("results")[0].GetProperty("hash").GetString();
+        Assert.StartsWith("sha256:", hash);
+
+        var verified = await Run(http, "verify");
+        Assert.Equal(0, verified.Code);
+        Assert.Contains("[verified]", verified.Out);
+        Assert.Contains($"hash {hash}", verified.Out);
+
+        // The file is edited after publication (not allowed: the version is immutable).
+        Write("shop/order/1.0.json", Schema("shop.order:1.0", ",\"note\""));
+        var edited = await Run(http, "verify");
+        Assert.Equal(1, edited.Code);
+        Assert.Contains("[mismatch]", edited.Out);
+        Assert.Contains($"hash {hash}", edited.Out);                    // the registry's, so the pipeline can show what is live
+    }
+
+    [Fact]
+    public async Task A_dry_run_reports_the_same_hash_that_publish_then_stores()
+    {
+        var http = _factory.CreateClient();
+        Write("shop/order/1.0.json", Schema("shop.order:1.0"));
+        var dry = JsonDocument.Parse((await Run(http, "publish", "--dry-run", "--json")).Out).RootElement.GetProperty("results")[0];
+        Assert.Equal("wouldCreate", dry.GetProperty("status").GetString());
+        var real = JsonDocument.Parse((await Run(http, "publish", "--json")).Out).RootElement.GetProperty("results")[0];
+        Assert.Equal(dry.GetProperty("hash").GetString(), real.GetProperty("hash").GetString());   // what a dry run says is what is stored
+    }
+
+    [Fact]
     public async Task An_incompatible_version_fails_publish_validate_and_compatibility_and_stores_nothing()
     {
         var http = _factory.CreateClient();

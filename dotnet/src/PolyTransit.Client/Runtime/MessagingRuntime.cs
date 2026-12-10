@@ -443,7 +443,9 @@ public sealed class MessagingRuntime
                 token => _registry.GetContractAsync(identity, token),
                 ContractRegistryUnavailable, ct);
             if (contract is null)
-                return (null, new("Required contract was not found.", identity.ToString(), local));
+                return (null, new("Required contract was not found.", identity.ToString(), local,
+                    "It is not registered. Applications never create contracts: publish it first (polytransit-contracts publish), " +
+                    "check the name and version, and that the token may read this namespace."));
 
             if (contract.SchemaType != "json-schema" || contract.SchemaVersion != "2020-12")
                 return (null, new("Contract uses an unsupported schema type or version.", identity.ToString(), local,

@@ -1,0 +1,61 @@
+name: Publish contracts
+
+# The production publication step of the contract lifecycle (wiki: Contract Lifecycle). It runs when contracts/ changes on main, which
+# means the change was already reviewed in a pull request and passed contracts.yml. Order matters: validate, publish, verify, and only
+# then may anything that depends on the new contracts be deployed.
+#
+# It does nothing until you configure a shared registry for this repository:
+#   Variables: POLYTRANSIT_REGISTRY_URL        (for example https://registry.example.com)
+#   Environment "contract-registry" (restrict its deployment branches to main; add required reviewers for a manual gate) with the secret
+#              POLYTRANSIT_REGISTRY_TOKEN       (a JWT with contracts:publish and contracts:read for your namespaces only)
+# Services never get that secret: they hold a read-only token (contracts:read) at runtime.
+# Seeding (Seeding:Directory) is the separate, development-only bootstrap for a local registry; do not use it for a shared one.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "contracts/**"
+      - ".github/workflows/contracts-publish.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: contracts-publish
+  cancel-in-progress: false   # never abandon a publication half way
+
+jobs:
+  publish:
+    # Only main: the registry is immutable, so a manual run on a branch must never publish an unreviewed contract.
+    if: vars.POLYTRANSIT_REGISTRY_URL != '' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: contract-registry
+    env:
+      POLYTRANSIT_REGISTRY_URL: ${{ vars.POLYTRANSIT_REGISTRY_URL }}
+      POLYTRANSIT_REGISTRY_TOKEN: ${{ secrets.POLYTRANSIT_REGISTRY_TOKEN }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+      - name: Build the contract CLI
+        run: dotnet build dotnet/src/PolyTransit.ContractCli --configuration Release --output /tmp/cli
+      - name: 1. Lint (offline)
+        run: dotnet /tmp/cli/polytransit-contracts.dll lint --contracts contracts
+      - name: 2. Dry run against the registry (every check publication makes, stores nothing)
+        run: dotnet /tmp/cli/polytransit-contracts.dll publish --dry-run --contracts contracts
+      - name: 3. Publish (idempotent: versions already there are left alone)
+        run: dotnet /tmp/cli/polytransit-contracts.dll publish --contracts contracts
+      - name: 4. Verify every file is in the registry with identical content (prints each content hash)
+        run: dotnet /tmp/cli/polytransit-contracts.dll verify --contracts contracts
+
+  # Replace the body with your real deployment. The point is the ordering: this job cannot start unless every contract was
+  # published and verified, so a service never starts against a contract that is not registered.
+  deploy:
+    needs: publish
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "Contracts are published and verified; deploy the services that publish or consume them now."
