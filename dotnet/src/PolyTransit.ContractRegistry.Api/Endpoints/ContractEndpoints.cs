@@ -10,7 +10,7 @@ namespace PolyTransit.ContractRegistry.Api.Endpoints;
 
 public static class ContractEndpoints
 {
-    private static IResult Forbidden(Permission permission, string? contract) =>
+    internal static IResult Forbidden(Permission permission, string? contract) =>
         Results.Problem(
             permission == Permission.Read
                 ? $"The token may not read {(contract is null ? "contracts" : $"contracts in namespace '{RegistryAccess.NamespaceOf(contract)}'")}. Required: scope contracts:read (or contracts:manage) and the namespace."

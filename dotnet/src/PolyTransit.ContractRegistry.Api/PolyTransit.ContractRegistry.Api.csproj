@@ -13,6 +13,11 @@
     <PackageReference Include="RabbitMQ.Client" Version="7.3.0" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- The optional catalog UI (docs/catalog.md): static files embedded so a publish needs nothing beside the assembly. -->
+    <EmbeddedResource Include="Catalog\ui\*" LogicalName="catalog/%(Filename)%(Extension)" />
+  </ItemGroup>
+
   <PropertyGroup>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>

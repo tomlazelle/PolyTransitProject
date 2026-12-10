@@ -15,6 +15,9 @@ public sealed class InMemoryContractRepository : IContractRepository
         Task.FromResult<IReadOnlyCollection<ContractDefinition>>(
             _items.Values.OrderBy(c => c.Identity.Name).ThenBy(c => c.Identity.Version).ToList());
 
+    public Task<IReadOnlyCollection<ContractDefinition>> GetByNameAsync(string name, CancellationToken cancellationToken) =>
+        Task.FromResult<IReadOnlyCollection<ContractDefinition>>(_items.Values.Where(c => c.Identity.Name == name).OrderBy(c => c.Identity.Version).ToList());
+
     public Task AddAsync(ContractDefinition contract, CancellationToken cancellationToken) =>
         _items.TryAdd(contract.Identity, contract)
             ? Task.CompletedTask

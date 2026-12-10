@@ -1,4 +1,5 @@
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using PolyTransit.ContractRegistry.Api.Catalog;
 using PolyTransit.ContractRegistry.Api.Compatibility;
 using PolyTransit.ContractRegistry.Api.Notifications;
 using PolyTransit.ContractRegistry.Api.Security;
@@ -53,6 +54,8 @@ else
 
 app.MapGet("/health", () => Results.Ok(new { status = "ok" })).AllowAnonymous();
 app.MapContractEndpoints();
+app.MapCatalogEndpoints();
+if (CatalogEndpoints.IsEnabled(app.Configuration)) app.MapCatalogUi(); // optional: a headless registry serves no UI at all
 app.Run();
 
 // Exposed for WebApplicationFactory in tests.

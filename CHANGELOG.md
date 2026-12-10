@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Added
+- Contract catalog (PT-403, [docs/catalog.md](docs/catalog.md)): an optional read-only page in the registry (`Catalog:Enabled`, off by default) to browse and search contracts, read schemas, copy verified example payloads and see what changed between versions with the compatibility output. New read endpoints `GET /contracts/{name}/{version}/example` and `GET /contracts/{name}/changes`.
 - Queue-type policies `classic` (default) and `quorum` for consumer, invalid and error queues, with per-contract overrides (PT-401, [docs/topology.md](docs/topology.md)).
 - Benchmark harness `bench/` (PT-402, [docs/benchmarks.md](docs/benchmarks.md)): publisher confirms, consume, concurrency and validation scenarios for the three SDKs against the direct RabbitMQ client, classic versus quorum queues, one JSON and one Markdown report with environment metadata; a small profile runs in CI.
 - `TopologyConflictException` (.NET) / `TopologyConflictError` (Python, TypeScript) when an existing queue conflicts with the configured policy. Queues are never altered or deleted.

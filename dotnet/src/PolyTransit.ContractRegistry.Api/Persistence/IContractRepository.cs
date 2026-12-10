@@ -9,6 +9,9 @@ public interface IContractRepository
 
     Task<IReadOnlyCollection<ContractDefinition>> GetAllAsync(CancellationToken cancellationToken);
 
+    /// <summary>Every version of one contract.</summary>
+    Task<IReadOnlyCollection<ContractDefinition>> GetByNameAsync(string name, CancellationToken cancellationToken);
+
     /// <exception cref="DuplicateContractException">(name, version) already exists.</exception>
     Task AddAsync(ContractDefinition contract, CancellationToken cancellationToken);
 }

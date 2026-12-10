@@ -50,6 +50,18 @@ public sealed class SqliteContractRepository : IContractRepository
         return list;
     }
 
+    public async Task<IReadOnlyCollection<ContractDefinition>> GetByNameAsync(string name, CancellationToken ct)
+    {
+        await using var conn = Open();
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT name, version, schema_type, schema_version, schema, hash FROM contracts WHERE name = $n ORDER BY version";
+        cmd.Parameters.AddWithValue("$n", name);
+        await using var r = await cmd.ExecuteReaderAsync(ct);
+        var list = new List<ContractDefinition>();
+        while (await r.ReadAsync(ct)) list.Add(Map(r));
+        return list;
+    }
+
     public async Task AddAsync(ContractDefinition c, CancellationToken ct)
     {
         await using var conn = Open();

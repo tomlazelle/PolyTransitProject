@@ -25,6 +25,8 @@ public class SqliteRepositoryTests : IDisposable
         Assert.Equal("object", loaded.Schema.GetProperty("type").GetString());
         await Assert.ThrowsAsync<DuplicateContractException>(() => second.AddAsync(Def("1.0"), default));
         Assert.Single(await second.GetAllAsync(default));
+        Assert.Single(await second.GetByNameAsync("orders.x-y", default));
+        Assert.Empty(await second.GetByNameAsync("orders.other", default));
     }
 
     [Fact]
