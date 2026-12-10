@@ -19,3 +19,12 @@ export const validReplyAddress = (address: unknown): address is string => {
 };
 /** A response error code (docs/adr/003-request-response.md). */
 export const validFailureCode = (code: unknown): code is string => typeof code === "string" && /^[a-z][a-z0-9-]{0,63}$/.test(code);
+
+export const QUEUE_TYPES = ["classic", "quorum"] as const;
+export type QueueType = (typeof QUEUE_TYPES)[number];
+/** A supported queue type name (conformance/topology/queue-policy.json): exactly `classic` or `quorum`. */
+export const validQueueType = (queueType: unknown): queueType is QueueType => typeof queueType === "string" && (QUEUE_TYPES as readonly string[]).includes(queueType);
+/** AMQP prefetch is 1-65535 here; 0 means unlimited in AMQP and is refused. */
+export const validPrefetch = (prefetch: unknown): prefetch is number => typeof prefetch === "number" && Number.isInteger(prefetch) && prefetch >= 1 && prefetch <= 65535;
+/** x-arguments of a consumer, invalid or error queue. Classic declares none, so an existing deployment is untouched by upgrading. */
+export const queueArguments = (queueType: QueueType): Record<string, string> => (queueType === "quorum" ? { "x-queue-type": "quorum" } : {});

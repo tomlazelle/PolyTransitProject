@@ -1,0 +1,19 @@
+{
+  "description": "Queue-type policies (docs/topology.md, ADR 005). arguments are the x-arguments declared on the consumer, invalid and error queues; classic declares none, so an existing deployment is never changed by upgrading. valid=false means the SDK must refuse to start.",
+  "queueTypes": [
+    { "name": "classic", "queueType": "classic", "valid": true, "arguments": {} },
+    { "name": "quorum", "queueType": "quorum", "valid": true, "arguments": { "x-queue-type": "quorum" } },
+    { "name": "upper case is not a name", "queueType": "Quorum", "valid": false },
+    { "name": "stream is not offered", "queueType": "stream", "valid": false },
+    { "name": "empty", "queueType": "", "valid": false },
+    { "name": "whitespace", "queueType": " quorum", "valid": false }
+  ],
+  "prefetch": [
+    { "name": "one", "value": 1, "valid": true },
+    { "name": "default", "value": 16, "valid": true },
+    { "name": "AMQP maximum", "value": 65535, "valid": true },
+    { "name": "zero means unlimited in AMQP and is refused", "value": 0, "valid": false },
+    { "name": "above the AMQP maximum", "value": 65536, "valid": false },
+    { "name": "negative", "value": -1, "valid": false }
+  ]
+}

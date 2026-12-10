@@ -87,11 +87,13 @@ All names come from one function each in the reference implementation (`RabbitMq
 | Object | Name | Properties |
 | --- | --- | --- |
 | Exchange | `message.<contract-name>` | durable, **fanout**; shared by all versions of the contract |
-| Consumer queue | `<application>.<contract-name>` | durable; bound to the exchange (routing key empty) |
-| Invalid queue | `<application>.<contract-name>._invalid` | durable; reached via the default exchange |
-| Error queue | `<application>.<contract-name>._error` | durable; reached via the default exchange |
+| Consumer queue | `<application>.<contract-name>` | durable; bound to the exchange (routing key empty); `classic` (no `x-queue-type`) or `quorum` per the [queue policy](topology.md) |
+| Invalid queue | `<application>.<contract-name>._invalid` | durable; reached via the default exchange; queue policy as the consumer queue |
+| Error queue | `<application>.<contract-name>._error` | durable; reached via the default exchange; queue policy as the consumer queue |
 | Command queue | `<endpoint>.<contract-name>._command` | durable; **not** bound to any exchange; reached through the default exchange with the queue name as routing key ([ADR 002](adr/002-command-routing.md)). Its invalid, error and retry queues are named from it by the rules in this table |
 | Retry wait queue | `<application>.<contract-name>._retry.<delay-ms>` | durable quorum queue, one per distinct retry delay; `x-dead-letter-strategy=at-least-once`, `x-overflow=reject-publish`, `x-message-ttl=<delay-ms>`, `x-dead-letter-exchange=""`, `x-dead-letter-routing-key=<consumer queue>`; declared by the consumer at start ([ADR 001](adr/001-delayed-retry-topology.md)) |
+
+An existing queue is never deleted or altered; a declaration that conflicts with it (for example a different queue type) fails startup ([ADR 005](adr/005-queue-policies.md), [topology.md](topology.md)).
 
 Each consuming application owns one queue per contract it consumes, so every application receives its own copy of
 each message (publish/subscribe). Two applications never compete for one queue unless they share an application name.

@@ -167,7 +167,8 @@ Behaviour options (all also settable from configuration):
 | `RetryInitialDelay` / `RetryMaxDelay` | `1s` / `1m` | Delay before the first retry and its cap. The wait happens in broker queues `<queue>._retry.<ms>` ([ADR 001](docs/adr/001-delayed-retry-topology.md)); `0` retries immediately |
 | `RetryBackoffFactor` / `RetryJitter` | `2.0` / `true` | Growth per retry; jitter waits the delay or half of it |
 | `StartupRetryTimeout` | `0` (fail fast) | Window in which an unreachable registry or broker is retried at startup |
-| `RabbitMq:ConsumerConcurrency` | `1` | Messages handled in parallel per queue |
+| `RabbitMq:ConsumerConcurrency` | `1` | Messages handled in parallel per queue (at least 1, at most the prefetch) |
+| `RabbitMq:QueueType` | `classic` | `classic` or `quorum` for the consumer, invalid and error queues; per-contract overrides; never alters an existing queue ([topology.md](docs/topology.md)) |
 | `RabbitMq:PrefetchCount` | `16` | Unacknowledged deliveries per consumer |
 | `RabbitMq:NetworkRecoveryInterval` | `5s` | Delay between automatic reconnect attempts |
 | `RabbitMq:ShutdownTimeout` | `30s` | How long stop waits for in-flight handlers |
@@ -198,6 +199,7 @@ One repository, one language-neutral core, one folder per language SDK. `contrac
 | `docs/contract-notifications.md` | Registry announcements of new contract versions and how instances subscribe |
 | `docs/commands.md` | Point-to-point commands to a named endpoint: addressing, `send` vs `publish`, competing workers, missing endpoints |
 | `docs/request-response.md` | Request/response: typed answers over commands, timeouts, failures, reply addresses |
+| `docs/topology.md` | Queue-type policies (classic/quorum), prefetch and concurrency validation, safe handling of existing queues |
 | `docs/outbox.md` | Transactional outbox (.NET, PostgreSQL): messages stored with your business change, dispatched with retries and leases |
 | `docs/observability.md` | Correlation, causation and OpenTelemetry tracing across SDKs: wire headers, spans, attributes, what is never recorded |
 | `docs/contract-refresh.md` | Loading new contract versions into a running service safely: rules, triggers, outcomes, metrics |

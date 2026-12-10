@@ -24,6 +24,26 @@ export class StartupError extends PolyTransitError {
   }
 }
 
+/**
+ * A queue already exists with settings that differ from the configured queue policy. The SDK never deletes or alters a queue (docs/topology.md).
+ * Not transient: startup does not retry it.
+ */
+export class TopologyConflictError extends StartupError {
+  constructor(readonly queue: string, readonly requested: string, detail = "", waitQueue = false, options?: { cause?: unknown }) {
+    const suffix = detail ? ` (${detail})` : "";
+    super(
+      waitQueue
+        ? `Retry wait queue '${queue}' already exists with different settings than PolyTransit declares${suffix}. PolyTransit never deletes or changes an existing queue; ` +
+            "once the wait queue is empty, delete it yourself and restart (see docs/topology.md)."
+        : `Queue '${queue}' already exists with settings that differ from the configured '${requested}' queue policy${suffix}. ` +
+            "PolyTransit never deletes or changes an existing queue. Either configure the queue type it already has, or migrate the queue yourself " +
+            "(create a new queue, shovel the messages across, then delete the old one); see docs/topology.md.",
+      false,
+      options,
+    );
+  }
+}
+
 /** The broker is not reachable right now. */
 export class TransportUnavailableError extends PolyTransitError {}
 

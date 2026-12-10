@@ -11,6 +11,33 @@ public sealed class RabbitMqOptions
     /// <summary>Unacknowledged deliveries a consumer may hold at once.</summary>
     public ushort PrefetchCount { get; set; } = 16;
 
+    /// <summary>
+    /// Queue type of the consumer, invalid and error queues: <c>classic</c> (default; declares no type, so existing queues are untouched) or
+    /// <c>quorum</c> (replicated, safer on a cluster, lower throughput). Retry wait queues are always quorum. Changing the type of a queue that already
+    /// exists fails startup with <see cref="PolyTransit.Transport.TopologyConflictException"/>; the SDK never deletes or alters a queue (docs/topology.md).
+    /// </summary>
+    public string QueueType { get; set; } = "classic";
+
+    /// <summary>Per-contract overrides of <see cref="QueueType"/>, keyed by contract name (for example <c>orders.order-submitted</c>).</summary>
+    public Dictionary<string, string> ContractQueueTypes { get; set; } = new();
+
+    /// <summary>The queue type used for <paramref name="contractName"/>.</summary>
+    public string QueueTypeFor(string contractName) => ContractQueueTypes.TryGetValue(contractName, out var t) ? t : QueueType;
+
+    /// <summary>Throws <see cref="ArgumentException"/> for settings that cannot work. Called before any queue is declared.</summary>
+    public void Validate()
+    {
+        if (PrefetchCount < 1) throw new ArgumentException("RabbitMqOptions.PrefetchCount must be at least 1 (0 would mean unlimited in AMQP).");
+        if (ConsumerConcurrency < 1) throw new ArgumentException("RabbitMqOptions.ConsumerConcurrency must be at least 1.");
+        if (ConsumerConcurrency > PrefetchCount)
+            throw new ArgumentException($"RabbitMqOptions.ConsumerConcurrency ({ConsumerConcurrency}) cannot exceed PrefetchCount ({PrefetchCount}): the extra workers would never receive a message.");
+        if (!PolyTransit.RabbitMQ.Topology.RabbitMqTopology.ValidQueueType(QueueType))
+            throw new ArgumentException($"RabbitMqOptions.QueueType '{QueueType}' is not supported; use 'classic' or 'quorum'.");
+        foreach (var (contract, type) in ContractQueueTypes)
+            if (!PolyTransit.RabbitMQ.Topology.RabbitMqTopology.ValidQueueType(type))
+                throw new ArgumentException($"RabbitMqOptions.ContractQueueTypes['{contract}'] '{type}' is not supported; use 'classic' or 'quorum'.");
+    }
+
     /// <summary>Messages a consumer may process at the same time per queue. 1 preserves per-queue ordering.</summary>
     public ushort ConsumerConcurrency { get; set; } = 1;
 

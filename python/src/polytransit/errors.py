@@ -29,6 +29,22 @@ class StartupError(PolyTransitError):
     """Startup failed (missing contract, registry or broker unavailable, invalid schema)."""
 
 
+class TopologyConflictError(StartupError):
+    """A queue already exists with settings that differ from what the SDK declares. The SDK never deletes or alters a queue (docs/topology.md)."""
+
+    def __init__(self, queue: str, requested: str, detail: str = "", wait_queue: bool = False):
+        self.queue, self.requested = queue, requested
+        suffix = f" ({detail})" if detail else ""
+        if wait_queue:
+            msg = (f"Retry wait queue '{queue}' already exists with different settings than PolyTransit declares{suffix}. PolyTransit never deletes or "
+                   "changes an existing queue; once the wait queue is empty, delete it yourself and restart (see docs/topology.md).")
+        else:
+            msg = (f"Queue '{queue}' already exists with settings that differ from the configured '{requested}' queue policy{suffix}. PolyTransit never "
+                   "deletes or changes an existing queue. Either configure the queue type it already has, or migrate the queue yourself (create a new "
+                   "queue, shovel the messages across, then delete the old one); see docs/topology.md.")
+        super().__init__(msg)
+
+
 class TransportUnavailableError(PolyTransitError):
     """The broker is not reachable right now."""
 

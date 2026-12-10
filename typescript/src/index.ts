@@ -2,7 +2,7 @@ export { Messaging, type MessagingOptions, type Logger } from "./client.js";
 export { ContractIdentity, SchemaValidator, type Contract } from "./contracts.js";
 export { ConsumerPipeline, type Disposition, type InboundResult, type MessageContext, type Handler } from "./pipeline.js";
 export {
-  ContractValidationError, PolyTransitError, PublishOutcomeUnknownError, PublishRejectedError, StartupError,
+  ContractValidationError, PolyTransitError, PublishOutcomeUnknownError, PublishRejectedError, StartupError, TopologyConflictError,
   TransportUnavailableError, UnroutableMessageError, EndpointNotFoundError, RequestTimeoutError, RequestFailedError, InvalidResponseError, RequestFailure, InvalidMessageError, type ValidationError,
 } from "./errors.js";
 export { ContractStore, decide, ContractNotFound, type RefreshOutcome, type RefreshResult } from "./refresh.js";
