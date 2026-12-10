@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Microsoft.Extensions.Configuration;
 using PolyTransit.RabbitMQ.Configuration;
 using PolyTransit.RabbitMQ.Topology;
 
@@ -55,9 +56,46 @@ public class QueuePolicyTests
     {
         var c = Fixture().GetProperty("prefetch").EnumerateArray().Single(x => x.GetProperty("name").GetString() == name);
         var value = c.GetProperty("value").GetInt32();
-        var options = () => new RabbitMqOptions { PrefetchCount = (ushort)Math.Clamp(value, 0, ushort.MaxValue), ConsumerConcurrency = 1 };
-        if (value is < 0 or > ushort.MaxValue) return;   // not representable in the ushort option: the type already refuses it
-        if (c.GetProperty("valid").GetBoolean()) options().Validate(); else Assert.Throws<ArgumentException>(() => options().Validate());
+        var valid = c.GetProperty("valid").GetBoolean();
+        if (value is < 0 or > ushort.MaxValue)
+        {
+            // Not representable in the ushort option: the type itself refuses it, and configuration binding throws (see Configuration_*).
+            Assert.False(valid);
+            var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["PrefetchCount"] = value.ToString() }).Build();
+            Assert.Throws<ArgumentException>(() => new RabbitMqOptions().ReadFrom(config));
+            return;
+        }
+        var options = new RabbitMqOptions { PrefetchCount = (ushort)value, ConsumerConcurrency = 1 };
+        if (valid) options.Validate(); else Assert.Throws<ArgumentException>(options.Validate);
+    }
+
+    [Fact]
+    public void Configuration_binds_queue_policy_prefetch_and_concurrency()
+    {
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Host"] = "broker", ["QueueType"] = "quorum", ["PrefetchCount"] = "32", ["ConsumerConcurrency"] = "4",
+            ["ContractQueueTypes:orders.order-submitted"] = "classic",
+        }).Build();
+        var o = new RabbitMqOptions();
+        o.ReadFrom(config);
+        Assert.Equal("broker", o.Host);
+        Assert.Equal("quorum", o.QueueType);
+        Assert.Equal((ushort)32, o.PrefetchCount);
+        Assert.Equal((ushort)4, o.ConsumerConcurrency);
+        Assert.Equal("classic", o.QueueTypeFor("orders.order-submitted"));
+        Assert.Equal("quorum", o.QueueTypeFor("orders.order-cancelled"));
+    }
+
+    [Fact]
+    public void Configuration_with_an_unusable_value_throws_instead_of_being_ignored()
+    {
+        var bad = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["ConsumerConcurrency"] = "many" }).Build();
+        Assert.Throws<ArgumentException>(() => new RabbitMqOptions().ReadFrom(bad));
+        var typo = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["QueueType"] = "Quorum" }).Build();
+        var o = new RabbitMqOptions();
+        o.ReadFrom(typo);
+        Assert.Throws<ArgumentException>(o.Validate);
     }
 
     [Fact]

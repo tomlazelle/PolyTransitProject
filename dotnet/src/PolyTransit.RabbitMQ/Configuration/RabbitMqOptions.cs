@@ -12,17 +12,39 @@ public sealed class RabbitMqOptions
     public ushort PrefetchCount { get; set; } = 16;
 
     /// <summary>
-    /// Queue type of the consumer, invalid and error queues: <c>classic</c> (default; declares no type, so existing queues are untouched) or
+    /// Queue type of the consumer, invalid and error queues: <c>classic</c> (default; declares no type, so existing queues are untouched and the
+    /// broker's own default type applies, which is classic unless your vhost sets <c>default_queue_type</c>) or
     /// <c>quorum</c> (replicated, safer on a cluster, lower throughput). Retry wait queues are always quorum. Changing the type of a queue that already
     /// exists fails startup with <see cref="PolyTransit.Transport.TopologyConflictException"/>; the SDK never deletes or alters a queue (docs/topology.md).
     /// </summary>
     public string QueueType { get; set; } = "classic";
 
     /// <summary>Per-contract overrides of <see cref="QueueType"/>, keyed by contract name (for example <c>orders.order-submitted</c>).</summary>
-    public Dictionary<string, string> ContractQueueTypes { get; set; } = new();
+    public Dictionary<string, string> ContractQueueTypes { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>The queue type used for <paramref name="contractName"/>.</summary>
     public string QueueTypeFor(string contractName) => ContractQueueTypes.TryGetValue(contractName, out var t) ? t : QueueType;
+
+    /// <summary>
+    /// Reads the connection, prefetch, concurrency and queue-policy settings from a "RabbitMq" configuration section. A value that is present but
+    /// unusable (not a number, out of range) throws rather than being ignored: a silently dropped <c>QueueType</c> would create the wrong queues.
+    /// </summary>
+    public void ReadFrom(Microsoft.Extensions.Configuration.IConfiguration section)
+    {
+        if (section["Host"] is { Length: > 0 } host) Host = host;
+        if (section["Port"] is { Length: > 0 } portText)
+            Port = int.TryParse(portText, out var port) && port is >= 1 and <= 65535 ? port : throw new ArgumentException($"RabbitMq:Port '{portText}' must be an integer from 1 to 65535.");
+        if (section["VirtualHost"] is { Length: > 0 } vhost) VirtualHost = vhost;
+        if (section["UserName"] is { Length: > 0 } user) UserName = user;
+        if (section["Password"] is { Length: > 0 } pass) Password = pass;
+        if (section["PrefetchCount"] is { Length: > 0 } prefetch)
+            PrefetchCount = ushort.TryParse(prefetch, out var p) ? p : throw new ArgumentException($"RabbitMq:PrefetchCount '{prefetch}' must be an integer from 1 to 65535.");
+        if (section["ConsumerConcurrency"] is { Length: > 0 } concurrency)
+            ConsumerConcurrency = ushort.TryParse(concurrency, out var c) ? c : throw new ArgumentException($"RabbitMq:ConsumerConcurrency '{concurrency}' must be a positive integer.");
+        if (section["QueueType"] is { Length: > 0 } queueType) QueueType = queueType;
+        foreach (var child in section.GetSection("ContractQueueTypes").GetChildren())
+            if (child.Value is { Length: > 0 } type) ContractQueueTypes[child.Key] = type;
+    }
 
     /// <summary>Throws <see cref="ArgumentException"/> for settings that cannot work. Called before any queue is declared.</summary>
     public void Validate()

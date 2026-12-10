@@ -345,10 +345,11 @@ class Messaging:
             for identity in self._publishes.values():
                 await self._channel.declare_exchange(topology.exchange_name(identity.name), aio_pika.ExchangeType.FANOUT, durable=True)
             self._warn_unused_queue_overrides()
-            for identity, handler in self._consumes:
-                await self._start_consumer(identity, handler)
-            for identity, handler in self._commands:
-                await self._start_consumer(identity, handler, command=True)
+            # Declare every queue first, then start consuming: a conflicting queue fails startup before any handler can run.
+            declared = [(i, h, c, await self._declare_consumer(i, c))
+                        for c, group in ((False, self._consumes), (True, self._commands)) for i, h in group]
+            for identity, handler, command, queues in declared:
+                await self._start_consumer(identity, handler, queues, command)
             if self._requests:
                 await self._start_reply_consumer()
             if self._notify_handler is not None or self._refresh_on_notification:
@@ -459,7 +460,7 @@ class Messaging:
         for contract in self._contract_queue_types.keys() - used:
             log.warning("contract_queue_types has an entry for %r, which this application does not consume; the default queue type applies to its queues", contract)
 
-    async def _start_consumer(self, identity: ContractIdentity, handler: Handler, command: bool = False) -> None:
+    async def _declare_consumer(self, identity: ContractIdentity, command: bool) -> tuple[str, dict]:
         assert self._channel is not None
         # A command handler consumes its own queue, bound to nothing: it never sees events of the same contract (docs/commands.md).
         queue_name = (topology.command_queue_name(self.application_name, identity.name) if command
@@ -475,6 +476,10 @@ class Messaging:
             await self._declare_queue(topology.retry_queue_name(queue_name, delay_ms), "quorum", {
                 "x-queue-type": "quorum", "x-dead-letter-strategy": "at-least-once", "x-overflow": "reject-publish",
                 "x-message-ttl": delay_ms, "x-dead-letter-exchange": "", "x-dead-letter-routing-key": queue_name})
+        return queue_name, queues
+
+    async def _start_consumer(self, identity: ContractIdentity, handler: Handler, declared: tuple[str, dict], command: bool = False) -> None:
+        queue_name, queues = declared
         pipeline = ConsumerPipeline(self._store.items[identity], handler, self._max_attempts, self._discard, self._inbox, queue_name,
                                     accepted=_Accepted(self._store, self._accepts.get(identity.name, []), self._nudge) if self._accepts.get(identity.name) else None,
                                     tracing=self._tracing)

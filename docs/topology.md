@@ -11,6 +11,9 @@ Decision record: [ADR 005](adr/005-queue-policies.md). Names and properties of e
 | Behaviour on a single node | Fine | Works, but gives no availability gain |
 | Declared argument | none | `x-queue-type=quorum` |
 
+**`classic` means "the broker's default type".** It declares no `x-queue-type`, so the queue is classic unless your vhost or node sets `default_queue_type` (RabbitMQ 3.13+/4.x),
+in which case it takes that type. This is deliberate: an existing deployment is never changed by upgrading. To pin a type regardless of the broker default, set `quorum`.
+
 Use `quorum` for the consumer, invalid and error queues when messages must survive the loss of a broker node and you run at least three nodes. Keep
 `classic` for single-node brokers, development and very high-throughput, loss-tolerant workloads. Retry wait queues are always quorum
 ([ADR 001](adr/001-delayed-retry-topology.md)). Measure before choosing: [PT-402](ROADMAP.md) adds a benchmark harness for this trade-off.
@@ -26,11 +29,11 @@ exist), for example `rabbitmqctl set_policy pt-quorum "^orders-service\." '{"quo
 | Python | `Messaging(..., queue_type="quorum")` | `contract_queue_types={"orders.order-submitted": "quorum"}` |
 | TypeScript | `new Messaging({ ..., queueType: "quorum" })` | `contractQueueTypes: { "orders.order-submitted": "quorum" }` |
 
-Only `classic` and `quorum` (exact, lower case) are accepted.
+Only `classic` and `quorum` (exact, lower case) are accepted. In .NET the values are also read from configuration: `Messaging:RabbitMq:QueueType`, `:ContractQueueTypes:<contract>`, `:PrefetchCount` and `:ConsumerConcurrency`; a present but unusable value throws instead of being ignored.
 
 ## Validation
 
-Checked at construction (Python, TypeScript) or before the first queue is declared (.NET); a bad value fails startup and nothing is declared:
+Checked at construction (Python, TypeScript) or when `UseRabbitMq` is configured (.NET, publish-only applications included, before any broker connection); a bad value fails startup and nothing is declared:
 
 * **Prefetch**: an integer from 1 to 65535. 0 means "unlimited" in AMQP and is refused.
 * **.NET `ConsumerConcurrency`**: at least 1 and not more than `PrefetchCount`.
@@ -38,7 +41,9 @@ Checked at construction (Python, TypeScript) or before the first queue is declar
 
 **Upgrade note.** Earlier versions accepted a prefetch of 0 (unlimited), values above 65535 (silently wrapped or rejected by the broker) and, in .NET, a
 `ConsumerConcurrency` above `PrefetchCount`. These now fail at startup with a clear message. Set `PrefetchCount` at least as high as `ConsumerConcurrency`.
-An override for a contract the application does not consume is not an error, but logs a warning (it usually means a typo).
+An override for a contract the application does not consume is not an error, but logs a warning at startup of a consuming application (it usually means a typo).
+
+Startup is all-or-nothing: every queue is declared before any consumer starts (Python, TypeScript), and .NET closes the consumers it had started if a later queue conflicts.
 
 ## Queue lifecycle
 

@@ -102,4 +102,4 @@ command queue for `contract` is exactly `queue` (`<endpoint>.<contract>._command
 
 `{ queueTypes: [{ name, queueType, valid, arguments? }], prefetch: [{ name, value, valid }] }`. A valid `queueType` (`classic` or `quorum`, exact
 lower case) declares the consumer, invalid and error queues with exactly `arguments` as x-arguments (classic declares none, so an upgrade never changes an
-existing queue); an invalid one must fail startup. A `prefetch` must be an integer 1-65535. See [docs/topology.md](../docs/topology.md).
+existing queue, and the broker's own default type applies); an invalid one must fail startup. A `prefetch` must be an integer 1-65535. See [docs/topology.md](../docs/topology.md).

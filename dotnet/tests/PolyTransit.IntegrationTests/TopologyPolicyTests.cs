@@ -59,6 +59,19 @@ public class TopologyPolicyTests(TestRegistry registry, RabbitMqFixture rabbit) 
     }
 
     [Fact]
+    public async Task A_conflict_on_a_later_endpoint_leaves_no_consumer_running()
+    {
+        var name = $"topo-p-{Guid.NewGuid():N}"[..20];
+        Task<TestApp> Start(Action<PolyTransit.RabbitMQ.Configuration.RabbitMqOptions> tune) => TestApp.StartAsync(registry, rabbit, "topo",
+            o => { o.AddConsumer<OrderSubmitted, RecordingOrderConsumer>(); o.AddConsumer<OrderCancelled, RecordingCancelledConsumer>(); }, name: name, tune: tune);
+        await using (await Start(_ => { })) { }                                   // both queues exist as classic
+        await Assert.ThrowsAnyAsync<Exception>(() => Start(r => r.ContractQueueTypes["orders.order-cancelled"] = "quorum"));   // the second conflicts
+        var listing = await rabbit.CtlOutputAsync("list_queues", "name", "consumers");
+        var line = listing.Split('\n').Single(l => l.StartsWith($"{name}.{Contract}\t"));
+        Assert.EndsWith("\t0", line.TrimEnd());                                  // the first endpoint's consumer was stopped
+    }
+
+    [Fact]
     public async Task Invalid_options_fail_startup_before_any_queue_exists()
     {
         var name = $"topo-v-{Guid.NewGuid():N}"[..20];

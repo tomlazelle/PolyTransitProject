@@ -33,6 +33,7 @@ public sealed class RabbitMqTransport(
     // Message ids the broker returned as unroutable (mandatory publishes). The basic.return arrives before the ack.
     private readonly ConcurrentDictionary<string, byte> _returned = new();
     private IChannel? _channel;
+    private readonly List<IChannel> _preparedChannels = [];   // declared but not yet consuming; closed if startup fails
     private RetrySchedule _retrySchedule = new(5, TimeSpan.Zero, TimeSpan.Zero, 1, false);
     private CancellationTokenSource? _stopping;
     private int _inFlight;
@@ -336,9 +337,31 @@ public sealed class RabbitMqTransport(
     public async Task StartConsumingAsync(IReadOnlyCollection<ConsumerEndpoint> endpoints, CancellationToken cancellationToken)
     {
         rabbitOptions.Validate();
-        foreach (var unknown in rabbitOptions.ContractQueueTypes.Keys.Where(k => endpoints.All(e => e.Contract.Name != k)))
+        foreach (var unknown in rabbitOptions.ContractQueueTypes.Keys.Where(k => endpoints.All(e => !string.Equals(e.Contract.Name, k, StringComparison.OrdinalIgnoreCase))))
             logger.LogWarning("RabbitMqOptions.ContractQueueTypes has an entry for '{Contract}', which this application does not consume; the default queue type applies to its queues", unknown);
         _retrySchedule = messagingOptions.CreateRetrySchedule();   // validates the retry settings before anything starts
+        try
+        {
+            await StartEndpointsAsync(endpoints, cancellationToken);
+        }
+        catch
+        {
+            // All-or-nothing: close every channel opened so far (a bounded wait, so a dead connection cannot mask the original error).
+            using var bound = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            foreach (var channel in _consumers.Select(c => c.Channel).Concat(_preparedChannels))
+            {
+                try { await channel.CloseAsync(bound.Token); } catch { /* already closed (a 406 closes its channel) or the connection is gone */ }
+            }
+            _consumers.Clear();
+            _preparedChannels.Clear();
+            throw;
+        }
+    }
+
+    private async Task StartEndpointsAsync(IReadOnlyCollection<ConsumerEndpoint> endpoints, CancellationToken cancellationToken)
+    {
+        // Phase 1 declares every endpoint's topology; phase 2 starts consuming. A conflicting queue therefore fails startup before any handler can run.
+        var prepared = new List<(IChannel Channel, ConsumerEndpoint Endpoint, string Queue, string InvalidQueue, string ErrorQueue)>();
         foreach (var endpoint in endpoints)
         {
             var contractName = endpoint.Contract.Name;
@@ -355,6 +378,7 @@ public sealed class RabbitMqTransport(
                     publisherConfirmationsEnabled: false, publisherConfirmationTrackingEnabled: false,
                     consumerDispatchConcurrency: rabbitOptions.ConsumerConcurrency),
                 cancellationToken);
+            _preparedChannels.Add(channel);
 
             // Declaration is idempotent; a consumer-only application also needs the exchange to bind to.
             if (!endpoint.IsCommand)
@@ -387,12 +411,18 @@ public sealed class RabbitMqTransport(
                     "Topology created: queue {Queue} bound to {Exchange}; invalid queue {InvalidQueue}; error queue {ErrorQueue}",
                     queue, exchange, invalidQueue, errorQueue);
 
+            prepared.Add((channel, endpoint, queue, invalidQueue, errorQueue));
+        }
+
+        foreach (var (channel, endpoint, queue, invalidQueue, errorQueue) in prepared)
+        {
             var consumer = new AsyncEventingBasicConsumer(channel);
             consumer.ReceivedAsync += (_, delivery) => OnDeliveryAsync(channel, endpoint, queue, invalidQueue, errorQueue, delivery);
             var tag = await channel.BasicConsumeAsync(queue, autoAck: false, consumer, cancellationToken);
             _consumers.Add((channel, tag));
             logger.LogInformation("Consumer started on queue {Queue} for contract {Contract}", queue, endpoint.Contract);
         }
+        _preparedChannels.Clear();
     }
 
     private async Task OnDeliveryAsync(
