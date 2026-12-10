@@ -20,6 +20,7 @@ public static class ContractCliApp
           diff            show how each unpublished version differs from its published predecessor (always exit 0 unless it cannot run)
           compatibility   like diff, but exit 1 when a version is not compatible
           publish         register versions in the registry; --dry-run checks everything and stores nothing
+          generate        write C#, Python or TypeScript model types from the files (offline); --check fails when they are out of date
 
         Options:
           --contracts DIR     contracts folder (default: contracts)
@@ -29,6 +30,10 @@ public static class ContractCliApp
           --token-file PATH   file holding a registry bearer token (default: $POLYTRANSIT_REGISTRY_TOKEN). There is no --token
                               option on purpose: command lines show up in process lists and CI logs.
           --dry-run           publish: store nothing
+          --language LANG     generate: csharp, python or typescript
+          --out DIR           generate: the folder for the generated files
+          --namespace NS      generate (csharp): the namespace (default: Contracts)
+          --check             generate: write nothing; exit 1 when the files in --out differ from what would be generated
           --json              print one machine-readable JSON document instead of text
 
         Exit codes: 0 ok, 1 a check failed (including 403: not allowed to publish or read that contract), 2 usage error,
@@ -41,7 +46,8 @@ public static class ContractCliApp
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
     };
 
-    private sealed record Options(string Command, string Contracts, string? RegistryUrl, string? Mode, bool DryRun, bool AsJson, string? TokenFile);
+    private sealed record Options(string Command, string Contracts, string? RegistryUrl, string? Mode, bool DryRun, bool AsJson, string? TokenFile,
+        string? Language = null, string? Out = null, string? Namespace = null, bool Check = false);
 
     public sealed record FileResult(string Contract, string File, string Status, bool Ok, IReadOnlyList<string> Errors, JsonElement? Compatibility = null);
 
@@ -61,7 +67,7 @@ public static class ContractCliApp
         HttpClient? owned = null;
         try
         {
-            if (o.Command != "lint")
+            if (o.Command is not ("lint" or "generate"))
             {
                 var url = o.RegistryUrl ?? Environment.GetEnvironmentVariable("POLYTRANSIT_REGISTRY_URL");
                 if (httpClient is null)
@@ -94,6 +100,8 @@ public static class ContractCliApp
                 switch (o.Command)
                 {
                     case "lint": results.AddRange(files.Select(Lint)); break;
+                    case "generate": results.AddRange(CodeGen.Generator.Run(files, CodeGen.Generator.CreateEmitter(o.Language!, o.Namespace), o.Out!, o.Check)
+                        .Select(g => new FileResult(g.Contract, g.File, g.Status, g.Ok, g.Errors))); break;
                     case "validate": await ValidateAsync(files, httpClient!, o, results, ct); break;
                     case "diff" or "compatibility": await CompareAsync(files, httpClient!, o, results, ct); break;
                     case "publish": await PublishAsync(files, httpClient!, o, results, ct); break;
@@ -341,22 +349,26 @@ public static class ContractCliApp
     {
         o = null!;
         problem = null;
-        string? command = null, contracts = "contracts", url = null, mode = null, tokenFile = null;
-        bool dryRun = false, asJson = false;
+        string? command = null, contracts = "contracts", url = null, mode = null, tokenFile = null, language = null, outDir = null, ns = null;
+        bool dryRun = false, asJson = false, check = false;
         for (var i = 0; i < args.Length; i++)
         {
             switch (args[i])
             {
-                case "--contracts" or "--registry-url" or "--mode" or "--token-file":
+                case "--contracts" or "--registry-url" or "--mode" or "--token-file" or "--language" or "--out" or "--namespace":
                     if (i + 1 >= args.Length) { problem = $"{args[i]} needs a value."; return false; }
                     var value = args[++i];
                     if (args[i - 1] == "--contracts") contracts = value;
                     else if (args[i - 1] == "--registry-url") url = value;
                     else if (args[i - 1] == "--token-file") tokenFile = value;
+                    else if (args[i - 1] == "--language") language = value.ToLowerInvariant();
+                    else if (args[i - 1] == "--out") outDir = value;
+                    else if (args[i - 1] == "--namespace") ns = value;
                     else mode = value.ToLowerInvariant();
                     break;
                 case "--dry-run": dryRun = true; break;
                 case "--json": asJson = true; break;
+                case "--check": check = true; break;
                 case "-h" or "--help": return false;
                 default:
                     if (args[i].StartsWith('-')) { problem = $"unknown option {args[i]}."; return false; }
@@ -365,10 +377,19 @@ public static class ContractCliApp
                     break;
             }
         }
-        if (command is not ("lint" or "validate" or "diff" or "compatibility" or "publish")) { problem = command is null ? null : $"unknown command '{command}'."; return false; }
+        if (command is not ("lint" or "validate" or "diff" or "compatibility" or "publish" or "generate")) { problem = command is null ? null : $"unknown command '{command}'."; return false; }
         if (mode is not null and not ("none" or "backward" or "forward" or "full")) { problem = "--mode must be none, backward, forward or full."; return false; }
         if (dryRun && command != "publish") { problem = "--dry-run only applies to publish (validate never stores anything)."; return false; }
-        o = new Options(command, contracts, url, mode, dryRun, asJson, tokenFile);
+        if (command == "generate")
+        {
+            if (language is not ("csharp" or "python" or "typescript")) { problem = "generate needs --language csharp, python or typescript."; return false; }
+            if (outDir is null) { problem = "generate needs --out DIR."; return false; }
+            if (ns is not null && (language != "csharp" || !System.Text.RegularExpressions.Regex.IsMatch(ns, @"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$")
+                || ns.Split('.').Any(CodeGen.CSharpEmitter.IsKeyword)))
+            { problem = "--namespace applies to csharp only and must be a dotted identifier that is not a C# keyword."; return false; }
+        }
+        else if (language is not null || outDir is not null || ns is not null || check) { problem = "--language, --out, --namespace and --check only apply to generate."; return false; }
+        o = new Options(command, contracts, url, mode, dryRun, asJson, tokenFile, language, outDir, ns, check);
         return true;
     }
 }

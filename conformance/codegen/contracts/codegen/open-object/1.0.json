@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "codegen.open-object:1.0",
+  "description": "No additionalProperties: unknown properties are allowed on the wire and ignored by the generated type.",
+  "type": "object",
+  "required": ["id"],
+  "properties": {
+    "id": { "type": "string", "format": "uuid" },
+    "detail": {
+      "type": "object",
+      "required": ["source"],
+      "properties": { "source": { "type": "string" } }
+    }
+  }
+}

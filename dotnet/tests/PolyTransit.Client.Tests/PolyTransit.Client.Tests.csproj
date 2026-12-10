@@ -20,6 +20,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- PT-404: the generated models are compiled here and exercised against the shared fixtures (CodeGenRoundTripTests). -->
+    <Compile Include="..\..\..\conformance\codegen\golden\csharp\*.cs" LinkBase="GeneratedModels" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\..\src\PolyTransit.Client\PolyTransit.Client.csproj" />
     <ProjectReference Include="..\..\src\PolyTransit.Abstractions\PolyTransit.Abstractions.csproj" />
     <ProjectReference Include="..\..\src\PolyTransit.ContractRegistry.Client\PolyTransit.ContractRegistry.Client.csproj" />

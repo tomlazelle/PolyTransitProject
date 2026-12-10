@@ -19,6 +19,7 @@ from. The registry URL comes from `--registry-url` or `POLYTRANSIT_REGISTRY_URL`
 | `diff` | yes | For each version not yet published, the findings against its published predecessor ([compatibility](compatibility.md)). Informational: exit 0 |
 | `compatibility` | yes | The same, but exit 1 unless every new version is `compatible`. A published version whose file content changed is a `conflict` |
 | `publish` | yes | Registers the versions in numeric order; `--dry-run` runs every check and stores nothing. Nothing is published if any file fails lint, and it stops at the first rejection |
+| `generate` | no | Writes C#, Python or TypeScript models from the files (`--language`, `--out`; `--check` writes nothing and fails when they are stale). See [codegen.md](codegen.md) |
 
 Options: `--mode none|backward|forward|full` for `diff` and `compatibility` (default: the registry's configured mode for that
 contract, or `backward` when that is `none`), and `--json` for one machine-readable document:

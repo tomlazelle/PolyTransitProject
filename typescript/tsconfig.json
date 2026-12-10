@@ -2,7 +2,7 @@
   "compilerOptions": {
     "target": "ES2022", "module": "NodeNext", "moduleResolution": "NodeNext",
     "strict": true, "noUncheckedIndexedAccess": true, "noImplicitOverride": true,
-    "esModuleInterop": true, "types": ["node"], "skipLibCheck": true, "declaration": true, "outDir": "dist", "rootDir": "."
+    "esModuleInterop": true, "types": ["node"], "skipLibCheck": true, "declaration": true, "outDir": "dist", "rootDir": ".."
   },
-  "include": ["src", "test"]
+  "include": ["src", "test", "../conformance/codegen/golden/typescript"]
 }
