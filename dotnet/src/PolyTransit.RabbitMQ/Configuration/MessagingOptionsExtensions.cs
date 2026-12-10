@@ -17,15 +17,9 @@ public static class MessagingOptionsExtensions
     public static MessagingOptions UseRabbitMq(this MessagingOptions options, Action<RabbitMqOptions>? configure = null)
     {
         var rabbit = new RabbitMqOptions();
-        if (options.Configuration?.GetSection("RabbitMq") is { } section)
-        {
-            if (section["Host"] is { Length: > 0 } host) rabbit.Host = host;
-            if (int.TryParse(section["Port"], out var port)) rabbit.Port = port;
-            if (section["VirtualHost"] is { Length: > 0 } vhost) rabbit.VirtualHost = vhost;
-            if (section["UserName"] is { Length: > 0 } user) rabbit.UserName = user;
-            if (section["Password"] is { Length: > 0 } pass) rabbit.Password = pass;
-        }
+        if (options.Configuration?.GetSection("RabbitMq") is { } section) rabbit.ReadFrom(section);
         configure?.Invoke(rabbit);
+        rabbit.Validate();   // fail at configuration time, before any broker connection, and for publish-only applications too
 
         return options.ConfigureServices(services =>
         {

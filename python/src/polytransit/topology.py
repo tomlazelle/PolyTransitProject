@@ -56,3 +56,21 @@ _FAILURE_CODE = re.compile(r"[a-z][a-z0-9-]{0,63}")
 def valid_failure_code(code: object) -> bool:
     """A response error code (docs/adr/003-request-response.md)."""
     return isinstance(code, str) and _FAILURE_CODE.fullmatch(code) is not None
+
+
+QUEUE_TYPES = ("classic", "quorum")
+
+
+def valid_queue_type(queue_type: object) -> bool:
+    """A supported queue type name (conformance/topology/queue-policy.json): exactly ``classic`` or ``quorum``."""
+    return isinstance(queue_type, str) and queue_type in QUEUE_TYPES
+
+
+def valid_prefetch(prefetch: object) -> bool:
+    """AMQP's prefetch is 1-65535 here; 0 means unlimited in AMQP and is refused."""
+    return isinstance(prefetch, int) and not isinstance(prefetch, bool) and 1 <= prefetch <= 65535
+
+
+def queue_arguments(queue_type: str) -> dict[str, str]:
+    """x-arguments of a consumer, invalid or error queue. Classic declares none, so an existing deployment is untouched by upgrading."""
+    return {"x-queue-type": "quorum"} if queue_type == "quorum" else {}

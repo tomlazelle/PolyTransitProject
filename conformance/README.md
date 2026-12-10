@@ -97,3 +97,9 @@ true (anything that is not a well-formed, non-`amq.` reply queue must be refused
 `{ cases: [{ name, endpoint, contract, valid, queue? }] }`. A sender must refuse an `endpoint` that does not match
 `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` (a trailing newline does not match) and must refuse it before anything is sent; for a valid one the
 command queue for `contract` is exactly `queue` (`<endpoint>.<contract>._command`). See [docs/commands.md](../docs/commands.md).
+
+## `topology/queue-policy.json` – queue-type policy and prefetch
+
+`{ queueTypes: [{ name, queueType, valid, arguments? }], prefetch: [{ name, value, valid }] }`. A valid `queueType` (`classic` or `quorum`, exact
+lower case) declares the consumer, invalid and error queues with exactly `arguments` as x-arguments (classic declares none, so an upgrade never changes an
+existing queue, and the broker's own default type applies); an invalid one must fail startup. A `prefetch` must be an integer 1-65535. See [docs/topology.md](../docs/topology.md).

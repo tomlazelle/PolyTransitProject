@@ -3,7 +3,7 @@
 from .client import Messaging
 from .contracts import Contract, ContractIdentity, SchemaValidator
 from .errors import (
-    ContractValidationError, EndpointNotFoundError, InvalidMessageError, InvalidResponseError, RequestFailedError, RequestFailure, RequestTimeoutError, PolyTransitError, PublishOutcomeUnknownError, PublishRejectedError, StartupError,
+    ContractValidationError, EndpointNotFoundError, InvalidMessageError, InvalidResponseError, RequestFailedError, RequestFailure, RequestTimeoutError, PolyTransitError, PublishOutcomeUnknownError, PublishRejectedError, StartupError, TopologyConflictError,
     TransportUnavailableError, UnroutableMessageError, ValidationError,
 )
 from .notifications import ContractPublished
@@ -11,7 +11,7 @@ from .pipeline import ConsumerPipeline, Disposition, InboundResult, MessageConte
 
 __all__ = [
     "Messaging", "Contract", "ContractIdentity", "SchemaValidator", "ConsumerPipeline", "Disposition", "InboundResult",
-    "MessageContext", "ContractValidationError", "PolyTransitError", "StartupError", "TransportUnavailableError",
+    "MessageContext", "ContractValidationError", "PolyTransitError", "StartupError", "TopologyConflictError", "TransportUnavailableError",
     "ContractPublished", "InvalidMessageError", "InvalidResponseError", "RequestFailedError", "RequestFailure", "RequestTimeoutError", "EndpointNotFoundError", "ValidationError", "PublishRejectedError", "UnroutableMessageError", "PublishOutcomeUnknownError",
 ]
 __version__ = "0.1.0a1"

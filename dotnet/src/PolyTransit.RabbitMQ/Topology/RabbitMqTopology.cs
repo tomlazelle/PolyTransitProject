@@ -32,4 +32,16 @@ public static class RabbitMqTopology
 
     /// <summary><c>&lt;consumer-queue&gt;._invalid</c></summary>
     public static string InvalidQueueName(string queueName) => queueName + InvalidQueueSuffix;
+
+    public const string ClassicQueueType = "classic";
+    public const string QuorumQueueType = "quorum";
+
+    public static bool ValidQueueType(string? queueType) => queueType is ClassicQueueType or QuorumQueueType;
+
+    /// <summary>
+    /// The x-arguments for a consumer, invalid or error queue of the given type (conformance/topology/queue-policy.json). Classic declares none, so the
+    /// broker's own default applies and an existing deployment is not touched by upgrading.
+    /// </summary>
+    public static Dictionary<string, object?>? QueueArguments(string queueType) =>
+        queueType == QuorumQueueType ? new Dictionary<string, object?> { ["x-queue-type"] = "quorum" } : null;
 }

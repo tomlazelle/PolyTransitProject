@@ -306,9 +306,62 @@ public sealed class RabbitMqTransport(
 
     // ---- consuming --------------------------------------------------------------------------------------------
 
+    /// <summary>
+    /// Declares a durable queue. Declaration is idempotent only when the existing queue matches: on a mismatch the broker answers 406 and closes the
+    /// channel, which is reported as <see cref="TopologyConflictException"/>. Nothing is ever deleted or altered.
+    /// <paramref name="arguments"/> is supplied only for retry wait queues, whose settings are fixed by the SDK rather than by the queue policy.
+    /// </summary>
+    private static async Task DeclareQueueAsync(IChannel channel, string queue, string queueType, CancellationToken ct,
+        Dictionary<string, object?>? arguments = null, bool waitQueue = false)
+    {
+        arguments ??= RabbitMqTopology.QueueArguments(queueType);
+        try
+        {
+            await channel.QueueDeclareAsync(queue, durable: true, exclusive: false, autoDelete: false, arguments: arguments, cancellationToken: ct);
+        }
+        catch (global::RabbitMQ.Client.Exceptions.OperationInterruptedException ex) when (ex.ShutdownReason?.ReplyCode == 406)
+        {
+            var broker = ex.ShutdownReason?.ReplyText;
+            var message = waitQueue
+                ? $"Retry wait queue '{queue}' already exists with different settings than PolyTransit declares ({broker}). PolyTransit never deletes or changes an existing queue; " +
+                  "once the wait queue is empty, delete it yourself and restart (see docs/topology.md)."
+                : $"Queue '{queue}' already exists with settings that differ from what the configured '{queueType}' queue policy declares (a different queue type or other arguments: {broker}). " +
+                  "PolyTransit never deletes or changes an existing queue. Either configure the queue type it already has, or migrate the queue yourself " +
+                  "(create a new queue, shovel the messages across, then delete the old one); see docs/topology.md.";
+            throw new TopologyConflictException(queue, queueType, message, ex);
+        }
+    }
+
     public async Task StartConsumingAsync(IReadOnlyCollection<ConsumerEndpoint> endpoints, CancellationToken cancellationToken)
     {
+        rabbitOptions.Validate();
+        foreach (var unknown in rabbitOptions.ContractQueueTypes.Keys.Where(k => endpoints.All(e => e.Contract.Name != k)))
+            logger.LogWarning("RabbitMqOptions.ContractQueueTypes has an entry for '{Contract}', which this application does not consume; the default queue type applies to its queues", unknown);
         _retrySchedule = messagingOptions.CreateRetrySchedule();   // validates the retry settings before anything starts
+        var preparedChannels = new List<IChannel>();   // declared but not yet consuming; closed if startup fails
+        try
+        {
+            await StartEndpointsAsync(endpoints, preparedChannels, cancellationToken);
+        }
+        catch
+        {
+            // All-or-nothing: close every channel opened so far (a bounded wait, so a dead connection cannot mask the original error).
+            foreach (var channel in _consumers.Select(c => c.Channel).Concat(preparedChannels).Distinct())
+            {
+                using var bound = new CancellationTokenSource(TimeSpan.FromSeconds(5));   // per channel, so one hung close cannot starve the rest
+                try { await channel.CloseAsync(bound.Token); }
+                catch (Exception ex) { logger.LogDebug(ex, "Ignoring an error while closing a channel after failed startup (a 406 has already closed its channel)"); }
+                finally { channel.Dispose(); }
+            }
+            _consumers.Clear();
+            throw;
+        }
+    }
+
+    private async Task StartEndpointsAsync(IReadOnlyCollection<ConsumerEndpoint> endpoints, List<IChannel> preparedChannels, CancellationToken cancellationToken)
+    {
+        // Phase 1 declares every endpoint's topology; phase 2 starts consuming. A conflicting queue therefore fails startup before any handler can run.
+        var prepared = new List<(IChannel Channel, ConsumerEndpoint Endpoint, string Queue, string InvalidQueue, string ErrorQueue)>();
         foreach (var endpoint in endpoints)
         {
             var contractName = endpoint.Contract.Name;
@@ -325,21 +378,22 @@ public sealed class RabbitMqTransport(
                     publisherConfirmationsEnabled: false, publisherConfirmationTrackingEnabled: false,
                     consumerDispatchConcurrency: rabbitOptions.ConsumerConcurrency),
                 cancellationToken);
+            preparedChannels.Add(channel);
 
             // Declaration is idempotent; a consumer-only application also needs the exchange to bind to.
             if (!endpoint.IsCommand)
                 await channel.ExchangeDeclareAsync(exchange, ExchangeType.Fanout, durable: true, autoDelete: false,
                     cancellationToken: cancellationToken);
+            var queueType = rabbitOptions.QueueTypeFor(contractName);
             foreach (var q in new[] { queue, invalidQueue, errorQueue })
-                await channel.QueueDeclareAsync(q, durable: true, exclusive: false, autoDelete: false,
-                    cancellationToken: cancellationToken);
+                await DeclareQueueAsync(channel, q, queueType, cancellationToken);
             if (!endpoint.IsCommand)
                 await channel.QueueBindAsync(queue, exchange, routingKey: string.Empty, cancellationToken: cancellationToken);
             // One wait queue per retry delay: every message in it expires after exactly that long (no head-of-line blocking)
             // and dead-letters through the default exchange straight back to the consumer queue.
             foreach (var delayMs in _retrySchedule.Tiers())
-                await channel.QueueDeclareAsync(RabbitMqTopology.RetryQueueName(queue, delayMs), durable: true, exclusive: false,
-                    autoDelete: false, arguments: new Dictionary<string, object?>
+                await DeclareQueueAsync(channel, RabbitMqTopology.RetryQueueName(queue, delayMs), RabbitMqTopology.QuorumQueueType, cancellationToken,
+                    new Dictionary<string, object?>
                     {
                         ["x-queue-type"] = "quorum",                    // replicated; required for at-least-once dead-lettering
                         ["x-dead-letter-strategy"] = "at-least-once",   // an expired message is not lost if the consumer queue's node is down
@@ -347,7 +401,7 @@ public sealed class RabbitMqTransport(
                         ["x-message-ttl"] = delayMs,
                         ["x-dead-letter-exchange"] = string.Empty,
                         ["x-dead-letter-routing-key"] = queue,
-                    }, cancellationToken: cancellationToken);
+                    }, waitQueue: true);
             await channel.BasicQosAsync(0, rabbitOptions.PrefetchCount, global: false, cancellationToken);
             if (endpoint.IsCommand)
                 logger.LogInformation("Topology created: command queue {Queue}; invalid queue {InvalidQueue}; error queue {ErrorQueue}",
@@ -357,6 +411,11 @@ public sealed class RabbitMqTransport(
                     "Topology created: queue {Queue} bound to {Exchange}; invalid queue {InvalidQueue}; error queue {ErrorQueue}",
                     queue, exchange, invalidQueue, errorQueue);
 
+            prepared.Add((channel, endpoint, queue, invalidQueue, errorQueue));
+        }
+
+        foreach (var (channel, endpoint, queue, invalidQueue, errorQueue) in prepared)
+        {
             var consumer = new AsyncEventingBasicConsumer(channel);
             consumer.ReceivedAsync += (_, delivery) => OnDeliveryAsync(channel, endpoint, queue, invalidQueue, errorQueue, delivery);
             var tag = await channel.BasicConsumeAsync(queue, autoAck: false, consumer, cancellationToken);

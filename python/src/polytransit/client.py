@@ -24,7 +24,7 @@ from .envelope import (
 )
 from .errors import (
     ContractValidationError, EndpointNotFoundError, InvalidMessageError, InvalidResponseError, PublishOutcomeUnknownError, PublishRejectedError, RequestFailedError,
-    RequestFailure, RequestTimeoutError, StartupError, TransportUnavailableError, UnroutableMessageError,
+    RequestFailure, RequestTimeoutError, StartupError, TopologyConflictError, TransportUnavailableError, UnroutableMessageError,
 )
 from .pipeline import ConsumerPipeline, Disposition, Handler, MessageContext, read_retry_count
 from .refresh import ContractStore, RefreshOutcome, RefreshResult
@@ -98,6 +98,8 @@ class Messaging:
         amqp_url: str,
         registry_token: RegistryToken = None,
         prefetch: int = 16,
+        queue_type: str = "classic",
+        contract_queue_types: dict[str, str] | None = None,
         max_consumer_attempts: int = 5,
         discard_on_failure: bool = False,
         startup_retry_timeout: float = 0.0,
@@ -119,6 +121,17 @@ class Messaging:
         self.application_name = application_name
         self._registry_url, self._amqp_url = registry_url, amqp_url
         self._registry_token = registry_token
+        # Queue policy (docs/topology.md): the type of the consumer, invalid and error queues; retry wait queues are always quorum.
+        if not topology.valid_prefetch(prefetch):
+            raise ValueError(f"prefetch must be an integer from 1 to 65535, not {prefetch!r}")
+        self._warned_overrides = False
+        self._queue_type, self._contract_queue_types = queue_type, dict(contract_queue_types or {})
+        for where, value in [("queue_type", queue_type), *((f"contract_queue_types[{c!r}]", t) for c, t in self._contract_queue_types.items())]:
+            if not topology.valid_queue_type(value):
+                raise ValueError(f"{where} {value!r} is not supported; use 'classic' or 'quorum'")
+        for contract in self._contract_queue_types:
+            if not isinstance(contract, str) or contract != contract.lower():
+                raise ValueError(f"contract_queue_types key {contract!r} must be the lower-case contract name")
         self._prefetch, self._max_attempts, self._discard = prefetch, max_consumer_attempts, discard_on_failure
         self._startup_retry, self._shutdown_timeout = startup_retry_timeout, shutdown_timeout
         # Delay before each retry, waited out inside the broker (docs/adr/001): initial * factor^(n-1), capped, optional jitter.
@@ -335,10 +348,14 @@ class Messaging:
             await self._channel.set_qos(prefetch_count=self._prefetch)
             for identity in self._publishes.values():
                 await self._channel.declare_exchange(topology.exchange_name(identity.name), aio_pika.ExchangeType.FANOUT, durable=True)
-            for identity, handler in self._consumes:
-                await self._start_consumer(identity, handler)
-            for identity, handler in self._commands:
-                await self._start_consumer(identity, handler, command=True)
+            self._warn_unused_queue_overrides()
+            # Declare every queue first, then start consuming: a conflicting queue fails startup before any handler can run.
+            declared = []
+            for command, group in ((False, self._consumes), (True, self._commands)):
+                for identity, handler in group:
+                    declared.append((identity, handler, await self._declare_consumer(identity, command)))
+            for identity, handler, queues in declared:
+                await self._start_consumer(identity, handler, queues)
             if self._requests:
                 await self._start_reply_consumer()
             if self._notify_handler is not None or self._refresh_on_notification:
@@ -436,21 +453,42 @@ class Messaging:
         except Exception:  # noqa: BLE001 - a failing handler must not break the listener
             log.exception("The contract notification handler failed for %s:%s", event.name, event.version)
 
-    async def _start_consumer(self, identity: ContractIdentity, handler: Handler, command: bool = False) -> None:
+    async def _declare_queue(self, name: str, queue_type: str, arguments: dict | None = None, wait_queue: bool = False):
+        """Declares a durable queue. A mismatch with an existing queue is a 406 from the broker, reported as TopologyConflictError; nothing is deleted or altered."""
+        assert self._channel is not None
+        try:
+            return await self._channel.declare_queue(name, durable=True, arguments=arguments or topology.queue_arguments(queue_type) or None)
+        except aio_pika.exceptions.ChannelPreconditionFailed as ex:
+            raise TopologyConflictError(name, queue_type, str(ex), wait_queue=wait_queue) from ex
+
+    def _warn_unused_queue_overrides(self) -> None:
+        if self._warned_overrides:
+            return
+        self._warned_overrides = True
+        used = {i.name for i, _ in self._consumes} | {i.name for i, _ in self._commands}
+        for contract in self._contract_queue_types.keys() - used:
+            log.warning("contract_queue_types has an entry for %r, which this application does not consume; the default queue type applies to its queues", contract)
+
+    async def _declare_consumer(self, identity: ContractIdentity, command: bool) -> tuple[str, dict]:
         assert self._channel is not None
         # A command handler consumes its own queue, bound to nothing: it never sees events of the same contract (docs/commands.md).
         queue_name = (topology.command_queue_name(self.application_name, identity.name) if command
                       else topology.queue_name(self.application_name, identity.name))
         queues = {}
+        queue_type = self._contract_queue_types.get(identity.name, self._queue_type)
         for q in (queue_name, topology.invalid_queue_name(queue_name), topology.error_queue_name(queue_name)):
-            queues[q] = await self._channel.declare_queue(q, durable=True)
+            queues[q] = await self._declare_queue(q, queue_type)
         if not command:
             exchange = await self._channel.declare_exchange(topology.exchange_name(identity.name), aio_pika.ExchangeType.FANOUT, durable=True)
             await queues[queue_name].bind(exchange, routing_key="")
         for delay_ms in self._schedule.tiers():   # one uniform-TTL wait queue per delay; expiry dead-letters back to the consumer queue
-            await self._channel.declare_queue(topology.retry_queue_name(queue_name, delay_ms), durable=True, arguments={
+            await self._declare_queue(topology.retry_queue_name(queue_name, delay_ms), "quorum", {
                 "x-queue-type": "quorum", "x-dead-letter-strategy": "at-least-once", "x-overflow": "reject-publish",
-                "x-message-ttl": delay_ms, "x-dead-letter-exchange": "", "x-dead-letter-routing-key": queue_name})
+                "x-message-ttl": delay_ms, "x-dead-letter-exchange": "", "x-dead-letter-routing-key": queue_name}, wait_queue=True)
+        return queue_name, queues
+
+    async def _start_consumer(self, identity: ContractIdentity, handler: Handler, declared: tuple[str, dict]) -> None:
+        queue_name, queues = declared
         pipeline = ConsumerPipeline(self._store.items[identity], handler, self._max_attempts, self._discard, self._inbox, queue_name,
                                     accepted=_Accepted(self._store, self._accepts.get(identity.name, []), self._nudge) if self._accepts.get(identity.name) else None,
                                     tracing=self._tracing)
