@@ -52,6 +52,8 @@ services:
       # Production. For anything shared use Auth__Mode=Jwt (docs/registry-security.md).
       ASPNETCORE_ENVIRONMENT: Development
       Auth__Mode: Disabled
+      # The optional contract catalog page: http://localhost:5050/catalog/ (docs/catalog.md). Off unless set.
+      Catalog__Enabled: "true"
       # Announce published contracts on the broker's control exchange (docs/contract-notifications.md). Best effort: the registry
       # starts and registers contracts whether or not the broker is up.
       Notifications__AmqpUrl: amqp://guest:guest@rabbitmq:5672/

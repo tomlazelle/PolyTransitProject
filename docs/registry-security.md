@@ -32,7 +32,7 @@ Scopes come from the `scope` claim (space-separated, as OAuth 2 defines it; `scp
 
 | Scope | Allows |
 | --- | --- |
-| `contracts:read` | `GET /contracts`, `GET /contracts/{name}/{version}`, `POST /contracts/{name}/compatibility` |
+| `contracts:read` | `GET /contracts`, `GET /contracts/{name}/{version}`, `GET /contracts/{name}/{version}/example`, `GET /contracts/{name}/changes`, `POST /contracts/{name}/compatibility` |
 | `contracts:publish` | `POST /contracts` (including `?dryRun=true`). Does **not** imply read |
 | `contracts:manage` | Everything, in every namespace |
 
@@ -46,6 +46,7 @@ namespaces. Contract versions stay immutable for everyone.
 | No token, malformed, expired, wrong signature or wrong audience | `401` with `WWW-Authenticate: Bearer` |
 | Valid token, missing scope or namespace | `403` with `{"code": "forbidden", ...}` |
 | `GET /health` | always anonymous |
+| `/catalog/` static files (only when `Catalog:Enabled`) | anonymous: they contain no data; the data they request is authorized per request ([catalog.md](catalog.md)) |
 
 The decision table is in [`conformance/registry-auth/decisions.json`](../conformance/registry-auth/decisions.json), which the
 registry's tests run.

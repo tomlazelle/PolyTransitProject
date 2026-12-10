@@ -125,6 +125,9 @@ public sealed class ContractService(
     public Task<IReadOnlyCollection<ContractDefinition>> GetAllAsync(CancellationToken ct) =>
         repository.GetAllAsync(ct);
 
+    public Task<IReadOnlyCollection<ContractDefinition>> GetVersionsAsync(string name, CancellationToken ct) =>
+        repository.GetByNameAsync(name, ct);
+
     /// <summary>Non-mutating: compares a candidate schema with a published version (default: the latest).</summary>
     public async Task<(CompatibilityReport? Report, IReadOnlyCollection<string> Errors, bool NotFound)> CheckCompatibilityAsync(
         string name, JsonElement? candidate, string? against, CompatibilityMode? mode, CancellationToken ct,

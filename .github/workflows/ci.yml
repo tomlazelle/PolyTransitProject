@@ -25,6 +25,8 @@ jobs:
         run: dotnet build dotnet/PolyTransit.slnx --configuration Release
       - name: Test (unit, registry, conformance, integration with Testcontainers)
         run: dotnet test dotnet/PolyTransit.slnx --configuration Release --no-build
+      - name: Catalog UI script tests (node's built-in runner)
+        run: node --test "dotnet/tests/PolyTransit.ContractRegistry.Tests/ui/*.test.mjs"
       - name: Pack (verifies the four packages build)
         run: dotnet pack dotnet/PolyTransit.slnx --configuration Release --no-build --output artifacts
 
@@ -80,6 +82,12 @@ jobs:
           dotnet-version: 10.0.x
       - name: Cross-language interop matrix (3 producers x 3 consumers)
         run: python interop/run.py
+      - name: Contract catalog in a real browser (Playwright, chromium)
+        working-directory: e2e/catalog
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+          npx playwright test
       - name: Benchmark harness (tests, percentile self-test, small smoke run of all 3 SDKs)
         run: |
           dotnet build dotnet/samples/Bench.Cli --configuration Release

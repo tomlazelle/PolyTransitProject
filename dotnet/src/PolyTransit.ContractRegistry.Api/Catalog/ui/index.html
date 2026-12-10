@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>PolyTransit contract catalog</title>
+  <link rel="stylesheet" href="catalog.css">
+</head>
+<body>
+  <header>
+    <h1>Contract catalog</h1>
+    <div class="search">
+      <input id="q" type="search" placeholder="Search names, versions, fields" autocomplete="off" aria-label="Search contracts">
+      <label><input id="inSchema" type="checkbox" checked> include schema text</label>
+    </div>
+    <div class="auth">
+      <span id="authState" role="status"></span>
+      <button id="authButton" type="button">Token</button>
+    </div>
+  </header>
+
+  <form id="tokenForm" class="token" hidden>
+    <label for="token">Bearer token (kept in this page's memory only; never stored, logged or put in the address)</label>
+    <input id="token" type="password" autocomplete="off" spellcheck="false">
+    <button type="submit">Use token</button>
+    <button id="tokenClear" type="button">Forget token</button>
+  </form>
+
+  <main>
+    <nav id="list" aria-label="Contracts"></nav>
+    <section id="detail" aria-live="polite">
+      <p class="hint">Choose a contract on the left.</p>
+    </section>
+  </main>
+  <script src="catalog.js"></script>
+</body>
+</html>

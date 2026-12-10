@@ -51,6 +51,8 @@ docker compose logs -f sample-consumer
 curl -H 'content-type: application/json' -d '{"total":-5}' http://localhost:5051/orders
 ```
 
+The registry also serves an optional contract catalog at <http://localhost:5050/catalog/> ([docs/catalog.md](docs/catalog.md)): search contracts, read schemas, copy examples, see what changed between versions.
+
 Canonical schemas in [`contracts/`](contracts) are seeded into the registry at startup. Re-running is idempotent;
 changing an already-registered version fails loudly (versions are immutable, so add a new version file instead).
 
@@ -195,6 +197,7 @@ One repository, one language-neutral core, one folder per language SDK. `contrac
 | `contracts/` | Canonical JSON Schemas (`<domain>/<name>/<version>.json`), the source of truth for every language |
 | `docs/quickstart/` | Short define / publish / consume examples for .NET, Python and TypeScript |
 | `docs/protocol.md` | The language-neutral wire protocol |
+| `docs/catalog.md` | The optional contract catalog page in the registry: browse, search, examples, version changes; security model |
 | `docs/compatibility.md` | Compatibility modes, the check API and enforcement in the registry |
 | `docs/contract-notifications.md` | Registry announcements of new contract versions and how instances subscribe |
 | `docs/commands.md` | Point-to-point commands to a named endpoint: addressing, `send` vs `publish`, competing workers, missing endpoints |
@@ -258,7 +261,7 @@ One repository, one language-neutral core, one folder per language SDK. `contrac
 ## Not implemented (by design, see the spec's non-goals)
 
 Transports other than RabbitMQ, SDKs for further languages (Java, Go), sagas, scheduling,
-code generation, registry UI, automatic contract refresh (the architecture leaves room: a
+code generation, automatic contract refresh (the architecture leaves room: a
 refresh would build a new validator and swap the cache atomically), OpenTelemetry. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 Known limits: a poison message that always throws ends in
