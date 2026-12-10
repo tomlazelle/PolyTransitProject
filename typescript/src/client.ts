@@ -295,7 +295,7 @@ export class Messaging {
 
   /** True while started and the broker connection is up (use for readiness probes). */
   get isReady(): boolean {
-    return this.started && this.connected && !this.stopping;
+    return this.started && this.connected && !this.stopping && this.topologyConflict === undefined;
   }
 
   // -- lifecycle -------------------------------------------------------------------------------------------
@@ -391,12 +391,13 @@ export class Messaging {
     this.consumerTags.length = 0;
     this.warnUnusedQueueOverrides();
     // Declare every queue first, then start consuming: a conflicting queue fails startup before any handler can run.
-    const plan: { identity: ContractIdentity; handler: Handler; command: boolean; queue: string }[] = [];
-    for (const { identity, handler } of this.cons) plan.push({ identity, handler, command: false, queue: await this.declareConsumer(ch, identity, false) });
-    for (const { identity, handler } of this.commandHandlers) plan.push({ identity, handler, command: true, queue: await this.declareConsumer(ch, identity, true) });
+    const plan: { identity: ContractIdentity; handler: Handler; queue: string }[] = [];
+    for (const { identity, handler } of this.cons) plan.push({ identity, handler, queue: await this.declareConsumer(ch, identity, false) });
+    for (const { identity, handler } of this.commandHandlers) plan.push({ identity, handler, queue: await this.declareConsumer(ch, identity, true) });
     for (const p of plan) await this.startConsumer(ch, p.identity, p.handler, p.queue);
     if (this.requestsMap.size) await this.startReplyConsumer(ch);
     this.channel = ch;
+    this.topologyConflict = undefined;
     if (this.notifyHandler || this.o.refreshOnNotification) {
       await this.startNotifications(model as any);
       const resync = this.notifyResync;
@@ -499,6 +500,8 @@ export class Messaging {
   }
 
   private warnedOverrides = false;
+  /** Set when queues could not be restored after a reconnect because of a conflict; makes isReady false until a restart. */
+  private topologyConflict: TopologyConflictError | undefined;
   private readonly schedule: RetrySchedule;
   private readonly inboxGuard: InboxGuard | undefined;
 
@@ -511,7 +514,10 @@ export class Messaging {
       if ((ex as { code?: number }).code === 406) {
         const conflict = new TopologyConflictError(name, queueType, (ex as Error).message, args !== undefined, { cause: ex });
         // After startup this runs on a reconnect, where nothing awaits it: say so loudly instead of leaving only generic connection warnings.
-        if (this.started) this.log.error(`Topology conflict while restoring queues after a reconnect: ${conflict.message}`);
+        if (this.started) {
+          this.topologyConflict = conflict;
+          this.log.error(`Topology conflict while restoring queues after a reconnect: ${conflict.message}`);
+        }
         throw conflict;
       }
       throw ex;

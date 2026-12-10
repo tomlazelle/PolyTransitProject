@@ -327,7 +327,7 @@ public sealed class RabbitMqTransport(
             var message = waitQueue
                 ? $"Retry wait queue '{queue}' already exists with different settings than PolyTransit declares ({broker}). PolyTransit never deletes or changes an existing queue; " +
                   "once the wait queue is empty, delete it yourself and restart (see docs/topology.md)."
-                : $"Queue '{queue}' already exists with settings that differ from the configured '{queueType}' queue policy ({broker}). " +
+                : $"Queue '{queue}' already exists with settings that differ from what the configured '{queueType}' queue policy declares (a different queue type or other arguments: {broker}). " +
                   "PolyTransit never deletes or changes an existing queue. Either configure the queue type it already has, or migrate the queue yourself " +
                   "(create a new queue, shovel the messages across, then delete the old one); see docs/topology.md.";
             throw new TopologyConflictException(queue, queueType, message, ex);
@@ -337,7 +337,7 @@ public sealed class RabbitMqTransport(
     public async Task StartConsumingAsync(IReadOnlyCollection<ConsumerEndpoint> endpoints, CancellationToken cancellationToken)
     {
         rabbitOptions.Validate();
-        foreach (var unknown in rabbitOptions.ContractQueueTypes.Keys.Where(k => endpoints.All(e => !string.Equals(e.Contract.Name, k, StringComparison.OrdinalIgnoreCase))))
+        foreach (var unknown in rabbitOptions.ContractQueueTypes.Keys.Where(k => endpoints.All(e => e.Contract.Name != k)))
             logger.LogWarning("RabbitMqOptions.ContractQueueTypes has an entry for '{Contract}', which this application does not consume; the default queue type applies to its queues", unknown);
         _retrySchedule = messagingOptions.CreateRetrySchedule();   // validates the retry settings before anything starts
         try
@@ -348,9 +348,11 @@ public sealed class RabbitMqTransport(
         {
             // All-or-nothing: close every channel opened so far (a bounded wait, so a dead connection cannot mask the original error).
             using var bound = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-            foreach (var channel in _consumers.Select(c => c.Channel).Concat(_preparedChannels))
+            foreach (var channel in _consumers.Select(c => c.Channel).Concat(_preparedChannels).Distinct())
             {
-                try { await channel.CloseAsync(bound.Token); } catch { /* already closed (a 406 closes its channel) or the connection is gone */ }
+                try { await channel.CloseAsync(bound.Token); }
+                catch (Exception ex) { logger.LogDebug(ex, "Ignoring an error while closing a channel after failed startup (a 406 has already closed its channel)"); }
+                finally { channel.Dispose(); }
             }
             _consumers.Clear();
             _preparedChannels.Clear();

@@ -39,7 +39,7 @@ Checked at construction (Python, TypeScript) or when `UseRabbitMq` is configured
 * **.NET `ConsumerConcurrency`**: at least 1 and not more than `PrefetchCount`.
 * **Queue type** and every per-contract override: `classic` or `quorum`.
 
-**Upgrade note.** Earlier versions accepted a prefetch of 0 (unlimited), values above 65535 (silently wrapped or rejected by the broker) and, in .NET, a
+**Upgrade note.** In .NET a `RabbitMq:Port` (or prefetch/concurrency) value from configuration that cannot be parsed used to be ignored and now throws at `UseRabbitMq`. Earlier versions accepted a prefetch of 0 (unlimited), values above 65535 (silently wrapped or rejected by the broker) and, in .NET, a
 `ConsumerConcurrency` above `PrefetchCount`. These now fail at startup with a clear message. Set `PrefetchCount` at least as high as `ConsumerConcurrency`.
 An override for a contract the application does not consume is not an error, but logs a warning at startup of a consuming application (it usually means a typo).
 
@@ -61,6 +61,13 @@ Either configure the type the queue already has, or migrate it:
 2. Declare the new queue under a temporary name with the target type and copy messages across (the RabbitMQ shovel plugin, or a one-off consumer).
 3. Delete the old queue, create the queue under the real name with the target type, and shovel back.
 4. Start the application with the new policy.
+
+**In .NET the conflict arrives wrapped:** host startup throws `MessagingInitializationException` and the `TopologyConflictException` is its `InnerException`
+(Python and TypeScript throw `TopologyConflictError` directly, a `StartupError`). Override keys are exact, case-sensitive contract names in every SDK.
+
+**After a reconnect.** Queues are declared again whenever the connection is re-established. If someone has recreated a queue with a different type while the
+application runs, that re-declaration conflicts too: the TypeScript client reports `isReady === false` and logs the conflict at error level (.NET and Python surface it through their own reconnect
+logging), and none of them touch the queue. Restart it with a matching policy.
 
 Commands and events use different queue names for the same contract, so they can be migrated independently.
 

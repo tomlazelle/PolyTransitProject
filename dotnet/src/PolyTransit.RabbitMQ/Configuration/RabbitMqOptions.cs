@@ -20,7 +20,7 @@ public sealed class RabbitMqOptions
     public string QueueType { get; set; } = "classic";
 
     /// <summary>Per-contract overrides of <see cref="QueueType"/>, keyed by contract name (for example <c>orders.order-submitted</c>).</summary>
-    public Dictionary<string, string> ContractQueueTypes { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, string> ContractQueueTypes { get; set; } = new();
 
     /// <summary>The queue type used for <paramref name="contractName"/>.</summary>
     public string QueueTypeFor(string contractName) => ContractQueueTypes.TryGetValue(contractName, out var t) ? t : QueueType;
@@ -43,12 +43,13 @@ public sealed class RabbitMqOptions
             ConsumerConcurrency = ushort.TryParse(concurrency, out var c) ? c : throw new ArgumentException($"RabbitMq:ConsumerConcurrency '{concurrency}' must be a positive integer.");
         if (section["QueueType"] is { Length: > 0 } queueType) QueueType = queueType;
         foreach (var child in section.GetSection("ContractQueueTypes").GetChildren())
-            if (child.Value is { Length: > 0 } type) ContractQueueTypes[child.Key] = type;
+            if (child.Value is { Length: > 0 } type) ContractQueueTypes[child.Key.ToLowerInvariant()] = type;   // contract names are lower case; environment variables arrive upper-cased
     }
 
     /// <summary>Throws <see cref="ArgumentException"/> for settings that cannot work. Called before any queue is declared.</summary>
     public void Validate()
     {
+        if (ContractQueueTypes is null) throw new ArgumentException("RabbitMqOptions.ContractQueueTypes must not be null.");
         if (PrefetchCount < 1) throw new ArgumentException("RabbitMqOptions.PrefetchCount must be at least 1 (0 would mean unlimited in AMQP).");
         if (ConsumerConcurrency < 1) throw new ArgumentException("RabbitMqOptions.ConsumerConcurrency must be at least 1.");
         if (ConsumerConcurrency > PrefetchCount)

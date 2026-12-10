@@ -124,6 +124,7 @@ class Messaging:
         # Queue policy (docs/topology.md): the type of the consumer, invalid and error queues; retry wait queues are always quorum.
         if not topology.valid_prefetch(prefetch):
             raise ValueError(f"prefetch must be an integer from 1 to 65535, not {prefetch!r}")
+        self._warned_overrides = False
         self._queue_type, self._contract_queue_types = queue_type, dict(contract_queue_types or {})
         for where, value in [("queue_type", queue_type), *((f"contract_queue_types[{c!r}]", t) for c, t in self._contract_queue_types.items())]:
             if not topology.valid_queue_type(value):
@@ -346,10 +347,12 @@ class Messaging:
                 await self._channel.declare_exchange(topology.exchange_name(identity.name), aio_pika.ExchangeType.FANOUT, durable=True)
             self._warn_unused_queue_overrides()
             # Declare every queue first, then start consuming: a conflicting queue fails startup before any handler can run.
-            declared = [(i, h, c, await self._declare_consumer(i, c))
-                        for c, group in ((False, self._consumes), (True, self._commands)) for i, h in group]
-            for identity, handler, command, queues in declared:
-                await self._start_consumer(identity, handler, queues, command)
+            declared = []
+            for command, group in ((False, self._consumes), (True, self._commands)):
+                for identity, handler in group:
+                    declared.append((identity, handler, await self._declare_consumer(identity, command)))
+            for identity, handler, queues in declared:
+                await self._start_consumer(identity, handler, queues)
             if self._requests:
                 await self._start_reply_consumer()
             if self._notify_handler is not None or self._refresh_on_notification:
@@ -456,6 +459,9 @@ class Messaging:
             raise TopologyConflictError(name, queue_type, str(ex), wait_queue=arguments is not None) from ex
 
     def _warn_unused_queue_overrides(self) -> None:
+        if self._warned_overrides:
+            return
+        self._warned_overrides = True
         used = {i.name for i, _ in self._consumes} | {i.name for i, _ in self._commands}
         for contract in self._contract_queue_types.keys() - used:
             log.warning("contract_queue_types has an entry for %r, which this application does not consume; the default queue type applies to its queues", contract)
@@ -478,7 +484,7 @@ class Messaging:
                 "x-message-ttl": delay_ms, "x-dead-letter-exchange": "", "x-dead-letter-routing-key": queue_name})
         return queue_name, queues
 
-    async def _start_consumer(self, identity: ContractIdentity, handler: Handler, declared: tuple[str, dict], command: bool = False) -> None:
+    async def _start_consumer(self, identity: ContractIdentity, handler: Handler, declared: tuple[str, dict]) -> None:
         queue_name, queues = declared
         pipeline = ConsumerPipeline(self._store.items[identity], handler, self._max_attempts, self._discard, self._inbox, queue_name,
                                     accepted=_Accepted(self._store, self._accepts.get(identity.name, []), self._nudge) if self._accepts.get(identity.name) else None,
