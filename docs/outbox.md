@@ -1,0 +1,81 @@
+# Transactional outbox (.NET, PostgreSQL)
+
+A service that changes its database and then publishes can crash between the two, or find the broker down: the change committed and the
+message is lost. The outbox stores the message **in the same local transaction as the change**; a background dispatcher publishes
+committed messages afterwards and retries until the broker confirms. The decision record is [ADR 004](adr/004-transactional-outbox.md).
+
+> **What this is and is not.** Atomic: your business rows and the outbox row, because they share one PostgreSQL transaction. Not atomic:
+> the database and the broker. The guarantee is **at-least-once**: a committed change eventually produces its message, possibly more than
+> once. The wire message is identical to a normal `publish` / `send`; no other SDK needs to change.
+
+## Use
+
+```csharp
+services.AddMessaging(o =>
+{
+    o.ApplicationName = "orders";
+    o.AddPublisher<OrderSubmitted>();                       // the same registration as publishing directly
+    o.UseOutboxPostgres(connectionString);                   // creates the table on first use; configure with a second argument
+});
+
+// in your code, inside YOUR transaction on the SAME database:
+await using var tx = await connection.BeginTransactionAsync();
+// ... your business writes using tx ...
+await outbox.EnqueueAsync(tx, new OrderSubmitted(orderId, total, now),
+    new OutboxEnqueueOptions { OrderingKey = $"order-{orderId}" });
+await tx.CommitAsync();                                      // both exist, or neither does
+```
+
+`IPostgresOutbox.EnqueueAsync` (events) and `EnqueueSendAsync(tx, endpoint, command)` ([commands](commands.md)) run the normal publish pipeline up to the
+transport: the type must be registered, the payload is validated against its contract (a bad message fails *your* transaction), and the envelope,
+correlation and trace headers are built and stored exactly as they will go on the wire. Entity Framework users pass `dbContext.Database.CurrentTransaction.GetDbTransaction()`
+(an `NpgsqlTransaction`). The outbox table must be in the same database as the business data, or there is no atomicity.
+
+## Dispatching
+
+The hosted `OutboxDispatcher` repeats: **claim** a bounded batch (`BatchSize`, default 50) of due rows under a **lease** (`Lease`, default 1 minute),
+**publish** each with its stored message id (the broker confirm is success), **record** the result. Any number of application instances can run it:
+rows are claimed with `FOR UPDATE SKIP LOCKED`, so an instance never sees a row another holds.
+
+| Event | What happens |
+| --- | --- |
+| Broker confirms | Row becomes `sent` |
+| Publish fails (broker down, nack, unknown outcome, command endpoint not found) | Next attempt after an exponential delay (`RetryInitialDelay` 1 s, factor 2, up to `RetryMaxDelay` 5 min) |
+| `MaxAttempts` (default 10) reached | Row becomes **poison** (`failed`): kept, never retried automatically, logged as an error |
+| Dispatcher crashes mid-batch | Its rows are reclaimed once the lease expires. The crashed attempt counts, so a record that keeps killing its dispatcher ends as poison |
+| Crash after the confirm, before "sent" is recorded | The row is published again. This is the at-least-once duplicate |
+| Shutdown mid-round | Unattempted rows are released without counting an attempt; a row whose publish was in flight keeps its attempt counted (its outcome is unknown) |
+| Database error while recording a result | The rest of the batch is released at once (not held for the lease); the row whose result was lost is published again after its lease |
+| Batch outlasts half the lease | The dispatcher stops publishing and releases the rest, so a slow broker cannot make rows expire while still queued in the batch. A result recorded after the claim was lost is logged as a warning |
+
+Every attempt of a row publishes the **same `messageId`**. After an ambiguous confirm the retry is indistinguishable from the original, which is exactly
+what the consumer [inbox](idempotency.md) (deduplication by `messageId`) is for; use both for effectively-once processing.
+
+## Ordering, honestly
+
+* No ordering key: **no ordering guarantee** (several dispatchers, retries and backoff reorder messages).
+* With `OrderingKey`: messages of one key are published **one at a time, in order of their rows' sequence numbers**. A later row waits while an earlier row
+  of its key is pending (waiting for a retry, or in flight) or failed. Different keys never wait for each other. The cost is throughput: one message per key per round.
+* A **poison message blocks its key** until an operator requeues or discards it.
+* The order is the order of the identity sequence. `Enqueue` takes a per-key transaction-scoped advisory lock, so writers of one key serialize until they
+  commit and commit order equals sequence order (a second transaction for the same key waits for the first to finish).
+
+## Operating it
+
+| Task | How |
+| --- | --- |
+| Look at poison rows | `SELECT message_id, contract, attempts, last_error, failed_at FROM polytransit_outbox WHERE state = 'failed'` |
+| Retry a poison message | `IOutboxStore.RequeueFailedAsync(messageId)` (attempts reset) |
+| Drop a poison message (and unblock its key) | `IOutboxStore.DiscardFailedAsync(messageId)` |
+| Backlog | `SELECT count(*), min(created_at) FROM polytransit_outbox WHERE state = 'pending'` |
+| Retention | Sent rows are deleted after `Retention` (7 days) by the dispatcher, checked every `PurgeInterval` (1 hour) |
+
+The schema is [outbox-postgres.sql](outbox-postgres.sql) (also created by the library unless you pass `createSchema: false`). The database clock decides leases and
+due times, so application hosts need no synchronised clocks.
+
+Choose `Lease` well above the broker confirm timeout: a publish that outlives its lease can be published twice. Options are validated at startup (`MaxAttempts` ≥ 1, `Lease` > 0, `BatchSize` ≥ 1). Concurrent first-use schema creation is serialized with an advisory lock; production deployments should still run the SQL as a migration and pass `createSchema: false`. The table grows while the broker is down.
+
+## Not included
+
+Exactly-once publishing, a global order, LISTEN/NOTIFY wake-ups (the dispatcher polls every `PollInterval`, default 1 s, and runs back-to-back while there is work),
+and Python/TypeScript outboxes (PT-303 is .NET-only). `IOutboxStore` is the extension point for other databases.

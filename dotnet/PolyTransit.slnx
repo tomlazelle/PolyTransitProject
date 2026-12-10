@@ -14,6 +14,7 @@
     <Project Path="src/PolyTransit.ContractCli/PolyTransit.ContractCli.csproj" />
     <Project Path="src/PolyTransit.Client/PolyTransit.Client.csproj" />
     <Project Path="src/PolyTransit.Inbox.Postgres/PolyTransit.Inbox.Postgres.csproj" />
+    <Project Path="src/PolyTransit.Outbox.Postgres/PolyTransit.Outbox.Postgres.csproj" />
     <Project Path="src/PolyTransit.ContractRegistry.Api/PolyTransit.ContractRegistry.Api.csproj" />
     <Project Path="src/PolyTransit.ContractRegistry.Client/PolyTransit.ContractRegistry.Client.csproj" />
     <Project Path="src/PolyTransit.RabbitMQ/PolyTransit.RabbitMQ.csproj" />

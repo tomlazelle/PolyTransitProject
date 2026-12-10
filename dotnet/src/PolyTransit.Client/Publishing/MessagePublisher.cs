@@ -67,67 +67,51 @@ public sealed class MessagePublisher(
         await SendCoreAsync(command, contract, endpoint, publishOptions, cancellationToken);
     }
 
-    /// <summary>The shared pipeline: serialize, validate locally, envelope, headers, transport. <paramref name="endpoint"/> set means a command.</summary>
+    /// <summary>
+    /// Runs the publish pipeline up to, but not including, the transport: validate the type is registered, serialize, validate against the contract,
+    /// build the envelope and the headers (correlation, trace context). Used by the outbox, which stores the result instead of sending it
+    /// (docs/outbox.md). <paramref name="endpoint"/> set means a command.
+    /// </summary>
+    public PreparedMessage Prepare<T>(T message, string? endpoint = null, PublishOptions? publishOptions = null)
+    {
+        ArgumentNullException.ThrowIfNull(message);
+        var type = typeof(T);
+        if (runtime.State != MessagingRuntimeState.Ready)
+            throw new InvalidOperationException($"Cannot enqueue {type.FullName}: messaging runtime is {runtime.State}, not Ready.");
+        ContractIdentity contract;
+        if (endpoint is null)
+        {
+            if (!options.Publishers.Contains(type) || !runtime.TypeContracts.TryGetValue(type, out contract!))
+                throw new InvalidOperationException($"{type.FullName} is not registered as a published message. Call AddPublisher<{type.Name}>() in AddMessaging.");
+        }
+        else
+        {
+            CommandEndpoints.Validate(endpoint);
+            if (!options.CommandSenders.Contains(type) || !runtime.TypeContracts.TryGetValue(type, out contract!))
+                throw new InvalidOperationException($"{type.FullName} is not registered as a command that can be sent. Call AddCommandSender<{type.Name}>() in AddMessaging.");
+        }
+        var isCommand = endpoint is not null;
+        using var span = MessagingTelemetry.StartPublish(options.Tracing, contract, isCommand ? CommandEndpoints.QueueName(endpoint!, contract.Name) : RabbitExchange(contract.Name), isCommand);
+        try { return Build(message, contract, endpoint, publishOptions ?? new PublishOptions(), null, null, span); }
+        catch (Exception ex) { MessagingTelemetry.Fail(span, ex); throw; }
+    }
+
+    /// <summary>The shared pipeline: build, then the transport. <paramref name="endpoint"/> set means a command.</summary>
     internal async Task SendCoreAsync<T>(
         T message, ContractIdentity contract, string? endpoint, PublishOptions publishOptions, CancellationToken cancellationToken,
         Guid? messageId = null, IReadOnlyDictionary<string, string>? extraHeaders = null, TimeSpan? expiration = null)
     {
-        var type = typeof(T);
         var isCommand = endpoint is not null;
         var tracing = options.Tracing;
         using var span = MessagingTelemetry.StartPublish(tracing, contract, isCommand ? PolyTransit.Publishing.CommandEndpoints.QueueName(endpoint!, contract.Name) : RabbitExchange(contract.Name), isCommand);
         try
         {
-            // Serialize to canonical JSON, then validate exactly those bytes against the cached contract.
-            var payload = serializer.Serialize(message);
-            var result = runtime.Contracts.Get(contract).Validator.Validate(payload);
-            if (!result.IsValid)
-            {
-                logger.LogWarning("Contract validation failed for {Contract} ({ErrorCount} error(s)); message not published",
-                    contract, result.Errors.Count);
-                throw new ContractValidationException(contract, type.FullName, result.Errors);
-            }
-
-            var (correlationId, causationId) = CorrelationRules.Resolve(
-                MessageScope.Current, publishOptions.CorrelationId, publishOptions.CausationId);
-
-            using var payloadDocument = JsonDocument.Parse(payload);
-            var envelope = new MessageEnvelope
-            {
-                MessageId = messageId ?? Guid.NewGuid(),
-                MessageType = contract.Name,
-                ContractVersion = contract.Version,
-                Timestamp = _time.GetUtcNow(),
-                CorrelationId = correlationId,
-                CausationId = causationId,
-                Source = options.ApplicationName!,
-                Payload = payloadDocument.RootElement.Clone(),
-            };
-            MessagingTelemetry.DescribePublish(span, envelope.MessageId, correlationId, causationId);
-
-            var headers = new Dictionary<string, string>
-            {
-                [MessageHeaders.MessageId] = envelope.MessageId.ToString(),
-                [MessageHeaders.MessageType] = envelope.MessageType,
-                [MessageHeaders.ContractVersion] = envelope.ContractVersion,
-                [MessageHeaders.ProtocolVersion] = MessageEnvelope.ProtocolVersion.ToString(),
-                [MessageHeaders.Source] = envelope.Source,
-            };
-            if (envelope.CorrelationId is not null) headers[MessageHeaders.CorrelationId] = envelope.CorrelationId;
-            if (envelope.CausationId is not null) headers[MessageHeaders.CausationId] = envelope.CausationId;
-            if (isCommand)
-            {
-                headers[MessageHeaders.MessageKind] = MessageHeaders.CommandKind;
-                headers[MessageHeaders.Endpoint] = endpoint!;
-            }
-            if (extraHeaders is not null) foreach (var (key, value) in extraHeaders) headers[key] = value;
-            MessagingTelemetry.Inject(tracing, span, headers);
-
+            var prepared = Build(message, contract, endpoint, publishOptions, messageId, extraHeaders, span);
             await transport.PublishAsync(
-                new OutboundTransportMessage(contract.Name, serializer.Serialize(envelope), headers, endpoint, expiration), cancellationToken);
+                new OutboundTransportMessage(contract.Name, prepared.Body, prepared.Headers, endpoint, expiration), cancellationToken);
 
-            if (isCommand) logger.LogInformation("Sent command {MessageId} for contract {Contract} to endpoint {Endpoint}", envelope.MessageId, contract, endpoint);
-            else logger.LogInformation("Published message {MessageId} for contract {Contract}", envelope.MessageId, contract);
+            if (isCommand) logger.LogInformation("Sent command {MessageId} for contract {Contract} to endpoint {Endpoint}", prepared.MessageId, contract, endpoint);
+            else logger.LogInformation("Published message {MessageId} for contract {Contract}", prepared.MessageId, contract);
         }
         catch (Exception ex)
         {
@@ -136,5 +120,61 @@ public sealed class MessagePublisher(
         }
     }
 
+    private PreparedMessage Build<T>(
+        T message, ContractIdentity contract, string? endpoint, PublishOptions publishOptions, Guid? messageId,
+        IReadOnlyDictionary<string, string>? extraHeaders, System.Diagnostics.Activity? span)
+    {
+        var type = typeof(T);
+        // Serialize to canonical JSON, then validate exactly those bytes against the cached contract.
+        var payload = serializer.Serialize(message);
+        var result = runtime.Contracts.Get(contract).Validator.Validate(payload);
+        if (!result.IsValid)
+        {
+            logger.LogWarning("Contract validation failed for {Contract} ({ErrorCount} error(s)); message not published",
+                contract, result.Errors.Count);
+            throw new ContractValidationException(contract, type.FullName, result.Errors);
+        }
+
+        var (correlationId, causationId) = CorrelationRules.Resolve(
+            MessageScope.Current, publishOptions.CorrelationId, publishOptions.CausationId);
+
+        using var payloadDocument = JsonDocument.Parse(payload);
+        var envelope = new MessageEnvelope
+        {
+            MessageId = messageId ?? Guid.NewGuid(),
+            MessageType = contract.Name,
+            ContractVersion = contract.Version,
+            Timestamp = _time.GetUtcNow(),
+            CorrelationId = correlationId,
+            CausationId = causationId,
+            Source = options.ApplicationName!,
+            Payload = payloadDocument.RootElement.Clone(),
+        };
+        MessagingTelemetry.DescribePublish(span, envelope.MessageId, correlationId, causationId);
+
+        var headers = new Dictionary<string, string>
+        {
+            [MessageHeaders.MessageId] = envelope.MessageId.ToString(),
+            [MessageHeaders.MessageType] = envelope.MessageType,
+            [MessageHeaders.ContractVersion] = envelope.ContractVersion,
+            [MessageHeaders.ProtocolVersion] = MessageEnvelope.ProtocolVersion.ToString(),
+            [MessageHeaders.Source] = envelope.Source,
+        };
+        if (envelope.CorrelationId is not null) headers[MessageHeaders.CorrelationId] = envelope.CorrelationId;
+        if (envelope.CausationId is not null) headers[MessageHeaders.CausationId] = envelope.CausationId;
+        if (endpoint is not null)
+        {
+            headers[MessageHeaders.MessageKind] = MessageHeaders.CommandKind;
+            headers[MessageHeaders.Endpoint] = endpoint;
+        }
+        if (extraHeaders is not null) foreach (var (key, value) in extraHeaders) headers[key] = value;
+        MessagingTelemetry.Inject(options.Tracing, span, headers);
+
+        return new PreparedMessage(envelope.MessageId, contract.Name, endpoint, serializer.Serialize(envelope), headers);
+    }
+
     private static string RabbitExchange(string contractName) => $"message.{contractName}";
 }
+
+/// <summary>A message ready for the transport: the envelope exactly as it goes on the wire, and its headers (docs/outbox.md).</summary>
+public sealed record PreparedMessage(Guid MessageId, string Contract, string? Endpoint, ReadOnlyMemory<byte> Body, IReadOnlyDictionary<string, string> Headers);

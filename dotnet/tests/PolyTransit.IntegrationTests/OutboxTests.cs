@@ -1,0 +1,482 @@
+using System.Collections.Concurrent;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
+using Npgsql;
+using PolyTransit.Client.Configuration;
+using PolyTransit.Client.Outbox;
+using PolyTransit.Contracts;
+using PolyTransit.Outbox;
+using PolyTransit.Outbox.Postgres;
+using PolyTransit.Transport;
+using Sample.Contracts;
+
+namespace PolyTransit.IntegrationTests;
+
+/// <summary>A transport that records what the dispatcher hands it and can be told to fail.</summary>
+public sealed class RecordingTransport : IMessageTransport
+{
+    public ConcurrentQueue<OutboundTransportMessage> Sent { get; } = new();
+    public Func<OutboundTransportMessage, int, Exception?> Fail { get; set; } = (_, _) => null;
+    private readonly ConcurrentDictionary<string, int> _attempts = new();
+    public int Calls;
+
+    public Task StartAsync(CancellationToken ct) => Task.CompletedTask;
+    public Task StopAsync(CancellationToken ct) => Task.CompletedTask;
+
+    public Task PublishAsync(OutboundTransportMessage m, CancellationToken ct)
+    {
+        Interlocked.Increment(ref Calls);
+        var attempt = _attempts.AddOrUpdate(m.Headers["x-message-id"], 1, (_, n) => n + 1);
+        if (Fail(m, attempt) is { } ex) throw ex;
+        Sent.Enqueue(m);
+        return Task.CompletedTask;
+    }
+
+    public string[] Ids => Sent.Select(m => m.Headers["x-message-id"]).ToArray();
+}
+
+/// <summary>The outbox against real PostgreSQL (docs/outbox.md, ADR 004): atomicity, claims and leases, retry, poison, ordering, multi-instance, retention.</summary>
+[Collection("postgres")]
+public class OutboxTests(PostgresFixture pg)
+{
+    private static readonly OutboxOptions Fast = new()
+    {
+        BatchSize = 50, Lease = TimeSpan.FromMinutes(1), MaxAttempts = 3,
+        RetryInitialDelay = TimeSpan.FromMilliseconds(50), RetryMaxDelay = TimeSpan.FromMilliseconds(200), RetryBackoffFactor = 2,
+    };
+
+    private static readonly ConcurrentDictionary<string, NpgsqlDataSource> Sources = new();   // one pool per database, not one per call
+    private NpgsqlDataSource Source() => Sources.GetOrAdd(pg.ConnectionString, NpgsqlDataSource.Create);
+    private PostgresOutboxStore NewStore() => new(Source());
+
+    private OutboxBatchPublisher Publisher(IOutboxStore store, IMessageTransport transport, OutboxOptions? options = null) =>
+        new(store, transport, options ?? Fast, NullLogger<OutboxBatchPublisher>.Instance);
+
+    private static NewOutboxEntry Entry(string contract = "orders.order-submitted", string? key = null, string? endpoint = null)
+    {
+        var id = Guid.NewGuid();
+        return new NewOutboxEntry(id, contract, endpoint, key,
+            new Dictionary<string, string> { ["x-message-id"] = id.ToString(), ["x-message-type"] = contract, ["x-messaging-protocol-version"] = "1" },
+            $$$"""{"messageId":"{{{id}}}","messageType":"{{{contract}}}","payload":{"n":1}}""");
+    }
+
+    private async Task InsertAsync(PostgresOutboxStore store, params NewOutboxEntry[] entries)
+    {
+        await using var conn = await Source().OpenConnectionAsync();
+        await using var tx = await conn.BeginTransactionAsync();
+        foreach (var e in entries) await store.InsertAsync(tx, e, default);
+        await tx.CommitAsync();
+    }
+
+    private async Task<string?> StateAsync(Guid id)
+    {
+        await using var cmd = Source().CreateCommand("SELECT state FROM polytransit_outbox WHERE message_id = $1");
+        cmd.Parameters.AddWithValue(id);
+        return await cmd.ExecuteScalarAsync() as string;
+    }
+
+    private async Task<int> AttemptsAsync(Guid id)
+    {
+        await using var cmd = Source().CreateCommand("SELECT attempts FROM polytransit_outbox WHERE message_id = $1");
+        cmd.Parameters.AddWithValue(id);
+        return (int)(await cmd.ExecuteScalarAsync())!;
+    }
+
+    private static async Task<bool> UntilAsync(Func<Task<bool>> cond, TimeSpan wait)
+    {
+        var end = DateTime.UtcNow + wait;
+        while (DateTime.UtcNow < end) { if (await cond()) return true; await Task.Delay(25); }
+        return await cond();
+    }
+
+    [Fact]
+    public void The_embedded_schema_matches_the_shared_schema_file()
+    {
+        string Normalize(string s) => string.Join('\n', s.Split('\n').Where(l => !l.TrimStart().StartsWith("--")).Select(l => l.Trim()).Where(l => l.Length > 0));
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (!File.Exists(Path.Combine(dir.FullName, "docs", "outbox-postgres.sql"))) dir = dir.Parent!;
+        Assert.Equal(Normalize(File.ReadAllText(Path.Combine(dir.FullName, "docs", "outbox-postgres.sql"))), Normalize(PostgresOutboxStore.Schema));
+    }
+
+    [Fact]
+    public async Task The_row_commits_or_rolls_back_with_the_business_change()
+    {
+        var store = NewStore();
+        await store.EnsureSchemaAsync();
+        var table = "orders_" + Guid.NewGuid().ToString("N")[..8];
+        await using (var setup = Source().CreateCommand($"CREATE TABLE {table} (id uuid PRIMARY KEY)")) await setup.ExecuteNonQueryAsync();
+
+        async Task WriteAsync(Guid orderId, NewOutboxEntry entry, bool commit)
+        {
+            await using var conn = await Source().OpenConnectionAsync();
+            await using var tx = await conn.BeginTransactionAsync();
+            await using (var cmd = new NpgsqlCommand($"INSERT INTO {table} VALUES ($1)", conn, tx)) { cmd.Parameters.AddWithValue(orderId); await cmd.ExecuteNonQueryAsync(); }
+            await store.InsertAsync(tx, entry, default);
+            if (commit) await tx.CommitAsync(); else await tx.RollbackAsync();
+        }
+
+        var committed = Entry(); var rolledBack = Entry();
+        var o1 = Guid.NewGuid(); var o2 = Guid.NewGuid();
+        await WriteAsync(o1, committed, commit: true);
+        await WriteAsync(o2, rolledBack, commit: false);
+
+        Assert.Equal("pending", await StateAsync(committed.MessageId));
+        Assert.Null(await StateAsync(rolledBack.MessageId));                    // the message is gone with the business row
+        await using var count = Source().CreateCommand($"SELECT count(*) FROM {table}");
+        Assert.Equal(1L, await count.ExecuteScalarAsync());
+    }
+
+    [Fact]
+    public async Task Concurrent_first_use_creates_the_schema_without_error()
+    {
+        await using var drop = Source().CreateCommand("DROP TABLE IF EXISTS polytransit_outbox");
+        await drop.ExecuteNonQueryAsync();
+        var stores = Enumerable.Range(0, 6).Select(_ => NewStore()).ToArray();
+        await Task.WhenAll(stores.Select(s => s.EnsureSchemaAsync()));
+    }
+
+    [Fact]
+    public async Task Writers_of_one_ordering_key_serialize_until_commit()
+    {
+        var store = NewStore();
+        await store.EnsureSchemaAsync();
+        var key = "k-" + Guid.NewGuid().ToString("N");
+        await using var c1 = await Source().OpenConnectionAsync();
+        await using var t1 = await c1.BeginTransactionAsync();
+        await store.InsertAsync(t1, Entry(key: key), default);
+
+        await using var c2 = await Source().OpenConnectionAsync();
+        await using var t2 = await c2.BeginTransactionAsync();
+        var second = store.InsertAsync(t2, Entry(key: key), default);
+        await Task.Delay(300);
+        Assert.False(second.IsCompleted);           // blocked behind the first writer of the key
+        await t1.CommitAsync();
+        await second.WaitAsync(TimeSpan.FromSeconds(10));
+        await t2.CommitAsync();
+    }
+
+    [Fact]
+    public async Task A_lost_claim_is_reported_and_an_interrupted_attempt_stays_counted()
+    {
+        var store = NewStore();
+        var entry = Entry();
+        await InsertAsync(store, entry);
+        var claimed = (await store.ClaimAsync(1000, TimeSpan.FromMinutes(1), default)).Single(e => e.MessageId == entry.MessageId);
+        Assert.True(await store.ReleaseAsync(claimed, attempted: true, default));
+        Assert.False(await store.MarkSentAsync(claimed, default));       // the claim is gone
+        var again = (await store.ClaimAsync(1000, TimeSpan.FromMinutes(1), default)).Single(e => e.MessageId == entry.MessageId);
+        Assert.Equal(2, again.Attempts);                                  // attempted: true kept the count
+        Assert.True(await store.ReleaseAsync(again, attempted: false, default));
+        var third = (await store.ClaimAsync(1000, TimeSpan.FromMinutes(1), default)).Single(e => e.MessageId == entry.MessageId);
+        Assert.Equal(2, third.Attempts);                                  // attempted: false refunded it
+        await store.ReleaseAsync(third, false, default);
+    }
+
+    [Fact]
+    public void Options_that_cannot_work_are_rejected()
+    {
+        Assert.Throws<ArgumentException>(() => Publisher(NewStore(), new RecordingTransport(), new OutboxOptions { MaxAttempts = 0 }));
+        Assert.Throws<ArgumentException>(() => Publisher(NewStore(), new RecordingTransport(), new OutboxOptions { BatchSize = 0 }));
+        Assert.Throws<ArgumentException>(() => Publisher(NewStore(), new RecordingTransport(), new OutboxOptions { Lease = TimeSpan.Zero }));
+    }
+
+    [Fact]
+    public async Task A_committed_row_is_published_once_with_its_stored_message_id_headers_and_body()
+    {
+        var store = NewStore();
+        var entry = Entry(key: null);
+        await InsertAsync(store, entry);
+        var transport = new RecordingTransport();
+        var publisher = Publisher(store, transport);
+
+        while (await publisher.DispatchOnceAsync(default)) { }
+
+        var sent = Assert.Single(transport.Sent, m => m.Headers["x-message-id"] == entry.MessageId.ToString());
+        Assert.Equal(entry.Body, System.Text.Encoding.UTF8.GetString(sent.Body.Span));
+        Assert.Equal(entry.Headers, sent.Headers);
+        Assert.Equal("sent", await StateAsync(entry.MessageId));
+        Assert.False(await publisher.DispatchOnceAsync(default) && transport.Ids.Count(i => i == entry.MessageId.ToString()) > 1);
+    }
+
+    [Fact]
+    public async Task A_command_row_keeps_its_endpoint()
+    {
+        var store = NewStore();
+        var entry = Entry(contract: "orders.cancel-order", endpoint: "billing");
+        await InsertAsync(store, entry);
+        var transport = new RecordingTransport();
+        while (await Publisher(store, transport).DispatchOnceAsync(default)) { }
+        Assert.Equal("billing", transport.Sent.Single(m => m.Headers["x-message-id"] == entry.MessageId.ToString()).Endpoint);
+    }
+
+    [Fact]
+    public async Task A_failing_broker_is_retried_with_the_same_message_id_until_it_confirms()
+    {
+        var store = NewStore();
+        var entry = Entry();
+        await InsertAsync(store, entry);
+        var transport = new RecordingTransport
+        {
+            Fail = (m, attempt) => m.Headers["x-message-id"] == entry.MessageId.ToString() && attempt < 3 ? new TransportUnavailableException("broker down") : null,
+        };
+        var publisher = Publisher(store, transport);
+
+        Assert.True(await UntilAsync(async () => { await publisher.DispatchOnceAsync(default); return await StateAsync(entry.MessageId) == "sent"; }, TimeSpan.FromSeconds(10)));
+
+        Assert.Equal(3, await AttemptsAsync(entry.MessageId));
+        Assert.Single(transport.Sent, m => m.Headers["x-message-id"] == entry.MessageId.ToString());   // published once, after two failures, same id each try
+    }
+
+    [Fact]
+    public async Task A_message_that_never_publishes_becomes_poison_and_can_be_requeued()
+    {
+        var store = NewStore();
+        var entry = Entry();
+        await InsertAsync(store, entry);
+        var transport = new RecordingTransport { Fail = (_, _) => new PublishRejectedException("nack") };
+        var publisher = Publisher(store, transport);
+
+        Assert.True(await UntilAsync(async () => { await publisher.DispatchOnceAsync(default); return await StateAsync(entry.MessageId) == "failed"; }, TimeSpan.FromSeconds(10)));
+        var callsAtPoison = transport.Calls;
+        await publisher.DispatchOnceAsync(default);
+        Assert.Equal(callsAtPoison, transport.Calls);                            // poison is not retried automatically
+        Assert.Equal(3, await AttemptsAsync(entry.MessageId));
+
+        transport.Fail = (_, _) => null;
+        Assert.True(await store.RequeueFailedAsync(entry.MessageId, default));
+        Assert.False(await store.RequeueFailedAsync(entry.MessageId, default));  // no longer failed
+        Assert.True(await UntilAsync(async () => { await publisher.DispatchOnceAsync(default); return await StateAsync(entry.MessageId) == "sent"; }, TimeSpan.FromSeconds(10)));
+    }
+
+    [Fact]
+    public async Task A_crashed_dispatchers_claim_is_recovered_after_its_lease()
+    {
+        var store = NewStore();
+        var entry = Entry();
+        await InsertAsync(store, entry);
+
+        var first = await store.ClaimAsync(1000, TimeSpan.FromSeconds(1), default);        // "crashes": never records a result
+        Assert.Contains(first, e => e.MessageId == entry.MessageId);
+        var during = await store.ClaimAsync(1000, TimeSpan.FromSeconds(1), default);
+        Assert.DoesNotContain(during, e => e.MessageId == entry.MessageId);               // still leased
+
+        await Task.Delay(1300);
+        var after = await store.ClaimAsync(1000, TimeSpan.FromMinutes(1), default);
+        var again = Assert.Single(after, e => e.MessageId == entry.MessageId);
+        Assert.Equal(2, again.Attempts);                                                  // the crashed claim counted
+        await store.MarkSentAsync(first.Single(e => e.MessageId == entry.MessageId), default);   // a stale result from the old claim is ignored
+        Assert.Equal("pending", await StateAsync(entry.MessageId));
+        await store.MarkSentAsync(again, default);
+        Assert.Equal("sent", await StateAsync(entry.MessageId));
+    }
+
+    [Fact]
+    public async Task A_message_claimed_too_often_without_a_result_is_poison_and_not_published()
+    {
+        var store = NewStore();
+        var entry = Entry();
+        await InsertAsync(store, entry);
+        for (var i = 0; i < 4; i++)
+        {
+            Assert.Contains(await store.ClaimAsync(1000, TimeSpan.FromMilliseconds(1), default), e => e.MessageId == entry.MessageId);
+            await Task.Delay(20);
+        }
+        var transport = new RecordingTransport();
+        await Publisher(store, transport).DispatchOnceAsync(default);
+        Assert.Equal("failed", await StateAsync(entry.MessageId));
+        Assert.DoesNotContain(entry.MessageId.ToString(), transport.Ids);
+    }
+
+    [Fact]
+    public async Task An_ordering_key_publishes_one_at_a_time_in_order_and_other_keys_are_not_held_back()
+    {
+        var store = NewStore();
+        var key = "agg-" + Guid.NewGuid().ToString("N")[..8];
+        var a = Entry(key: key); var b = Entry(key: key); var c = Entry(key: key);
+        var other = Entry(key: "other-" + Guid.NewGuid().ToString("N")[..8]);
+        await InsertAsync(store, a, b, c, other);
+        var failA = true;
+        var transport = new RecordingTransport { Fail = (m, _) => failA && m.Headers["x-message-id"] == a.MessageId.ToString() ? new TransportUnavailableException("down") : null };
+        var options = new OutboxOptions { BatchSize = 50, MaxAttempts = 5, RetryInitialDelay = TimeSpan.FromMilliseconds(300), RetryMaxDelay = TimeSpan.FromMilliseconds(300) };
+        var publisher = Publisher(store, transport, options);
+
+        await publisher.DispatchOnceAsync(default);                                       // a fails, b and c must not overtake it
+        Assert.Contains(other.MessageId.ToString(), transport.Ids);
+        Assert.DoesNotContain(b.MessageId.ToString(), transport.Ids);
+        Assert.DoesNotContain(c.MessageId.ToString(), transport.Ids);
+
+        failA = false;
+        var published = new List<string>();
+        Assert.True(await UntilAsync(async () => { await publisher.DispatchOnceAsync(default); return await StateAsync(c.MessageId) == "sent"; }, TimeSpan.FromSeconds(15)));
+        var order = transport.Ids.Where(i => new[] { a, b, c }.Any(x => x.MessageId.ToString() == i)).ToList();
+        Assert.Equal(new[] { a, b, c }.Select(x => x.MessageId.ToString()), order);
+    }
+
+    [Fact]
+    public async Task A_poison_message_blocks_its_key_until_it_is_discarded()
+    {
+        var store = NewStore();
+        var key = "agg-" + Guid.NewGuid().ToString("N")[..8];
+        var poison = Entry(key: key); var next = Entry(key: key);
+        await InsertAsync(store, poison, next);
+        var transport = new RecordingTransport { Fail = (m, _) => m.Headers["x-message-id"] == poison.MessageId.ToString() ? new PublishRejectedException("nack") : null };
+        var publisher = Publisher(store, transport);
+
+        Assert.True(await UntilAsync(async () => { await publisher.DispatchOnceAsync(default); return await StateAsync(poison.MessageId) == "failed"; }, TimeSpan.FromSeconds(10)));
+        await publisher.DispatchOnceAsync(default);
+        Assert.Equal("pending", await StateAsync(next.MessageId));                         // blocked behind the poison row
+
+        Assert.True(await store.DiscardFailedAsync(poison.MessageId, default));
+        Assert.Null(await StateAsync(poison.MessageId));
+        Assert.True(await UntilAsync(async () => { await publisher.DispatchOnceAsync(default); return await StateAsync(next.MessageId) == "sent"; }, TimeSpan.FromSeconds(10)));
+    }
+
+    [Fact]
+    public async Task Each_round_claims_at_most_one_batch()
+    {
+        var store = NewStore();
+        var key = "batch-" + Guid.NewGuid().ToString("N")[..8];
+        var rows = Enumerable.Range(0, 25).Select(_ => Entry(contract: "orders.batch-" + key)).ToArray();
+        await InsertAsync(store, rows);
+        var claimed = await store.ClaimAsync(10, TimeSpan.FromMinutes(1), default);
+        Assert.Equal(10, claimed.Count);
+        Assert.True(claimed.Zip(claimed.Skip(1)).All(p => p.First.Seq < p.Second.Seq));   // oldest first
+        foreach (var e in claimed) await store.ReleaseAsync(e, false, default);
+    }
+
+    [Fact]
+    public async Task Several_dispatchers_publish_every_message_exactly_once()
+    {
+        var contract = "orders.multi-" + Guid.NewGuid().ToString("N")[..8];
+        var rows = Enumerable.Range(0, 200).Select(_ => Entry(contract: contract)).ToArray();
+        await InsertAsync(NewStore(), rows);
+        var transport = new RecordingTransport();
+        var options = new OutboxOptions { BatchSize = 15, MaxAttempts = 3 };
+
+        async Task RunAsync()
+        {
+            var publisher = Publisher(NewStore(), transport, options);   // each "instance" has its own store and connection pool
+            var idle = 0;
+            while (idle < 3) idle = await publisher.DispatchOnceAsync(default) ? 0 : idle + 1;
+        }
+        await Task.WhenAll(RunAsync(), RunAsync(), RunAsync());
+
+        var mine = transport.Sent.Where(m => m.ContractName == contract).Select(m => m.Headers["x-message-id"]).ToList();
+        Assert.Equal(200, mine.Count);
+        Assert.Equal(200, mine.Distinct().Count());
+    }
+
+    [Fact]
+    public async Task Sent_rows_are_purged_after_the_retention_and_pending_or_failed_rows_never_are()
+    {
+        var store = NewStore();
+        var sent = Entry(); var pending = Entry(key: "held-" + Guid.NewGuid().ToString("N")[..8]);
+        await InsertAsync(store, sent, pending);
+        var claimed = (await store.ClaimAsync(1000, TimeSpan.FromMinutes(1), default)).Single(e => e.MessageId == sent.MessageId);
+        await store.MarkSentAsync(claimed, default);
+        foreach (var other in await store.ClaimAsync(1000, TimeSpan.FromMinutes(1), default)) if (other.MessageId != sent.MessageId) await store.ReleaseAsync(other, false, default);
+
+        await store.PurgeSentAsync(TimeSpan.FromHours(1), default);
+        Assert.Equal("sent", await StateAsync(sent.MessageId));                            // within retention
+        await Task.Delay(50);
+        Assert.True(await store.PurgeSentAsync(TimeSpan.FromMilliseconds(10), default) >= 1);
+        Assert.Null(await StateAsync(sent.MessageId));
+        Assert.Equal("pending", await StateAsync(pending.MessageId));
+    }
+}
+
+/// <summary>The whole path: your transaction, the outbox row, the dispatcher, a real broker, a consuming application.</summary>
+public class OutboxEndToEndTests(TestRegistry registry, RabbitMqFixture rabbit, PostgresFixture pg)
+    : IClassFixture<TestRegistry>, IClassFixture<RabbitMqFixture>, IClassFixture<PostgresFixture>
+{
+    private readonly RabbitMqFixture _rabbit = rabbit;
+    private readonly PostgresFixture _pg = pg;
+
+    private static async Task<bool> UntilAsync(Func<bool> cond, TimeSpan wait) => await Raw.UntilAsync(cond, wait);
+
+    [Fact]
+    public async Task A_committed_message_reaches_a_consumer_and_a_rolled_back_one_does_not()
+    {
+        await using var consumer = await TestApp.StartAsync(registry, _rabbit, "consumer", o => o.AddConsumer<OrderSubmitted, RecordingOrderConsumer>());
+        await using var producer = await TestApp.StartAsync(registry, _rabbit, "producer", o =>
+        {
+            o.AddPublisher<OrderSubmitted>();
+            o.UseOutboxPostgres(_pg.ConnectionString, x => x.PollInterval = TimeSpan.FromMilliseconds(100));
+        });
+        var outbox = producer.Services.GetRequiredService<IPostgresOutbox>();
+        var source = NpgsqlDataSource.Create(_pg.ConnectionString);
+
+        var committed = new OrderSubmitted(Guid.NewGuid(), 10m, DateTimeOffset.UtcNow);
+        var rolledBack = new OrderSubmitted(Guid.NewGuid(), 20m, DateTimeOffset.UtcNow);
+        await using (var conn = await source.OpenConnectionAsync())
+        {
+            await using var tx = await conn.BeginTransactionAsync();
+            await outbox.EnqueueAsync(tx, committed, new OutboxEnqueueOptions { CorrelationId = "order-1", OrderingKey = "order-" + committed.OrderId });
+            await tx.CommitAsync();
+        }
+        await using (var conn = await source.OpenConnectionAsync())
+        {
+            await using var tx = await conn.BeginTransactionAsync();
+            await outbox.EnqueueAsync(tx, rolledBack);
+            await tx.RollbackAsync();
+        }
+
+        Assert.True(await UntilAsync(() => consumer.Received.Messages.Any(m => m.Message.OrderId == committed.OrderId), TimeSpan.FromSeconds(20)));
+        await Task.Delay(500);
+        Assert.DoesNotContain(consumer.Received.Messages, m => m.Message.OrderId == rolledBack.OrderId);
+        var got = consumer.Received.Messages.Single(m => m.Message.OrderId == committed.OrderId);
+        Assert.Equal("order-1", got.CorrelationId);
+        Assert.Equal(producer.Name, got.Source);
+    }
+
+    [Fact]
+    public async Task A_message_that_breaks_its_contract_fails_inside_the_transaction_and_stores_nothing()
+    {
+        await using var producer = await TestApp.StartAsync(registry, _rabbit, "producer", o =>
+        {
+            o.AddPublisher<OrderSubmitted>();
+            o.UseOutboxPostgres(_pg.ConnectionString);
+        });
+        var outbox = producer.Services.GetRequiredService<IPostgresOutbox>();
+        var source = NpgsqlDataSource.Create(_pg.ConnectionString);
+        await using var conn = await source.OpenConnectionAsync();
+        await using var tx = await conn.BeginTransactionAsync();
+        await Assert.ThrowsAsync<ContractValidationException>(() =>
+            outbox.EnqueueAsync(tx, new OrderSubmitted(Guid.NewGuid(), -5m, DateTimeOffset.UtcNow)));   // negative total: not allowed by the contract
+        await tx.RollbackAsync();
+    }
+
+    [Fact]
+    public async Task A_message_enqueued_while_the_broker_is_down_is_delivered_when_it_returns()
+    {
+        await using var consumer = await TestApp.StartAsync(registry, _rabbit, "consumer", o => o.AddConsumer<OrderSubmitted, RecordingOrderConsumer>());
+        await using var producer = await TestApp.StartAsync(registry, _rabbit, "producer", o =>
+        {
+            o.AddPublisher<OrderSubmitted>();
+            o.UseOutboxPostgres(_pg.ConnectionString, x =>
+            {
+                x.PollInterval = TimeSpan.FromMilliseconds(100);
+                x.RetryInitialDelay = TimeSpan.FromMilliseconds(200);
+                x.RetryMaxDelay = TimeSpan.FromSeconds(1);
+                x.MaxAttempts = 100;
+            });
+        }, tune: r => r.ConfirmTimeout = TimeSpan.FromSeconds(2));
+        var outbox = producer.Services.GetRequiredService<IPostgresOutbox>();
+        var source = NpgsqlDataSource.Create(_pg.ConnectionString);
+        var order = new OrderSubmitted(Guid.NewGuid(), 42m, DateTimeOffset.UtcNow);
+
+        await _rabbit.PauseAsync();
+        try
+        {
+            await using var conn = await source.OpenConnectionAsync();
+            await using var tx = await conn.BeginTransactionAsync();
+            await outbox.EnqueueAsync(tx, order);                                    // the business transaction does not need the broker
+            await tx.CommitAsync();
+            await Task.Delay(4000);
+            Assert.DoesNotContain(consumer.Received.Messages, m => m.Message.OrderId == order.OrderId);
+        }
+        finally { await _rabbit.UnpauseAsync(); }
+
+        Assert.True(await UntilAsync(() => consumer.Received.Messages.Any(m => m.Message.OrderId == order.OrderId), TimeSpan.FromSeconds(60)));
+    }
+}

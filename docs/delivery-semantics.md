@@ -69,6 +69,12 @@ reported but nothing is on any queue.
 
 Consumer-side duplicate suppression is opt-in: see [idempotency.md](idempotency.md).
 
+## When the database change and the message must go together
+
+`publish` only knows about the broker. If you change a database and then publish, a crash or an outage in between loses the message. The
+[transactional outbox](outbox.md) (.NET, PostgreSQL) writes the message in the same local transaction as the change and publishes it afterwards:
+at-least-once, never atomic across the database and the broker.
+
 ## Retry and deduplication guidance
 
 1. Treat **confirmed** as done and **not sent** as safe to retry.

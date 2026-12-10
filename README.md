@@ -198,6 +198,7 @@ One repository, one language-neutral core, one folder per language SDK. `contrac
 | `docs/contract-notifications.md` | Registry announcements of new contract versions and how instances subscribe |
 | `docs/commands.md` | Point-to-point commands to a named endpoint: addressing, `send` vs `publish`, competing workers, missing endpoints |
 | `docs/request-response.md` | Request/response: typed answers over commands, timeouts, failures, reply addresses |
+| `docs/outbox.md` | Transactional outbox (.NET, PostgreSQL): messages stored with your business change, dispatched with retries and leases |
 | `docs/observability.md` | Correlation, causation and OpenTelemetry tracing across SDKs: wire headers, spans, attributes, what is never recorded |
 | `docs/contract-refresh.md` | Loading new contract versions into a running service safely: rules, triggers, outcomes, metrics |
 | `docs/registry-security.md` | Registry authentication (JWT), scopes, namespaces, TLS and rotation guidance |
@@ -253,7 +254,7 @@ One repository, one language-neutral core, one folder per language SDK. `contrac
 
 ## Not implemented (by design, see the spec's non-goals)
 
-Transports other than RabbitMQ, SDKs for further languages (Java, Go), sagas, outbox, request/response, scheduling,
+Transports other than RabbitMQ, SDKs for further languages (Java, Go), sagas, scheduling,
 code generation, registry UI, automatic contract refresh (the architecture leaves room: a
 refresh would build a new validator and swap the cache atomically), OpenTelemetry. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
