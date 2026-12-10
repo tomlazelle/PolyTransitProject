@@ -53,6 +53,7 @@ public class RegistryStartupTests : IClassFixture<TestRegistry>
         var rt = NewRuntime(o => o.AddPublisher<NeverRegistered>());
         var ex = await Assert.ThrowsAsync<MessagingInitializationException>(() => rt.StartAsync(default));
         Assert.Contains("orders.never-registered:1.0", ex.Message);
+        Assert.Contains("polytransit-contracts publish", ex.Message);   // actionable: says what to do, not only what is missing
         Assert.Contains(typeof(NeverRegistered).FullName!, ex.Message);
     }
 

@@ -147,6 +147,32 @@ public class ContractRefreshTests(RabbitMqFixture rabbit) : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Registering_a_new_version_never_widens_what_a_running_client_accepts_unless_it_was_configured_to()
+    {
+        using var registry = new Registry(AmqpUrl);
+        await RegisterAsync(registry.CreateClient(), "1.0");
+        // Notifications and the reconcile are on, but 1.1 is not among the accepted versions of this consumer.
+        var app = await StartAsync(registry, "refresh-fixed", o =>
+            o.AddConsumer<OrderSubmitted, RecordingOrderConsumer>().RefreshContractsOnNotification());
+        var runtime = app.Services.GetRequiredService<MessagingRuntime>();
+        var v10 = new ContractIdentity("orders.order-submitted", "1.0");
+        var v11 = new ContractIdentity("orders.order-submitted", "1.1");
+        var before = runtime.Contracts;
+
+        // A second client that DID opt in to 1.1 acts as the signal that the announcement went round: once it has loaded 1.1, the
+        // notification was delivered and handled, and the fixed client had the same chance to react.
+        var opted = await StartAsync(registry, "refresh-opted", o =>
+            o.AddConsumer<OrderSubmitted, RecordingOrderConsumer>().AcceptContractVersions<OrderSubmitted>("1.1").RefreshContractsOnNotification());
+        await RegisterAsync(registry.CreateClient(), "1.1");
+        Assert.True(await UntilAsync(() => opted.Services.GetRequiredService<MessagingRuntime>().Contracts.TryGet(v11, out _)));
+        await runtime.ReconcileContractsAsync();                            // and an explicit reconcile as well
+
+        Assert.False(runtime.Contracts.TryGet(v11, out _));                 // 1.1 exists in the registry but this client does not accept it
+        Assert.True(runtime.Contracts.TryGet(v10, out _));
+        Assert.Same(before, runtime.Contracts);                             // the loaded set was never replaced
+    }
+
+    [Fact]
     public async Task A_forced_refresh_loads_a_missed_version_and_a_registry_outage_changes_nothing()
     {
         using var registry = new Registry(AmqpUrl);
