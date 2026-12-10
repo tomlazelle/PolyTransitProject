@@ -200,6 +200,7 @@ One repository, one language-neutral core, one folder per language SDK. `contrac
 | `docs/commands.md` | Point-to-point commands to a named endpoint: addressing, `send` vs `publish`, competing workers, missing endpoints |
 | `docs/request-response.md` | Request/response: typed answers over commands, timeouts, failures, reply addresses |
 | `docs/topology.md` | Queue-type policies (classic/quorum), prefetch and concurrency validation, safe handling of existing queues |
+| `docs/benchmarks.md` | The benchmark harness: what it measures, how to run it, how to read a report (and why it is not a capacity claim) |
 | `docs/outbox.md` | Transactional outbox (.NET, PostgreSQL): messages stored with your business change, dispatched with retries and leases |
 | `docs/observability.md` | Correlation, causation and OpenTelemetry tracing across SDKs: wire headers, spans, attributes, what is never recorded |
 | `docs/contract-refresh.md` | Loading new contract versions into a running service safely: rules, triggers, outcomes, metrics |

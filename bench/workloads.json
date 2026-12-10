@@ -1,0 +1,117 @@
+{
+  "version": 1,
+  "contract": {
+    "name": "bench.event",
+    "version": "1.0",
+    "schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "seq", "body"],
+      "properties": {
+        "id": { "type": "string", "format": "uuid" },
+        "seq": { "type": "integer", "minimum": 0 },
+        "body": { "type": "string" }
+      }
+    }
+  },
+  "profiles": {
+    "small": {
+      "description": "CI smoke run: seconds per scenario, proves the harness works. Numbers from it are NOT comparable between machines and say nothing about production capacity.",
+      "scenarios": {
+        "publish-confirm": {
+          "variants": ["sdk", "raw"],
+          "messages": 500,
+          "warmup": 50,
+          "cases": [
+            { "payloadBytes": 256, "inFlight": 1, "queueType": "classic" },
+            { "payloadBytes": 256, "inFlight": 16, "queueType": "classic" },
+            { "payloadBytes": 4096, "inFlight": 16, "queueType": "classic" },
+            { "payloadBytes": 256, "inFlight": 16, "queueType": "quorum" }
+          ]
+        },
+        "consume": {
+          "variants": ["sdk", "raw"],
+          "messages": 500,
+          "warmup": 0,
+          "cases": [
+            { "payloadBytes": 256, "prefetch": 16, "handlerMs": 0, "queueType": "classic" },
+            { "payloadBytes": 256, "prefetch": 16, "handlerMs": 0, "queueType": "quorum" }
+          ]
+        },
+        "concurrency": {
+          "variants": ["sdk", "raw"],
+          "messages": 120,
+          "warmup": 0,
+          "cases": [
+            { "payloadBytes": 256, "prefetch": 1, "handlerMs": 5, "queueType": "classic" },
+            { "payloadBytes": 256, "prefetch": 8, "handlerMs": 5, "queueType": "classic" }
+          ]
+        },
+        "validation": {
+          "variants": ["validate", "parse"],
+          "messages": 2000,
+          "warmup": 200,
+          "cases": [
+            { "payloadBytes": 256 },
+            { "payloadBytes": 4096 }
+          ]
+        }
+      }
+    },
+    "full": {
+      "description": "Local run on a quiet machine: enough messages for stable percentiles. Compare runs only on the same machine and broker configuration, and repeat (--repeat 3 or more).",
+      "scenarios": {
+        "publish-confirm": {
+          "variants": ["sdk", "raw"],
+          "messages": 20000,
+          "warmup": 1000,
+          "cases": [
+            { "payloadBytes": 256, "inFlight": 1, "queueType": "classic" },
+            { "payloadBytes": 256, "inFlight": 16, "queueType": "classic" },
+            { "payloadBytes": 256, "inFlight": 64, "queueType": "classic" },
+            { "payloadBytes": 1024, "inFlight": 16, "queueType": "classic" },
+            { "payloadBytes": 16384, "inFlight": 16, "queueType": "classic" },
+            { "payloadBytes": 131072, "inFlight": 16, "queueType": "classic" },
+            { "payloadBytes": 256, "inFlight": 1, "queueType": "quorum" },
+            { "payloadBytes": 256, "inFlight": 16, "queueType": "quorum" },
+            { "payloadBytes": 256, "inFlight": 64, "queueType": "quorum" }
+          ]
+        },
+        "consume": {
+          "variants": ["sdk", "raw"],
+          "messages": 20000,
+          "warmup": 0,
+          "cases": [
+            { "payloadBytes": 256, "prefetch": 16, "handlerMs": 0, "queueType": "classic" },
+            { "payloadBytes": 256, "prefetch": 64, "handlerMs": 0, "queueType": "classic" },
+            { "payloadBytes": 16384, "prefetch": 16, "handlerMs": 0, "queueType": "classic" },
+            { "payloadBytes": 256, "prefetch": 16, "handlerMs": 0, "queueType": "quorum" },
+            { "payloadBytes": 256, "prefetch": 64, "handlerMs": 0, "queueType": "quorum" }
+          ]
+        },
+        "concurrency": {
+          "variants": ["sdk", "raw"],
+          "messages": 2000,
+          "warmup": 0,
+          "cases": [
+            { "payloadBytes": 256, "prefetch": 1, "handlerMs": 5, "queueType": "classic" },
+            { "payloadBytes": 256, "prefetch": 4, "handlerMs": 5, "queueType": "classic" },
+            { "payloadBytes": 256, "prefetch": 16, "handlerMs": 5, "queueType": "classic" },
+            { "payloadBytes": 256, "prefetch": 64, "handlerMs": 5, "queueType": "classic" }
+          ]
+        },
+        "validation": {
+          "variants": ["validate", "parse"],
+          "messages": 50000,
+          "warmup": 5000,
+          "cases": [
+            { "payloadBytes": 256 },
+            { "payloadBytes": 4096 },
+            { "payloadBytes": 65536 }
+          ]
+        }
+      }
+    }
+  }
+}

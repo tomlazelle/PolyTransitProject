@@ -354,6 +354,9 @@ export class Messaging {
     this.firstConflict = undefined;
     try {
       this.connection = await amqp.connect(this.o.amqpUrl, {
+        // amqplib leaves Nagle's algorithm on; with the peer's delayed ACK a publish whose frames exceed the first segment then waits ~40 ms for
+        // its confirm (found by the benchmark harness: sequential confirmed publishes of 4 KB took 43 ms instead of 0.2 ms). Every other SDK sends without delay.
+        noDelay: true,
         recovery: {
           initialDelay: this.o.networkRecoveryIntervalMs,
           maxDelay: Math.max(this.o.networkRecoveryIntervalMs, 30_000),
