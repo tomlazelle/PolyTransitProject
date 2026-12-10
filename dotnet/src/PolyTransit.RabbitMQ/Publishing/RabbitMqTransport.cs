@@ -346,9 +346,9 @@ public sealed class RabbitMqTransport(
         catch
         {
             // All-or-nothing: close every channel opened so far (a bounded wait, so a dead connection cannot mask the original error).
-            using var bound = new CancellationTokenSource(TimeSpan.FromSeconds(5));
             foreach (var channel in _consumers.Select(c => c.Channel).Concat(preparedChannels).Distinct())
             {
+                using var bound = new CancellationTokenSource(TimeSpan.FromSeconds(5));   // per channel, so one hung close cannot starve the rest
                 try { await channel.CloseAsync(bound.Token); }
                 catch (Exception ex) { logger.LogDebug(ex, "Ignoring an error while closing a channel after failed startup (a 406 has already closed its channel)"); }
                 finally { channel.Dispose(); }

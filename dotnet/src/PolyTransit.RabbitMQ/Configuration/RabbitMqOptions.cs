@@ -43,7 +43,11 @@ public sealed class RabbitMqOptions
             ConsumerConcurrency = ushort.TryParse(concurrency, out var c) ? c : throw new ArgumentException($"RabbitMq:ConsumerConcurrency '{concurrency}' must be a positive integer.");
         if (section["QueueType"] is { Length: > 0 } queueType) QueueType = queueType;
         foreach (var child in section.GetSection("ContractQueueTypes").GetChildren())
-            if (child.Value is { Length: > 0 } type) ContractQueueTypes[child.Key.ToLowerInvariant()] = type;   // contract names are lower case; environment variables arrive upper-cased
+        {
+            if (child.Value is not { Length: > 0 } type) continue;
+            var key = child.Key.ToLowerInvariant();   // contract names are lower case; environment variables arrive upper-cased
+            ContractQueueTypes[key] = type;
+        }
     }
 
     /// <summary>Throws <see cref="ArgumentException"/> for settings that cannot work. Called before any queue is declared.</summary>

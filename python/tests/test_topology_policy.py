@@ -1,4 +1,5 @@
 """PT-401: queue-type policies (docs/topology.md, ADR 005). Vectors need no broker; the live tests need the Compose stack."""
+import asyncio
 import json
 import os
 import uuid
@@ -39,6 +40,11 @@ def test_prefetch_must_be_an_integer():
 def test_an_override_key_must_be_the_lower_case_contract_name():
     with pytest.raises(ValueError, match="lower-case"):
         Messaging("app", registry_url="http://x", amqp_url="amqp://x", contract_queue_types={"Orders.Order-Submitted": "quorum"})
+
+
+def test_a_non_string_override_key_is_a_value_error():
+    with pytest.raises(ValueError, match="lower-case"):
+        Messaging("app", registry_url="http://x", amqp_url="amqp://x", contract_queue_types={1: "quorum"})
 
 
 def test_a_bad_contract_override_is_refused():
@@ -110,8 +116,10 @@ async def test_changing_the_type_of_an_existing_queue_fails_startup_and_leaves_i
     app = f"topo-x-{uuid.uuid4().hex[:8]}"
     first = await _start(app, contract)
     await first.stop()
+    started = asyncio.get_running_loop().time()
     with pytest.raises(TopologyConflictError) as err:
-        await _start(app, contract, queue_type="quorum")
+        await _start(app, contract, queue_type="quorum", startup_retry_timeout=30.0)
+    assert asyncio.get_running_loop().time() - started < 10   # a conflict is not retried like an outage
     assert err.value.queue == f"{app}.{contract}" and err.value.requested == "quorum"
     assert "never deletes" in str(err.value)
     assert _type_of(f"{app}.{contract}") == "classic"   # neither mutated nor deleted

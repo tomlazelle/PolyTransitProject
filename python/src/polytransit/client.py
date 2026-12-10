@@ -130,7 +130,7 @@ class Messaging:
             if not topology.valid_queue_type(value):
                 raise ValueError(f"{where} {value!r} is not supported; use 'classic' or 'quorum'")
         for contract in self._contract_queue_types:
-            if contract != contract.lower():
+            if not isinstance(contract, str) or contract != contract.lower():
                 raise ValueError(f"contract_queue_types key {contract!r} must be the lower-case contract name")
         self._prefetch, self._max_attempts, self._discard = prefetch, max_consumer_attempts, discard_on_failure
         self._startup_retry, self._shutdown_timeout = startup_retry_timeout, shutdown_timeout
