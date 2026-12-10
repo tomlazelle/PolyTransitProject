@@ -27,4 +27,16 @@ public sealed class OutboxOptions
 
     /// <summary>How often the dispatcher purges sent rows.</summary>
     public TimeSpan PurgeInterval { get; set; } = TimeSpan.FromHours(1);
+
+    /// <summary>Throws when a value cannot work (a zero MaxAttempts would poison every row before it is ever published).</summary>
+    public void Validate()
+    {
+        if (BatchSize < 1) throw new ArgumentException("OutboxOptions.BatchSize must be at least 1.");
+        if (MaxAttempts < 1) throw new ArgumentException("OutboxOptions.MaxAttempts must be at least 1 (it counts the first attempt).");
+        if (Lease <= TimeSpan.Zero) throw new ArgumentException("OutboxOptions.Lease must be positive.");
+        if (PollInterval < TimeSpan.Zero) throw new ArgumentException("OutboxOptions.PollInterval must not be negative.");
+        if (RetryInitialDelay < TimeSpan.Zero || RetryMaxDelay < RetryInitialDelay) throw new ArgumentException("OutboxOptions retry delays are invalid (RetryMaxDelay must be at least RetryInitialDelay).");
+        if (RetryBackoffFactor < 1) throw new ArgumentException("OutboxOptions.RetryBackoffFactor must be at least 1.");
+        if (PurgeInterval <= TimeSpan.Zero || Retention < TimeSpan.Zero) throw new ArgumentException("OutboxOptions.PurgeInterval must be positive and Retention not negative.");
+    }
 }

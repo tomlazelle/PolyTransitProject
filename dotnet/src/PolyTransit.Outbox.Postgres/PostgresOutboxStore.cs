@@ -36,7 +36,7 @@ public sealed class PostgresOutboxStore(NpgsqlDataSource dataSource, bool create
         """;
 
     private readonly SemaphoreSlim _schemaLock = new(1, 1);
-    private bool _schemaReady = !createSchema;
+    private volatile bool _schemaReady = !createSchema;
 
     public async Task EnsureSchemaAsync(CancellationToken cancellationToken = default)
     {
@@ -45,8 +45,14 @@ public sealed class PostgresOutboxStore(NpgsqlDataSource dataSource, bool create
         try
         {
             if (_schemaReady) return;
-            await using var cmd = dataSource.CreateCommand(Schema);
-            await cmd.ExecuteNonQueryAsync(cancellationToken);
+            // Replicas can start together: serialize the DDL across processes, or CREATE ... IF NOT EXISTS can still collide on the catalogs.
+            await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
+            await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+            await using (var lockCmd = new NpgsqlCommand("SELECT pg_advisory_xact_lock(hashtextextended('polytransit_outbox_schema', 0))", connection, transaction))
+                await lockCmd.ExecuteNonQueryAsync(cancellationToken);
+            await using (var cmd = new NpgsqlCommand(Schema, connection, transaction))
+                await cmd.ExecuteNonQueryAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
             _schemaReady = true;
         }
         finally { _schemaLock.Release(); }
@@ -56,6 +62,13 @@ public sealed class PostgresOutboxStore(NpgsqlDataSource dataSource, bool create
     public async Task InsertAsync(NpgsqlTransaction transaction, NewOutboxEntry entry, CancellationToken cancellationToken)
     {
         await EnsureSchemaAsync(cancellationToken);   // DDL on its own connection: never inside the caller's transaction
+        if (entry.OrderingKey is not null)
+        {
+            // seq is assigned at insert, not commit: serialize writers of one key until commit so commit order equals seq order.
+            await using var lockCmd = new NpgsqlCommand("SELECT pg_advisory_xact_lock(hashtextextended($1, 1))", transaction.Connection, transaction);
+            lockCmd.Parameters.AddWithValue(entry.OrderingKey);
+            await lockCmd.ExecuteNonQueryAsync(cancellationToken);
+        }
         await using var cmd = new NpgsqlCommand("""
             INSERT INTO polytransit_outbox (message_id, contract, endpoint, ordering_key, headers, body)
             VALUES ($1, $2, $3, $4, $5, $6)
@@ -104,25 +117,25 @@ public sealed class PostgresOutboxStore(NpgsqlDataSource dataSource, bool create
         return rows;
     }
 
-    public Task MarkSentAsync(OutboxEntry entry, CancellationToken cancellationToken) => ExecuteAsync("""
+    public Task<bool> MarkSentAsync(OutboxEntry entry, CancellationToken cancellationToken) => ExecuteAsync("""
         UPDATE polytransit_outbox SET state = 'sent', sent_at = now(), lease_until = NULL, claim_token = NULL, last_error = NULL
          WHERE seq = $1 AND claim_token = $2
         """, entry, cancellationToken);
 
-    public Task MarkRetryAsync(OutboxEntry entry, TimeSpan delay, string error, CancellationToken cancellationToken) => ExecuteAsync("""
+    public Task<bool> MarkRetryAsync(OutboxEntry entry, TimeSpan delay, string error, CancellationToken cancellationToken) => ExecuteAsync("""
         UPDATE polytransit_outbox SET next_attempt_at = now() + $3, lease_until = NULL, claim_token = NULL, last_error = $4
          WHERE seq = $1 AND claim_token = $2
         """, entry, cancellationToken, delay, Truncate(error));
 
-    public Task MarkFailedAsync(OutboxEntry entry, string error, CancellationToken cancellationToken) => ExecuteAsync("""
+    public Task<bool> MarkFailedAsync(OutboxEntry entry, string error, CancellationToken cancellationToken) => ExecuteAsync("""
         UPDATE polytransit_outbox SET state = 'failed', failed_at = now(), lease_until = NULL, claim_token = NULL, last_error = $3
          WHERE seq = $1 AND claim_token = $2
         """, entry, cancellationToken, Truncate(error));
 
-    public Task ReleaseAsync(OutboxEntry entry, CancellationToken cancellationToken) => ExecuteAsync("""
-        UPDATE polytransit_outbox SET lease_until = NULL, claim_token = NULL, attempts = GREATEST(attempts - 1, 0)
+    public Task<bool> ReleaseAsync(OutboxEntry entry, bool attempted, CancellationToken cancellationToken) => ExecuteAsync("""
+        UPDATE polytransit_outbox SET lease_until = NULL, claim_token = NULL, attempts = GREATEST(attempts - $3, 0)
          WHERE seq = $1 AND claim_token = $2
-        """, entry, cancellationToken);
+        """, entry, cancellationToken, attempted ? 0 : 1);
 
     public async Task<int> PurgeSentAsync(TimeSpan retention, CancellationToken cancellationToken)
     {
@@ -151,13 +164,13 @@ public sealed class PostgresOutboxStore(NpgsqlDataSource dataSource, bool create
         return await cmd.ExecuteNonQueryAsync(cancellationToken) > 0;
     }
 
-    private async Task ExecuteAsync(string sql, OutboxEntry entry, CancellationToken cancellationToken, params object[] extra)
+    private async Task<bool> ExecuteAsync(string sql, OutboxEntry entry, CancellationToken cancellationToken, params object[] extra)
     {
         await using var cmd = dataSource.CreateCommand(sql);
         cmd.Parameters.AddWithValue(entry.Seq);
         cmd.Parameters.AddWithValue(entry.ClaimToken);
         foreach (var value in extra) cmd.Parameters.AddWithValue(value);
-        await cmd.ExecuteNonQueryAsync(cancellationToken);
+        return await cmd.ExecuteNonQueryAsync(cancellationToken) > 0;
     }
 
     private static string Truncate(string error) => error.Length <= 2000 ? error : error[..2000];

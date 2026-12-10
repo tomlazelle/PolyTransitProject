@@ -44,7 +44,9 @@ rows are claimed with `FOR UPDATE SKIP LOCKED`, so an instance never sees a row 
 | `MaxAttempts` (default 10) reached | Row becomes **poison** (`failed`): kept, never retried automatically, logged as an error |
 | Dispatcher crashes mid-batch | Its rows are reclaimed once the lease expires. The crashed attempt counts, so a record that keeps killing its dispatcher ends as poison |
 | Crash after the confirm, before "sent" is recorded | The row is published again. This is the at-least-once duplicate |
-| Shutdown mid-round | Remaining claimed rows are released without counting an attempt |
+| Shutdown mid-round | Unattempted rows are released without counting an attempt; a row whose publish was in flight keeps its attempt counted (its outcome is unknown) |
+| Database error while recording a result | The rest of the batch is released at once (not held for the lease); the row whose result was lost is published again after its lease |
+| Batch outlasts half the lease | The dispatcher stops publishing and releases the rest, so a slow broker cannot make rows expire while still queued in the batch. A result recorded after the claim was lost is logged as a warning |
 
 Every attempt of a row publishes the **same `messageId`**. After an ambiguous confirm the retry is indistinguishable from the original, which is exactly
 what the consumer [inbox](idempotency.md) (deduplication by `messageId`) is for; use both for effectively-once processing.
@@ -55,8 +57,8 @@ what the consumer [inbox](idempotency.md) (deduplication by `messageId`) is for;
 * With `OrderingKey`: messages of one key are published **one at a time, in order of their rows' sequence numbers**. A later row waits while an earlier row
   of its key is pending (waiting for a retry, or in flight) or failed. Different keys never wait for each other. The cost is throughput: one message per key per round.
 * A **poison message blocks its key** until an operator requeues or discards it.
-* The order is the order rows were inserted (identity sequence), which can differ from commit order when transactions overlap. Write one aggregate's messages from
-  one transaction at a time if its order matters.
+* The order is the order of the identity sequence. `Enqueue` takes a per-key transaction-scoped advisory lock, so writers of one key serialize until they
+  commit and commit order equals sequence order (a second transaction for the same key waits for the first to finish).
 
 ## Operating it
 
@@ -71,7 +73,7 @@ what the consumer [inbox](idempotency.md) (deduplication by `messageId`) is for;
 The schema is [outbox-postgres.sql](outbox-postgres.sql) (also created by the library unless you pass `createSchema: false`). The database clock decides leases and
 due times, so application hosts need no synchronised clocks.
 
-Choose `Lease` well above the broker confirm timeout: a publish that outlives its lease can be published twice. The table grows while the broker is down.
+Choose `Lease` well above the broker confirm timeout: a publish that outlives its lease can be published twice. Options are validated at startup (`MaxAttempts` ≥ 1, `Lease` > 0, `BatchSize` ≥ 1). Concurrent first-use schema creation is serialized with an advisory lock; production deployments should still run the SQL as a migration and pass `createSchema: false`. The table grows while the broker is down.
 
 ## Not included
 

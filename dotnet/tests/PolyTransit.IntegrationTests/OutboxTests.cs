@@ -127,6 +127,60 @@ public class OutboxTests(PostgresFixture pg)
     }
 
     [Fact]
+    public async Task Concurrent_first_use_creates_the_schema_without_error()
+    {
+        await using var drop = Source().CreateCommand("DROP TABLE IF EXISTS polytransit_outbox");
+        await drop.ExecuteNonQueryAsync();
+        var stores = Enumerable.Range(0, 6).Select(_ => NewStore()).ToArray();
+        await Task.WhenAll(stores.Select(s => s.EnsureSchemaAsync()));
+    }
+
+    [Fact]
+    public async Task Writers_of_one_ordering_key_serialize_until_commit()
+    {
+        var store = NewStore();
+        await store.EnsureSchemaAsync();
+        var key = "k-" + Guid.NewGuid().ToString("N");
+        await using var c1 = await Source().OpenConnectionAsync();
+        await using var t1 = await c1.BeginTransactionAsync();
+        await store.InsertAsync(t1, Entry(key: key), default);
+
+        await using var c2 = await Source().OpenConnectionAsync();
+        await using var t2 = await c2.BeginTransactionAsync();
+        var second = store.InsertAsync(t2, Entry(key: key), default);
+        await Task.Delay(300);
+        Assert.False(second.IsCompleted);           // blocked behind the first writer of the key
+        await t1.CommitAsync();
+        await second.WaitAsync(TimeSpan.FromSeconds(10));
+        await t2.CommitAsync();
+    }
+
+    [Fact]
+    public async Task A_lost_claim_is_reported_and_an_interrupted_attempt_stays_counted()
+    {
+        var store = NewStore();
+        var entry = Entry();
+        await InsertAsync(store, entry);
+        var claimed = (await store.ClaimAsync(1000, TimeSpan.FromMinutes(1), default)).Single(e => e.MessageId == entry.MessageId);
+        Assert.True(await store.ReleaseAsync(claimed, attempted: true, default));
+        Assert.False(await store.MarkSentAsync(claimed, default));       // the claim is gone
+        var again = (await store.ClaimAsync(1000, TimeSpan.FromMinutes(1), default)).Single(e => e.MessageId == entry.MessageId);
+        Assert.Equal(2, again.Attempts);                                  // attempted: true kept the count
+        Assert.True(await store.ReleaseAsync(again, attempted: false, default));
+        var third = (await store.ClaimAsync(1000, TimeSpan.FromMinutes(1), default)).Single(e => e.MessageId == entry.MessageId);
+        Assert.Equal(2, third.Attempts);                                  // attempted: false refunded it
+        await store.ReleaseAsync(third, false, default);
+    }
+
+    [Fact]
+    public void Options_that_cannot_work_are_rejected()
+    {
+        Assert.Throws<ArgumentException>(() => Publisher(NewStore(), new RecordingTransport(), new OutboxOptions { MaxAttempts = 0 }));
+        Assert.Throws<ArgumentException>(() => Publisher(NewStore(), new RecordingTransport(), new OutboxOptions { BatchSize = 0 }));
+        Assert.Throws<ArgumentException>(() => Publisher(NewStore(), new RecordingTransport(), new OutboxOptions { Lease = TimeSpan.Zero }));
+    }
+
+    [Fact]
     public async Task A_committed_row_is_published_once_with_its_stored_message_id_headers_and_body()
     {
         var store = NewStore();
@@ -287,7 +341,7 @@ public class OutboxTests(PostgresFixture pg)
         var claimed = await store.ClaimAsync(10, TimeSpan.FromMinutes(1), default);
         Assert.Equal(10, claimed.Count);
         Assert.True(claimed.Zip(claimed.Skip(1)).All(p => p.First.Seq < p.Second.Seq));   // oldest first
-        foreach (var e in claimed) await store.ReleaseAsync(e, default);
+        foreach (var e in claimed) await store.ReleaseAsync(e, false, default);
     }
 
     [Fact]
@@ -320,7 +374,7 @@ public class OutboxTests(PostgresFixture pg)
         await InsertAsync(store, sent, pending);
         var claimed = (await store.ClaimAsync(1000, TimeSpan.FromMinutes(1), default)).Single(e => e.MessageId == sent.MessageId);
         await store.MarkSentAsync(claimed, default);
-        foreach (var other in await store.ClaimAsync(1000, TimeSpan.FromMinutes(1), default)) if (other.MessageId != sent.MessageId) await store.ReleaseAsync(other, default);
+        foreach (var other in await store.ClaimAsync(1000, TimeSpan.FromMinutes(1), default)) if (other.MessageId != sent.MessageId) await store.ReleaseAsync(other, false, default);
 
         await store.PurgeSentAsync(TimeSpan.FromHours(1), default);
         Assert.Equal("sent", await StateAsync(sent.MessageId));                            // within retention

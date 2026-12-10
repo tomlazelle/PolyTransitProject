@@ -34,17 +34,21 @@ public interface IOutboxStore
     /// </summary>
     Task<IReadOnlyList<OutboxEntry>> ClaimAsync(int batchSize, TimeSpan lease, CancellationToken cancellationToken);
 
-    /// <summary>The broker confirmed the message.</summary>
-    Task MarkSentAsync(OutboxEntry entry, CancellationToken cancellationToken);
+    /// <summary>The broker confirmed the message. All Mark/Release calls return false when the claim was lost (the lease expired and another dispatcher took the row).</summary>
+    Task<bool> MarkSentAsync(OutboxEntry entry, CancellationToken cancellationToken);
 
     /// <summary>Publishing failed; try again after <paramref name="delay"/>.</summary>
-    Task MarkRetryAsync(OutboxEntry entry, TimeSpan delay, string error, CancellationToken cancellationToken);
+    Task<bool> MarkRetryAsync(OutboxEntry entry, TimeSpan delay, string error, CancellationToken cancellationToken);
 
     /// <summary>Give up on the message: it becomes poison and is never retried automatically.</summary>
-    Task MarkFailedAsync(OutboxEntry entry, string error, CancellationToken cancellationToken);
+    Task<bool> MarkFailedAsync(OutboxEntry entry, string error, CancellationToken cancellationToken);
 
-    /// <summary>Releases the claim without counting a failure (shutdown, or a row held back behind an earlier one of its ordering key).</summary>
-    Task ReleaseAsync(OutboxEntry entry, CancellationToken cancellationToken);
+    /// <summary>
+    /// Releases the claim without counting a failure (shutdown, or a row held back behind an earlier one of its ordering key).
+    /// <paramref name="attempted"/> is false when the row was never handed to the transport, so the claim's attempt is refunded; when true
+    /// (a publish may have reached the broker) the attempt stays counted, so a row that keeps being interrupted still reaches the poison threshold.
+    /// </summary>
+    Task<bool> ReleaseAsync(OutboxEntry entry, bool attempted, CancellationToken cancellationToken);
 
     /// <summary>Deletes sent rows older than <paramref name="retention"/>; returns how many.</summary>
     Task<int> PurgeSentAsync(TimeSpan retention, CancellationToken cancellationToken);
