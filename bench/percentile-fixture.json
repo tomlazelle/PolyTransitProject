@@ -1,0 +1,11 @@
+{
+  "_comment": "Every benchmark program must compute nearest-rank percentiles (rank = ceil(p/100 * n), 1-based) and round to 3 decimals. `run.py --selftest` and bench/tests check each language against this file.",
+  "vectors": [
+    { "values": [100, 10, 70, 30, 20, 90, 50, 40, 80, 60], "expected": { "p50": 50, "p95": 100, "p99": 100, "max": 100 } },
+    { "values": [7.25], "expected": { "p50": 7.25, "p95": 7.25, "p99": 7.25, "max": 7.25 } },
+    { "values": [3, 1, 2], "expected": { "p50": 2, "p95": 3, "p99": 3, "max": 3 } },
+    { "values": [0.0004, 0.0012, 0.12345], "expected": { "p50": 0.001, "p95": 0.123, "p99": 0.123, "max": 0.123 } },
+    { "values": "range:1..200", "expected": { "p50": 100, "p95": 190, "p99": 198, "max": 200 } },
+    { "values": [], "expected": null }
+  ]
+}

@@ -80,6 +80,13 @@ jobs:
           dotnet-version: 10.0.x
       - name: Cross-language interop matrix (3 producers x 3 consumers)
         run: python interop/run.py
+      - name: Benchmark harness (tests, percentile self-test, small smoke run of all 3 SDKs)
+        run: |
+          dotnet build dotnet/samples/Bench.Cli --configuration Release
+          python -m pytest bench/tests -q
+          python bench/run.py --selftest
+          python bench/run.py --profile small --out bench-report
+          cat bench-report.md >> "$GITHUB_STEP_SUMMARY"
       - name: Coffee shop sample (4 services, 3 languages)
         run: |
           docker compose --profile coffee up -d --build --wait

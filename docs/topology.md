@@ -16,7 +16,7 @@ in which case it takes that type. This is deliberate: an existing deployment is 
 
 Use `quorum` for the consumer, invalid and error queues when messages must survive the loss of a broker node and you run at least three nodes. Keep
 `classic` for single-node brokers, development and very high-throughput, loss-tolerant workloads. Retry wait queues are always quorum
-([ADR 001](adr/001-delayed-retry-topology.md)). Measure before choosing: [PT-402](ROADMAP.md) adds a benchmark harness for this trade-off.
+([ADR 001](adr/001-delayed-retry-topology.md)). Measure before choosing: the [benchmark harness](benchmarks.md) compares the two types (and payload sizes, concurrency and the SDK against a plain client) on your own machine.
 
 Replication factor, leader placement and delivery limits are broker settings; set them with RabbitMQ policies (they also apply to queues that already
 exist), for example `rabbitmqctl set_policy pt-quorum "^orders-service\." '{"quorum-initial-group-size":3}' --apply-to queues`.

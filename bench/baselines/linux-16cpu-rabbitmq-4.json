@@ -1,0 +1,3112 @@
+{
+  "reportVersion": 1,
+  "profile": "full",
+  "repeat": 3,
+  "startedAt": "2026-12-10T15:31:04Z",
+  "gitCommit": "0b6ec5e-dirty",
+  "environment": {
+    "os": "Linux 7.0.0-48-generic",
+    "cpus": 16,
+    "memoryMb": 62618,
+    "python": "3.14.4",
+    "broker": "RabbitMQ 4.4.1 on Erlang/OTP 29.1.3, rabbit@2ca38287a3c4"
+  },
+  "runtimes": {
+    "dotnet": ".NET 10.0.15, polytransit 0.1.0-alpha.1, RabbitMQ.Client 7.3.0",
+    "python": "CPython 3.14.4, polytransit 0.1.0a1, aio-pika 10.2.3",
+    "typescript": "Node 22.22.1 (V8 12.4.254.21-node.35), polytransit 0.1.0-alpha.1, amqplib 2.4.3"
+  },
+  "errors": [],
+  "results": [
+    {
+      "sdk": "dotnet",
+      "scenario": "publish-confirm",
+      "variant": "sdk",
+      "runtime": ".NET 10.0.15, polytransit 0.1.0-alpha.1, RabbitMQ.Client 7.3.0",
+      "cases": [
+        {
+          "params": {
+            "payloadBytes": 256,
+            "inFlight": 1,
+            "queueType": "classic"
+          },
+          "runs": 3,
+          "messages": 20000,
+          "failures": 0,
+          "durationSec": 4.6762,
+          "throughput": 4277,
+          "cpuSec": 5.968,
+          "peakRssMb": 95.2,
+          "throughputRuns": [
+            4403.6,
+            4277,
+            4013.7
+          ],
+          "latencyMs": {
+            "p50": 0.224,
+            "p95": 0.348,
+            "p99": 0.439,
+            "max": 3.987
+          }
+        },
+        {
+          "params": {
+            "payloadBytes": 256,
+            "inFlight": 16,
+            "queueType": "classic"
+          },
+          "runs": 3,
+          "messages": 20000,
+          "failures": 0,
+          "durationSec": 0.7208,
+          "throughput": 27745.6,
+          "cpuSec": 1.894,
+          "peakRssMb": 99.7,
+          "throughputRuns": [
+            27995.9,
+            27745.6,
+            26692.4
+          ],
+          "latencyMs": {
+            "p50": 0.567,
+            "p95": 0.738,
+            "p99": 1.378,
+            "max": 1.763
+          }
+        },
+        {
+          "params": {
+            "payloadBytes": 256,
+            "inFlight": 64,
+            "queueType": "classic"
+          },
+          "runs": 3,
+          "messages": 20000,
+          "failures": 0,
+          "durationSec": 0.3912,
+          "throughput": 51125.3,
+          "cpuSec": 1.247,
+          "peakRssMb": 104.5,
+          "throughputRuns": [
+            54261.2,
+            48239,
+            51125.3
+          ],
+          "latencyMs": {
+            "p50": 1.152,
+            "p95": 2.007,
+            "p99": 2.833,
+            "max": 6.349
+          }
+        },
+        {
+          "params": {
+            "payloadBytes": 1024,
+            "inFlight": 16,
+            "queueType": "classic"
+          },
+          "runs": 3,
+          "messages": 20000,
+          "failures": 0,
+          "durationSec": 0.7476,
+          "throughput": 26751.9,
+          "cpuSec": 1.93,
+          "peakRssMb": 107.4,
+          "throughputRuns": [
+            24070.6,
+            27962.7,
+            26751.9
+          ],
+          "latencyMs": {
+            "p50": 0.583,
+            "p95": 0.844,
+            "p99": 1.37,
+            "max": 2.818
+          }
+        },
+        {
+          "params": {
+            "payloadBytes": 16384,
+            "inFlight": 16,
+            "queueType": "classic"
+          },
+          "runs": 3,
+          "messages": 20000,
+          "failures": 0,
+          "durationSec": 0.94,
+          "throughput": 21275.8,
+          "cpuSec": 2.985,
+          "peakRssMb": 114.8,
+          "throughputRuns": [
+            21275.8,
+            21405.6,
+            18529.3
+          ],
+          "latencyMs": {
+            "p50": 0.645,
+            "p95": 1.367,
+            "p99": 1.635,
+            "max": 3.192
+          }
+        },
+        {
+          "params": {
+            "payloadBytes": 131072,
+            "inFlight": 16,
+            "queueType": "classic"
+          },
+          "runs": 3,
+          "messages": 20000,
+          "failures": 0,
+          "durationSec": 3.9077,
+          "throughput": 5118.2,
+          "cpuSec": 18.138,
+          "peakRssMb": 266.4,
+          "throughputRuns": [
+            5176.2,
+            5118.2,
+            4787
+          ],
+          "latencyMs": {
+            "p50": 2.954,
+            "p95": 4.828,
+            "p99": 7.029,
+            "max": 21.752
+          }
+        },
+        {
+          "params": {
+            "payloadBytes": 256,
+            "inFlight": 1,
+            "queueType": "quorum"
+          },
+          "runs": 3,
+          "messages": 20000,
+          "failures": 0,
+          "durationSec": 17.7574,
+          "throughput": 1126.3,
+          "cpuSec": 4.044,
+          "peakRssMb": 266.4,
+          "throughputRuns": [
+            1122.4,
+            1136.3,
+            1126.3
+          ],
+          "latencyMs": {
+            "p50": 0.867,
+            "p95": 1.014,
+            "p99": 1.238,
+            "max": 6.994
+          }
+        },
+        {
+          "params": {
+            "payloadBytes": 256,
+            "inFlight": 16,
+            "queueType": "quorum"
+          },
+          "runs": 3,
+          "messages": 20000,
+          "failures": 0,
+          "durationSec": 1.7621,
+          "throughput": 11349.9,
+          "cpuSec": 1.701,
+          "peakRssMb": 266.4,
+          "throughputRuns": [
+            11349.9,
+            11481.3,
+            11326.2
+          ],
+          "latencyMs": {
+            "p50": 1.374,
+            "p95": 1.645,
+            "p99": 2.096,
+            "max": 6.237
+          }
+        },
+        {
+          "params": {
+            "payloadBytes": 256,
+            "inFlight": 64,
+            "queueType": "quorum"
+          },
+          "runs": 3,
+          "messages": 20000,
+          "failures": 0,
+          "durationSec": 0.5738,
+          "throughput": 34855.1,
+          "cpuSec": 1.245,
+          "peakRssMb": 266.4,
+          "throughputRuns": [
+            35500.5,
+            34855.1,
+            34291.4
+          ],
+          "latencyMs": {
+            "p50": 1.652,
+            "p95": 2.668,
+            "p99": 3.187,
+            "max": 3.972
+          }
+        }
+      ]
+    },
+    {
+      "sdk": "dotnet",
+      "scenario": "publish-confirm",
+      "variant": "raw",
+      "runtime": ".NET 10.0.15, polytransit 0.1.0-alpha.1, RabbitMQ.Client 7.3.0",
+      "cases": [
+        {
+          "params": {
+            "payloadBytes": 256,
+            "inFlight": 1,
+            "queueType": "classic"
+          },
+          "runs": 3,
+          "messages": 20000,
+          "failures": 0,
+          "durationSec": 3.696,
+          "throughput": 5411.3,
+          "cpuSec": 3.857,
+          "peakRssMb": 65.2,
+          "throughputRuns": [
+            5546.4,
+            5411.3,
+            5276.4
+          ],
+          "latencyMs": {
+            "p50": 0.178,
+            "p95": 0.24,
+            "p99": 0.304,
+            "max": 1.958
+          }
+        },
+        {
+          "params": {
+            "payloadBytes": 256,
+            "inFlight": 16,
+            "queueType": "classic"
+          },
+          "runs": 3,
+          "messages": 20000,
+          "failures": 0,
+          "durationSec": 0.6208,
+          "throughput": 32217,
+          "cpuSec": 0.958,
+          "peakRssMb": 70.7,
+          "throughputRuns": [
+            31949.2,
+            32225,
+            32217
+          ],
+          "latencyMs": {
+            "p50": 0.501,
+            "p95": 0.626,
+            "p99": 0.735,
+            "max": 1.622
+          }
+        },
+        {
+          "params": {
+            "payloadBytes": 256,
+            "inFlight": 64,
+            "queueType": "classic"
+          },
+          "runs": 3,
+          "messages": 20000,
+          "failures": 0,
+          "durationSec": 0.2832,
+          "throughput": 70626.2,
+          "cpuSec": 0.758,
+          "peakRssMb": 72.7,
+          "throughputRuns": [
+            70705.8,
+            70626.2,
+            68327.5
+          ],
+          "latencyMs": {
+            "p50": 0.868,
+            "p95": 1.33,
+            "p99": 1.701,
+            "max": 2.366
+          }
+        },
+        {
+          "params": {
+            "payloadBytes": 1024,
+            "inFlight": 16,
+            "queueType": "classic"
+          },
+          "runs": 3,
+          "messages": 20000,
+          "failures": 0,
+          "durationSec": 0.6383,
+          "throughput": 31335.6,
+          "cpuSec": 1.067,
+          "peakRssMb": 74.2,
+          "throughputRuns": [
+            31162.6,
+            31666.7,
+            31335.6
+          ],
+          "latencyMs": {
+            "p50": 0.516,
+            "p95": 0.656,
+            "p99": 0.836,
+            "max": 1.222
+          }
+        },
+        {
+          "params": {
+            "payloadBytes": 16384,
+            "inFlight": 16,
+            "queueType": "classic"
+          },
+          "runs": 3,
+          "messages": 20000,
+          "failures": 0,
+          "durationSec": 0.8044,
+          "throughput": 24862.2,
+          "cpuSec": 2.272,
+          "peakRssMb": 86.2,
+          "throughputRuns": [
+            25989.4,
+            23557.2,
+            24862.2
+          ],
+          "latencyMs": {
+            "p50": 0.581,
+            "p95": 1.106,
+            "p99": 1.387,
+            "max": 2.438
+          }
+        },
+        {
+          "params": {
+            "payloadBytes": 131072,
+            "inFlight": 16,
+            "queueType": "classic"
+          },
+          "runs": 3,
+          "messages": 20000,
+          "failures": 0,
+          "durationSec": 3.4673,
+          "throughput": 5768.1,
+          "cpuSec": 11.583,
+          "peakRssMb": 196.6,
+          "throughputRuns": [
+            5808.6,
+            5768.1,
+            5309.2
+          ],
+          "latencyMs": {
+            "p50": 2.715,
+            "p95": 3.863,
+            "p99": 5.08,
+            "max": 12.68
+          }
+        },
+        {
+          "params": {
+            "payloadBytes": 256,
+            "inFlight": 1,
+            "queueType": "quorum"
+          },
+          "runs": 3,
+          "messages": 20000,
+          "failures": 0,
+          "durationSec": 17.0534,
+          "throughput": 1172.8,
+          "cpuSec": 3.063,
+          "peakRssMb": 196.6,
+          "throughputRuns": [
+            1163.1,
+            1177.2,
+            1172.8
+          ],
+          "latencyMs": {
+            "p50": 0.828,
+            "p95": 0.976,
+            "p99": 1.174,
+            "max": 7.589
+          }
+        },
+        {
+          "params": {
+            "payloadBytes": 256,
+            "inFlight": 16,
+            "queueType": "quorum"
+          },
+          "runs": 3,
+          "messages": 20000,
+          "failures": 0,
+          "durationSec": 1.6686,
+          "throughput": 11986.3,
+          "cpuSec": 0.845,
+          "peakRssMb": 196.6,
+          "throughputRuns": [
+            12007.7,
+            11986.3,
+            11938.8
+          ],
+          "latencyMs": {
+            "p50": 1.324,
+            "p95": 1.463,
+            "p99": 1.633,
+            "max": 6.747
+          }
+        },
+        {
+          "params": {
+            "payloadBytes": 256,
+            "inFlight": 64,
+            "queueType": "quorum"
+          },
+          "runs": 3,
+          "messages": 20000,
+          "failures": 0,
+          "durationSec": 0.5149,
+          "throughput": 38843.6,
+          "cpuSec": 0.603,
+          "peakRssMb": 196.6,
+          "throughputRuns": [
+            39774.9,
+            38007.3,
+            38843.6
+          ],
+          "latencyMs": {
+            "p50": 1.518,
+            "p95": 2.284,
+            "p99": 2.756,
+            "max": 3.834
+          }
+        }
+      ]
+    },
+    {
+      "sdk": "dotnet",
+      "scenario": "consume",
+      "variant": "sdk",
+      "runtime": ".NET 10.0.15, polytransit 0.1.0-alpha.1, RabbitMQ.Client 7.3.0",
+      "cases": [
+        {
+          "params": {
+            "payloadBytes": 256,
+            "prefetch": 16,
+            "handlerMs": 0,
+            "queueType": "classic"
+          },
+          "runs": 3,
+          "messages": 20000,
+          "failures": 0,
+          "durationSec": 0.564,
+          "throughput": 35458.5,
+          "cpuSec": 3.218,
+          "peakRssMb": 99.5,
+          "throughputRuns": [
+            35938,
+            32644.6,
+            35458.5
+          ],
+          "latencyMs": null
+        },
+        {
+          "params": {
+            "payloadBytes": 256,
+            "prefetch": 64,
+            "handlerMs": 0,
+            "queueType": "classic"
+          },
+          "runs": 3,
+          "messages": 20000,
+          "failures": 0,
+          "durationSec": 0.4124,
+          "throughput": 48492.4,
+          "cpuSec": 2.35,
+          "peakRssMb": 106.8,
+          "throughputRuns": [
+            45515.4,
+            48991.4,
+            48492.4
+          ],
+          "latencyMs": null
+        },
+        {
+          "params": {
+            "payloadBytes": 16384,
+            "prefetch": 16,
+            "handlerMs": 0,
+            "queueType": "classic"
+          },
+          "runs": 3,
+          "messages": 20000,
+          "failures": 0,
+          "durationSec": 0.903,
+          "throughput": 22148.5,
+          "cpuSec": 3.746,
+          "peakRssMb": 110.4,
+          "throughputRuns": [
+            22148.5,
+            22411.7,
+            21431.9
+          ],
+          "latencyMs": null
+        },
+        {
+          "params": {
+            "payloadBytes": 256,
+            "prefetch": 16,
+            "handlerMs": 0,
+            "queueType": "quorum"
+          },
+          "runs": 3,
+          "messages": 20000,
+          "failures": 0,
+          "durationSec": 1.6565,
+          "throughput": 12073.3,
+          "cpuSec": 1.966,
+          "peakRssMb": 113.8,
+          "throughputRuns": [
+            11385.3,
+            12218.7,
+            12073.3
+          ],
+          "latencyMs": null
+        },
+        {
+          "params": {
+            "payloadBytes": 256,
+            "prefetch": 64,
+            "handlerMs": 0,
+            "queueType": "quorum"
+          },
+          "runs": 3,
+          "messages": 20000,
+          "failures": 0,
+          "durationSec": 0.5677,
+          "throughput": 35227.9,
+          "cpuSec": 2.674,
+          "peakRssMb": 115.5,
+          "throughputRuns": [
+            35227.9,
+            36112.9,
+            33999
+          ],
+          "latencyMs": null
+        }
+      ]
+    },
+    {
+      "sdk": "dotnet",
+      "scenario": "consume",
+      "variant": "raw",
+      "runtime": ".NET 10.0.15, polytransit 0.1.0-alpha.1, RabbitMQ.Client 7.3.0",
+      "cases": [
+        {
+          "params": {
+            "payloadBytes": 256,
+            "prefetch": 16,
+            "handlerMs": 0,
+            "queueType": "classic"
+          },
+          "runs": 3,
+          "messages": 20000,
+          "failures": 0,
+          "durationSec": 0.4088,
+          "throughput": 48928.3,
+          "cpuSec": 2.119,
+          "peakRssMb": 70.8,
+          "throughputRuns": [
+            49519.2,
+            48928.3,
+            48860.1
+          ],
+          "latencyMs": null
+        },
+        {
+          "params": {
+            "payloadBytes": 256,
+            "prefetch": 64,
+            "handlerMs": 0,
+            "queueType": "classic"
+          },
+          "runs": 3,
+          "messages": 20000,
+          "failures": 0,
+          "durationSec": 0.2881,
+          "throughput": 69431.3,
+          "cpuSec": 1.643,
+          "peakRssMb": 74.3,
+          "throughputRuns": [
+            69657.5,
+            69431.3,
+            60351.3
+          ],
+          "latencyMs": null
+        },
+        {
+          "params": {
+            "payloadBytes": 16384,
+            "prefetch": 16,
+            "handlerMs": 0,
+            "queueType": "classic"
+          },
+          "runs": 3,
+          "messages": 20000,
+          "failures": 0,
+          "durationSec": 0.8335,
+          "throughput": 23994.1,
+          "cpuSec": 2.942,
+          "peakRssMb": 76.5,
+          "throughputRuns": [
+            26911.8,
+            23994.1,
+            23972.1
+          ],
+          "latencyMs": null
+        },
+        {
+          "params": {
+            "payloadBytes": 256,
+            "prefetch": 16,
+            "handlerMs": 0,
+            "queueType": "quorum"
+          },
+          "runs": 3,
+          "messages": 20000,
+          "failures": 0,
+          "durationSec": 1.6342,
+          "throughput": 12238.2,
+          "cpuSec": 0.877,
+          "peakRssMb": 77.6,
+          "throughputRuns": [
+            12276.2,
+            12208.5,
+            12238.2
+          ],
+          "latencyMs": null
+        },
+        {
+          "params": {
+            "payloadBytes": 256,
+            "prefetch": 64,
+            "handlerMs": 0,
+            "queueType": "quorum"
+          },
+          "runs": 3,
+          "messages": 20000,
+          "failures": 0,
+          "durationSec": 0.5018,
+          "throughput": 39859.6,
+          "cpuSec": 2.218,
+          "peakRssMb": 78,
+          "throughputRuns": [
+            39817.9,
+            39859.6,
+            40097.2
+          ],
+          "latencyMs": null
+        }
+      ]
+    },
+    {
+      "sdk": "dotnet",
+      "scenario": "concurrency",
+      "variant": "sdk",
+      "runtime": ".NET 10.0.15, polytransit 0.1.0-alpha.1, RabbitMQ.Client 7.3.0",
+      "cases": [
+        {
+          "params": {
+            "payloadBytes": 256,
+            "prefetch": 1,
+            "handlerMs": 5,
+            "queueType": "classic"
+          },
+          "runs": 3,
+          "messages": 2000,
+          "failures": 0,
+          "durationSec": 13.4536,
+          "throughput": 148.7,
+          "cpuSec": 4.559,
+          "peakRssMb": 97.4,
+          "throughputRuns": [
+            148.7,
+            148.5,
+            149.7
+          ],
+          "latencyMs": null
+        },
+        {
+          "params": {
+            "payloadBytes": 256,
+            "prefetch": 4,
+            "handlerMs": 5,
+            "queueType": "classic"
+          },
+          "runs": 3,
+          "messages": 2000,
+          "failures": 0,
+          "durationSec": 3.4152,
+          "throughput": 585.6,
+          "cpuSec": 1.677,
+          "peakRssMb": 104.2,
+          "throughputRuns": [
+            585.6,
+            599.9,
+            584.3
+          ],
+          "latencyMs": null
+        },
+        {
+          "params": {
+            "payloadBytes": 256,
+            "prefetch": 16,
+            "handlerMs": 5,
+            "queueType": "classic"
+          },
+          "runs": 3,
+          "messages": 2000,
+          "failures": 0,
+          "durationSec": 0.7635,
+          "throughput": 2619.5,
+          "cpuSec": 0.424,
+          "peakRssMb": 105.6,
+          "throughputRuns": [
+            2688.2,
+            2573.9,
+            2619.5
+          ],
+          "latencyMs": null
+        },
+        {
+          "params": {
+            "payloadBytes": 256,
+            "prefetch": 64,
+            "handlerMs": 5,
+            "queueType": "classic"
+          },
+          "runs": 3,
+          "messages": 2000,
+          "failures": 0,
+          "durationSec": 0.1851,
+          "throughput": 10806.2,
+          "cpuSec": 0.286,
+          "peakRssMb": 107.5,
+          "throughputRuns": [
+            10690.5,
+            10970.7,
+            10806.2
+          ],
+          "latencyMs": null
+        }
+      ]
+    },
+    {
+      "sdk": "dotnet",
+      "scenario": "concurrency",
+      "variant": "raw",
+      "runtime": ".NET 10.0.15, polytransit 0.1.0-alpha.1, RabbitMQ.Client 7.3.0",
+      "cases": [
+        {
+          "params": {
+            "payloadBytes": 256,
+            "prefetch": 1,
+            "handlerMs": 5,
+            "queueType": "classic"
+          },
+          "runs": 3,
+          "messages": 2000,
+          "failures": 0,
+          "durationSec": 13.1233,
+          "throughput": 152.4,
+          "cpuSec": 3.306,
+          "peakRssMb": 64.2,
+          "throughputRuns": [
+            151.8,
+            152.4,
+            155.1
+          ],
+          "latencyMs": null
+        },
+        {
+          "params": {
+            "payloadBytes": 256,
+            "prefetch": 4,
+            "handlerMs": 5,
+            "queueType": "classic"
+          },
+          "runs": 3,
+          "messages": 2000,
+          "failures": 0,
+          "durationSec": 3.2157,
+          "throughput": 621.9,
+          "cpuSec": 0.822,
+          "peakRssMb": 75.7,
+          "throughputRuns": [
+            573.4,
+            631.5,
+            621.9
+          ],
+          "latencyMs": null
+        },
+        {
+          "params": {
+            "payloadBytes": 256,
+            "prefetch": 16,
+            "handlerMs": 5,
+            "queueType": "classic"
+          },
+          "runs": 3,
+          "messages": 2000,
+          "failures": 0,
+          "durationSec": 0.7476,
+          "throughput": 2675.3,
+          "cpuSec": 0.246,
+          "peakRssMb": 76.4,
+          "throughputRuns": [
+            2675.3,
+            2754.7,
+            2547.7
+          ],
+          "latencyMs": null
+        },
+        {
+          "params": {
+            "payloadBytes": 256,
+            "prefetch": 64,
+            "handlerMs": 5,
+            "queueType": "classic"
+          },
+          "runs": 3,
+          "messages": 2000,
+          "failures": 0,
+          "durationSec": 0.1809,
+          "throughput": 11054.4,
+          "cpuSec": 0.168,
+          "peakRssMb": 77,
+          "throughputRuns": [
+            11182.3,
+            11043.6,
+            11054.4
+          ],
+          "latencyMs": null
+        }
+      ]
+    },
+    {
+      "sdk": "dotnet",
+      "scenario": "validation",
+      "variant": "validate",
+      "runtime": ".NET 10.0.15, polytransit 0.1.0-alpha.1, RabbitMQ.Client 7.3.0",
+      "cases": [
+        {
+          "params": {
+            "payloadBytes": 256
+          },
+          "runs": 3,
+          "messages": 50000,
+          "failures": 0,
+          "durationSec": 1.0643,
+          "throughput": 46979.9,
+          "cpuSec": 1.299,
+          "peakRssMb": 68.6,
+          "throughputRuns": [
+            47754,
+            46902.4,
+            46979.9
+          ],
+          "latencyMs": {
+            "p50": 0.022,
+            "p95": 0.028,
+            "p99": 0.041,
+            "max": 1.469
+          }
+        },
+        {
+          "params": {
+            "payloadBytes": 4096
+          },
+          "runs": 3,
+          "messages": 50000,
+          "failures": 0,
+          "durationSec": 0.3723,
+          "throughput": 134296.7,
+          "cpuSec": 0.4,
+          "peakRssMb": 75.8,
+          "throughputRuns": [
+            133061.5,
+            154832.2,
+            134296.7
+          ],
+          "latencyMs": {
+            "p50": 0.007,
+            "p95": 0.008,
+            "p99": 0.021,
+            "max": 0.168
+          }
+        },
+        {
+          "params": {
+            "payloadBytes": 65536
+          },
+          "runs": 3,
+          "messages": 50000,
+          "failures": 0,
+          "durationSec": 0.5159,
+          "throughput": 96924,
+          "cpuSec": 0.604,
+          "peakRssMb": 77.4,
+          "throughputRuns": [
+            95347.3,
+            103501.3,
+            96924
+          ],
+          "latencyMs": {
+            "p50": 0.009,
+            "p95": 0.012,
+            "p99": 0.033,
+            "max": 0.124
+          }
+        }
+      ]
+    },
+    {
+      "sdk": "dotnet",
+      "scenario": "validation",
+      "variant": "parse",
+      "runtime": ".NET 10.0.15, polytransit 0.1.0-alpha.1, RabbitMQ.Client 7.3.0",
+      "cases": [
+        {
+          "params": {
+            "payloadBytes": 256
+          },
+          "runs": 3,
+          "messages": 50000,
+          "failures": 0,
+          "durationSec": 0.0364,
+          "throughput": 1373245.6,
+          "cpuSec": 0.036,
+          "peakRssMb": 59.8,
+          "throughputRuns": [
+            1393417.8,
+            1373245.6,
+            1290387
+          ],
+          "latencyMs": {
+            "p50": 0.001,
+            "p95": 0.001,
+            "p99": 0.002,
+            "max": 0.055
+          }
+        },
+        {
+          "params": {
+            "payloadBytes": 4096
+          },
+          "runs": 3,
+          "messages": 50000,
+          "failures": 0,
+          "durationSec": 0.0924,
+          "throughput": 540853,
+          "cpuSec": 0.093,
+          "peakRssMb": 66.3,
+          "throughputRuns": [
+            563915.3,
+            471724.6,
+            540853
+          ],
+          "latencyMs": {
+            "p50": 0.002,
+            "p95": 0.002,
+            "p99": 0.003,
+            "max": 1.594
+          }
+        },
+        {
+          "params": {
+            "payloadBytes": 65536
+          },
+          "runs": 3,
+          "messages": 50000,
+          "failures": 0,
+          "durationSec": 0.2757,
+          "throughput": 181370.3,
+          "cpuSec": 0.327,
+          "peakRssMb": 71.3,
+          "throughputRuns": [
+            178837.5,
+            181370.3,
+            181767.2
+          ],
+          "latencyMs": {
+            "p50": 0.002,
+            "p95": 0.012,
+            "p99": 0.014,
+            "max": 1.424
+          }
+        }
+      ]
+    },
+    {
+      "sdk": "python",
+      "scenario": "publish-confirm",
+      "variant": "sdk",
+      "runtime": "CPython 3.14.4, polytransit 0.1.0a1, aio-pika 10.2.3",
+      "cases": [
+        {
+          "params": {
+            "payloadBytes": 256,
+            "inFlight": 1,
+            "queueType": "classic"
+          },
+          "runs": 3,
+          "messages": 20000,
+          "failures": 0,
+          "durationSec": 8.3406,
+          "throughput": 2397.9,
+          "cpuSec": 5.224,
+          "peakRssMb": 46.4,
+          "throughputRuns": [
+            2397.9,
+            2374.2,
+            2421.7
+          ],
+          "latencyMs": {
+            "p50": 0.395,
+            "p95": 0.546,
+            "p99": 0.621,
+            "max": 3.708
+          }
+        },
+        {
+          "params": {
+            "payloadBytes": 256,
+            "inFlight": 16,
+            "queueType": "classic"
+          },
+          "runs": 3,
+          "messages": 20000,
+          "failures": 0,
+          "durationSec": 4.8419,
+          "throughput": 4130.6,
+          "cpuSec": 4.836,
+          "peakRssMb": 46.9,
+          "throughputRuns": [
+            4130.6,
+            3963.0,
+            4222.9
+          ],
+          "latencyMs": {
+            "p50": 3.805,
+            "p95": 4.318,
+            "p99": 5.589,
+            "max": 6.665
+          }
+        },
+        {
+          "params": {
+            "payloadBytes": 256,
+            "inFlight": 64,
+            "queueType": "classic"
+          },
+          "runs": 3,
+          "messages": 20000,
+          "failures": 0,
+          "durationSec": 4.9033,
+          "throughput": 4078.9,
+          "cpuSec": 4.903,
+          "peakRssMb": 47.4,
+          "throughputRuns": [
+            4089.3,
+            3998.7,
+            4078.9
+          ],
+          "latencyMs": {
+            "p50": 15.516,
+            "p95": 17.427,
+            "p99": 19.487,
+            "max": 20.358
+          }
+        },
+        {
+          "params": {
+            "payloadBytes": 1024,
+            "inFlight": 16,
+            "queueType": "classic"
+          },
+          "runs": 3,
+          "messages": 20000,
+          "failures": 0,
+          "durationSec": 5.0993,
+          "throughput": 3922.1,
+          "cpuSec": 5.095,
+          "peakRssMb": 47.4,
+          "throughputRuns": [
+            4047.1,
+            3922.1,
+            3812.8
+          ],
+          "latencyMs": {
+            "p50": 4.006,
+            "p95": 4.58,
+            "p99": 4.937,
+            "max": 6.989
+          }
+        },
+        {
+          "params": {
+            "payloadBytes": 16384,
+            "inFlight": 16,
+            "queueType": "classic"
+          },
+          "runs": 3,
+          "messages": 20000,
+          "failures": 0,
+          "durationSec": 6.8761,
+          "throughput": 2908.6,
+          "cpuSec": 6.865,
+          "peakRssMb": 48.1,
+          "throughputRuns": [
+            3019.2,
+            2869.2,
+            2908.6
+          ],
+          "latencyMs": {
+            "p50": 5.388,
+            "p95": 6.273,
+            "p99": 7.265,
+            "max": 12.485
+          }
+        },
+        {
+          "params": {
+            "payloadBytes": 131072,
+            "inFlight": 16,
+            "queueType": "classic"
+          },
+          "runs": 3,
+          "messages": 20000,
+          "failures": 0,
+          "durationSec": 19.3787,
+          "throughput": 1032.1,
+          "cpuSec": 19.365,
+          "peakRssMb": 59.2,
+          "throughputRuns": [
+            1032.1,
+            995.4,
+            1037.5
+          ],
+          "latencyMs": {
+            "p50": 15.361,
+            "p95": 16.836,
+            "p99": 18.412,
+            "max": 25.714
+          }
+        },
+        {
+          "params": {
+            "payloadBytes": 256,
+            "inFlight": 1,
+            "queueType": "quorum"
+          },
+          "runs": 3,
+          "messages": 20000,
+          "failures": 0,
+          "durationSec": 22.7231,
+          "throughput": 880.2,
+          "cpuSec": 6.021,
+          "peakRssMb": 59.2,
+          "throughputRuns": [
+            882.1,
+            855.7,
+            880.2
+          ],
+          "latencyMs": {
+            "p50": 1.129,
+            "p95": 1.31,
+            "p99": 1.47,
+            "max": 10.668
+          }
+        },
+        {
+          "params": {
+            "payloadBytes": 256,
+            "inFlight": 16,
+            "queueType": "quorum"
+          },
+          "runs": 3,
+          "messages": 20000,
+          "failures": 0,
+          "durationSec": 4.5219,
+          "throughput": 4422.9,
+          "cpuSec": 4.473,
+          "peakRssMb": 59.2,
+          "throughputRuns": [
+            4422.9,
+            4407.3,
+            4551.8
+          ],
+          "latencyMs": {
+            "p50": 3.667,
+            "p95": 4.248,
+            "p99": 5.002,
+            "max": 9.415
+          }
+        },
+        {
+          "params": {
+            "payloadBytes": 256,
+            "inFlight": 64,
+            "queueType": "quorum"
+          },
+          "runs": 3,
+          "messages": 20000,
+          "failures": 0,
+          "durationSec": 4.4557,
+          "throughput": 4488.6,
+          "cpuSec": 4.437,
+          "peakRssMb": 59.6,
+          "throughputRuns": [
+            4549.4,
+            4244.8,
+            4488.6
+          ],
+          "latencyMs": {
+            "p50": 14.011,
+            "p95": 16.202,
+            "p99": 18.416,
+            "max": 32.183
+          }
+        }
+      ]
+    },
+    {
+      "sdk": "python",
+      "scenario": "publish-confirm",
+      "variant": "raw",
+      "runtime": "CPython 3.14.4, polytransit 0.1.0a1, aio-pika 10.2.3",
+      "cases": [
+        {
+          "params": {
+            "payloadBytes": 256,
+            "inFlight": 1,
+            "queueType": "classic"
+          },
+          "runs": 3,
+          "messages": 20000,
+          "failures": 0,
+          "durationSec": 5.1488,
+          "throughput": 3884.4,
+          "cpuSec": 2.734,
+          "peakRssMb": 42.0,
+          "throughputRuns": [
+            3974.8,
+            3755.6,
+            3884.4
+          ],
+          "latencyMs": {
+            "p50": 0.246,
+            "p95": 0.325,
+            "p99": 0.404,
+            "max": 2.995
+          }
+        },
+        {
+          "params": {
+            "payloadBytes": 256,
+            "inFlight": 16,
+            "queueType": "classic"
+          },
+          "runs": 3,
+          "messages": 20000,
+          "failures": 0,
+          "durationSec": 2.532,
+          "throughput": 7899.0,
+          "cpuSec": 2.523,
+          "peakRssMb": 42.5,
+          "throughputRuns": [
+            8153.5,
+            7705.9,
+            7899.0
+          ],
+          "latencyMs": {
+            "p50": 1.973,
+            "p95": 2.383,
+            "p99": 2.873,
+            "max": 6.011
+          }
+        },
+        {
+          "params": {
+            "payloadBytes": 256,
+            "inFlight": 64,
+            "queueType": "classic"
+          },
+          "runs": 3,
+          "messages": 20000,
+          "failures": 0,
+          "durationSec": 2.5159,
+          "throughput": 7949.4,
+          "cpuSec": 2.513,
+          "peakRssMb": 43.0,
+          "throughputRuns": [
+            7949.4,
+            7973.5,
+            7892.1
+          ],
+          "latencyMs": {
+            "p50": 7.974,
+            "p95": 8.963,
+            "p99": 9.394,
+            "max": 12.962
+          }
+        },
+        {
+          "params": {
+            "payloadBytes": 1024,
+            "inFlight": 16,
+            "queueType": "classic"
+          },
+          "runs": 3,
+          "messages": 20000,
+          "failures": 0,
+          "durationSec": 2.5433,
+          "throughput": 7863.9,
+          "cpuSec": 2.543,
+          "peakRssMb": 43.0,
+          "throughputRuns": [
+            7863.9,
+            7881.5,
+            7606.8
+          ],
+          "latencyMs": {
+            "p50": 2.017,
+            "p95": 2.286,
+            "p99": 2.77,
+            "max": 3.916
+          }
+        },
+        {
+          "params": {
+            "payloadBytes": 16384,
+            "inFlight": 16,
+            "queueType": "classic"
+          },
+          "runs": 3,
+          "messages": 20000,
+          "failures": 0,
+          "durationSec": 3.0313,
+          "throughput": 6597.9,
+          "cpuSec": 3.019,
+          "peakRssMb": 43.2,
+          "throughputRuns": [
+            6597.9,
+            6474.9,
+            6616.3
+          ],
+          "latencyMs": {
+            "p50": 2.388,
+            "p95": 2.838,
+            "p99": 3.445,
+            "max": 6.333
+          }
+        },
+        {
+          "params": {
+            "payloadBytes": 131072,
+            "inFlight": 16,
+            "queueType": "classic"
+          },
+          "runs": 3,
+          "messages": 20000,
+          "failures": 0,
+          "durationSec": 7.0096,
+          "throughput": 2853.2,
+          "cpuSec": 7.0,
+          "peakRssMb": 47.9,
+          "throughputRuns": [
+            2886.4,
+            2799.4,
+            2853.2
+          ],
+          "latencyMs": {
+            "p50": 5.513,
+            "p95": 6.357,
+            "p99": 7.038,
+            "max": 9.926
+          }
+        },
+        {
+          "params": {
+            "payloadBytes": 256,
+            "inFlight": 1,
+            "queueType": "quorum"
+          },
+          "runs": 3,
+          "messages": 20000,
+          "failures": 0,
+          "durationSec": 19.2535,
+          "throughput": 1038.8,
+          "cpuSec": 3.463,
+          "peakRssMb": 47.9,
+          "throughputRuns": [
+            1041.4,
+            1037.2,
+            1038.8
+          ],
+          "latencyMs": {
+            "p50": 0.949,
+            "p95": 1.114,
+            "p99": 1.264,
+            "max": 6.363
+          }
+        },
+        {
+          "params": {
+            "payloadBytes": 256,
+            "inFlight": 16,
+            "queueType": "quorum"
+          },
+          "runs": 3,
+          "messages": 20000,
+          "failures": 0,
+          "durationSec": 2.3211,
+          "throughput": 8616.7,
+          "cpuSec": 2.023,
+          "peakRssMb": 48.0,
+          "throughputRuns": [
+            8616.7,
+            7728.2,
+            8629.8
+          ],
+          "latencyMs": {
+            "p50": 1.917,
+            "p95": 2.277,
+            "p99": 2.496,
+            "max": 7.704
+          }
+        },
+        {
+          "params": {
+            "payloadBytes": 256,
+            "inFlight": 64,
+            "queueType": "quorum"
+          },
+          "runs": 3,
+          "messages": 20000,
+          "failures": 0,
+          "durationSec": 1.8952,
+          "throughput": 10552.8,
+          "cpuSec": 1.891,
+          "peakRssMb": 48.1,
+          "throughputRuns": [
+            10568.0,
+            9818.6,
+            10552.8
+          ],
+          "latencyMs": {
+            "p50": 5.965,
+            "p95": 7.25,
+            "p99": 8.019,
+            "max": 12.528
+          }
+        }
+      ]
+    },
+    {
+      "sdk": "python",
+      "scenario": "consume",
+      "variant": "sdk",
+      "runtime": "CPython 3.14.4, polytransit 0.1.0a1, aio-pika 10.2.3",
+      "cases": [
+        {
+          "params": {
+            "payloadBytes": 256,
+            "prefetch": 16,
+            "handlerMs": 0,
+            "queueType": "classic"
+          },
+          "runs": 3,
+          "messages": 20000,
+          "failures": 0,
+          "durationSec": 3.7726,
+          "throughput": 5301.4,
+          "cpuSec": 3.74,
+          "peakRssMb": 45.7,
+          "throughputRuns": [
+            5301.4,
+            5144.2,
+            5369.2
+          ],
+          "latencyMs": null
+        },
+        {
+          "params": {
+            "payloadBytes": 256,
+            "prefetch": 64,
+            "handlerMs": 0,
+            "queueType": "classic"
+          },
+          "runs": 3,
+          "messages": 20000,
+          "failures": 0,
+          "durationSec": 3.8155,
+          "throughput": 5241.8,
+          "cpuSec": 3.815,
+          "peakRssMb": 45.9,
+          "throughputRuns": [
+            5248.5,
+            5139.2,
+            5241.8
+          ],
+          "latencyMs": null
+        },
+        {
+          "params": {
+            "payloadBytes": 16384,
+            "prefetch": 16,
+            "handlerMs": 0,
+            "queueType": "classic"
+          },
+          "runs": 3,
+          "messages": 20000,
+          "failures": 0,
+          "durationSec": 4.2104,
+          "throughput": 4750.2,
+          "cpuSec": 4.207,
+          "peakRssMb": 46.7,
+          "throughputRuns": [
+            4750.2,
+            4617.4,
+            4805.7
+          ],
+          "latencyMs": null
+        },
+        {
+          "params": {
+            "payloadBytes": 256,
+            "prefetch": 16,
+            "handlerMs": 0,
+            "queueType": "quorum"
+          },
+          "runs": 3,
+          "messages": 20000,
+          "failures": 0,
+          "durationSec": 4.0164,
+          "throughput": 4979.5,
+          "cpuSec": 4.004,
+          "peakRssMb": 46.8,
+          "throughputRuns": [
+            4979.5,
+            4916.0,
+            4985.0
+          ],
+          "latencyMs": null
+        },
+        {
+          "params": {
+            "payloadBytes": 256,
+            "prefetch": 64,
+            "handlerMs": 0,
+            "queueType": "quorum"
+          },
+          "runs": 3,
+          "messages": 20000,
+          "failures": 0,
+          "durationSec": 3.8997,
+          "throughput": 5128.6,
+          "cpuSec": 3.899,
+          "peakRssMb": 46.8,
+          "throughputRuns": [
+            5146.9,
+            4937.7,
+            5128.6
+          ],
+          "latencyMs": null
+        }
+      ]
+    },
+    {
+      "sdk": "python",
+      "scenario": "consume",
+      "variant": "raw",
+      "runtime": "CPython 3.14.4, polytransit 0.1.0a1, aio-pika 10.2.3",
+      "cases": [
+        {
+          "params": {
+            "payloadBytes": 256,
+            "prefetch": 16,
+            "handlerMs": 0,
+            "queueType": "classic"
+          },
+          "runs": 3,
+          "messages": 20000,
+          "failures": 0,
+          "durationSec": 1.6188,
+          "throughput": 12354.6,
+          "cpuSec": 1.583,
+          "peakRssMb": 41.5,
+          "throughputRuns": [
+            12689.0,
+            12354.6,
+            12119.3
+          ],
+          "latencyMs": null
+        },
+        {
+          "params": {
+            "payloadBytes": 256,
+            "prefetch": 64,
+            "handlerMs": 0,
+            "queueType": "classic"
+          },
+          "runs": 3,
+          "messages": 20000,
+          "failures": 0,
+          "durationSec": 1.567,
+          "throughput": 12763.2,
+          "cpuSec": 1.566,
+          "peakRssMb": 41.7,
+          "throughputRuns": [
+            12821.2,
+            11744.0,
+            12763.2
+          ],
+          "latencyMs": null
+        },
+        {
+          "params": {
+            "payloadBytes": 16384,
+            "prefetch": 16,
+            "handlerMs": 0,
+            "queueType": "classic"
+          },
+          "runs": 3,
+          "messages": 20000,
+          "failures": 0,
+          "durationSec": 1.7847,
+          "throughput": 11206.2,
+          "cpuSec": 1.762,
+          "peakRssMb": 42.3,
+          "throughputRuns": [
+            11053.8,
+            11206.2,
+            11526.7
+          ],
+          "latencyMs": null
+        },
+        {
+          "params": {
+            "payloadBytes": 256,
+            "prefetch": 16,
+            "handlerMs": 0,
+            "queueType": "quorum"
+          },
+          "runs": 3,
+          "messages": 20000,
+          "failures": 0,
+          "durationSec": 2.2219,
+          "throughput": 9001.3,
+          "cpuSec": 1.875,
+          "peakRssMb": 42.5,
+          "throughputRuns": [
+            9001.3,
+            8690.9,
+            9135.4
+          ],
+          "latencyMs": null
+        },
+        {
+          "params": {
+            "payloadBytes": 256,
+            "prefetch": 64,
+            "handlerMs": 0,
+            "queueType": "quorum"
+          },
+          "runs": 3,
+          "messages": 20000,
+          "failures": 0,
+          "durationSec": 1.6092,
+          "throughput": 12428.7,
+          "cpuSec": 1.609,
+          "peakRssMb": 42.5,
+          "throughputRuns": [
+            12749.4,
+            12172.0,
+            12428.7
+          ],
+          "latencyMs": null
+        }
+      ]
+    },
+    {
+      "sdk": "python",
+      "scenario": "concurrency",
+      "variant": "sdk",
+      "runtime": "CPython 3.14.4, polytransit 0.1.0a1, aio-pika 10.2.3",
+      "cases": [
+        {
+          "params": {
+            "payloadBytes": 256,
+            "prefetch": 1,
+            "handlerMs": 5,
+            "queueType": "classic"
+          },
+          "runs": 3,
+          "messages": 2000,
+          "failures": 0,
+          "durationSec": 15.6463,
+          "throughput": 127.8,
+          "cpuSec": 3.845,
+          "peakRssMb": 45.5,
+          "throughputRuns": [
+            124.5,
+            147.9,
+            127.8
+          ],
+          "latencyMs": null
+        },
+        {
+          "params": {
+            "payloadBytes": 256,
+            "prefetch": 4,
+            "handlerMs": 5,
+            "queueType": "classic"
+          },
+          "runs": 3,
+          "messages": 2000,
+          "failures": 0,
+          "durationSec": 4.1149,
+          "throughput": 486.0,
+          "cpuSec": 1.773,
+          "peakRssMb": 45.7,
+          "throughputRuns": [
+            484.1,
+            514.4,
+            486.0
+          ],
+          "latencyMs": null
+        },
+        {
+          "params": {
+            "payloadBytes": 256,
+            "prefetch": 16,
+            "handlerMs": 5,
+            "queueType": "classic"
+          },
+          "runs": 3,
+          "messages": 2000,
+          "failures": 0,
+          "durationSec": 0.8278,
+          "throughput": 2415.9,
+          "cpuSec": 0.449,
+          "peakRssMb": 46.1,
+          "throughputRuns": [
+            2399.1,
+            2415.9,
+            2443.7
+          ],
+          "latencyMs": null
+        },
+        {
+          "params": {
+            "payloadBytes": 256,
+            "prefetch": 64,
+            "handlerMs": 5,
+            "queueType": "classic"
+          },
+          "runs": 3,
+          "messages": 2000,
+          "failures": 0,
+          "durationSec": 0.4264,
+          "throughput": 4690.6,
+          "cpuSec": 0.422,
+          "peakRssMb": 46.5,
+          "throughputRuns": [
+            4902.1,
+            4690.6,
+            4445.0
+          ],
+          "latencyMs": null
+        }
+      ]
+    },
+    {
+      "sdk": "python",
+      "scenario": "concurrency",
+      "variant": "raw",
+      "runtime": "CPython 3.14.4, polytransit 0.1.0a1, aio-pika 10.2.3",
+      "cases": [
+        {
+          "params": {
+            "payloadBytes": 256,
+            "prefetch": 1,
+            "handlerMs": 5,
+            "queueType": "classic"
+          },
+          "runs": 3,
+          "messages": 2000,
+          "failures": 0,
+          "durationSec": 14.2296,
+          "throughput": 140.6,
+          "cpuSec": 2.474,
+          "peakRssMb": 41.4,
+          "throughputRuns": [
+            138.1,
+            150.6,
+            140.6
+          ],
+          "latencyMs": null
+        },
+        {
+          "params": {
+            "payloadBytes": 256,
+            "prefetch": 4,
+            "handlerMs": 5,
+            "queueType": "classic"
+          },
+          "runs": 3,
+          "messages": 2000,
+          "failures": 0,
+          "durationSec": 4.0561,
+          "throughput": 493.1,
+          "cpuSec": 1.141,
+          "peakRssMb": 41.6,
+          "throughputRuns": [
+            493.1,
+            521.1,
+            483.9
+          ],
+          "latencyMs": null
+        },
+        {
+          "params": {
+            "payloadBytes": 256,
+            "prefetch": 16,
+            "handlerMs": 5,
+            "queueType": "classic"
+          },
+          "runs": 3,
+          "messages": 2000,
+          "failures": 0,
+          "durationSec": 0.8966,
+          "throughput": 2230.6,
+          "cpuSec": 0.31,
+          "peakRssMb": 41.7,
+          "throughputRuns": [
+            2142.1,
+            2295.8,
+            2230.6
+          ],
+          "latencyMs": null
+        },
+        {
+          "params": {
+            "payloadBytes": 256,
+            "prefetch": 64,
+            "handlerMs": 5,
+            "queueType": "classic"
+          },
+          "runs": 3,
+          "messages": 2000,
+          "failures": 0,
+          "durationSec": 0.2085,
+          "throughput": 9594.0,
+          "cpuSec": 0.17,
+          "peakRssMb": 42.3,
+          "throughputRuns": [
+            9591.9,
+            9907.6,
+            9594.0
+          ],
+          "latencyMs": null
+        }
+      ]
+    },
+    {
+      "sdk": "python",
+      "scenario": "validation",
+      "variant": "validate",
+      "runtime": "CPython 3.14.4, polytransit 0.1.0a1, aio-pika 10.2.3",
+      "cases": [
+        {
+          "params": {
+            "payloadBytes": 256
+          },
+          "runs": 3,
+          "messages": 50000,
+          "failures": 0,
+          "durationSec": 0.8612,
+          "throughput": 58057.6,
+          "cpuSec": 0.861,
+          "peakRssMb": 43.2,
+          "throughputRuns": [
+            58057.6,
+            54208.2,
+            59028.0
+          ],
+          "latencyMs": {
+            "p50": 0.017,
+            "p95": 0.019,
+            "p99": 0.033,
+            "max": 0.174
+          }
+        },
+        {
+          "params": {
+            "payloadBytes": 4096
+          },
+          "runs": 3,
+          "messages": 50000,
+          "failures": 0,
+          "durationSec": 1.0329,
+          "throughput": 48407.9,
+          "cpuSec": 1.033,
+          "peakRssMb": 43.3,
+          "throughputRuns": [
+            48407.9,
+            44990.4,
+            53730.4
+          ],
+          "latencyMs": {
+            "p50": 0.018,
+            "p95": 0.03,
+            "p99": 0.038,
+            "max": 0.171
+          }
+        },
+        {
+          "params": {
+            "payloadBytes": 65536
+          },
+          "runs": 3,
+          "messages": 50000,
+          "failures": 0,
+          "durationSec": 2.4215,
+          "throughput": 20648.6,
+          "cpuSec": 2.421,
+          "peakRssMb": 43.4,
+          "throughputRuns": [
+            21069.7,
+            19575.1,
+            20648.6
+          ],
+          "latencyMs": {
+            "p50": 0.045,
+            "p95": 0.062,
+            "p99": 0.077,
+            "max": 0.179
+          }
+        }
+      ]
+    },
+    {
+      "sdk": "python",
+      "scenario": "validation",
+      "variant": "parse",
+      "runtime": "CPython 3.14.4, polytransit 0.1.0a1, aio-pika 10.2.3",
+      "cases": [
+        {
+          "params": {
+            "payloadBytes": 256
+          },
+          "runs": 3,
+          "messages": 50000,
+          "failures": 0,
+          "durationSec": 0.0727,
+          "throughput": 687837.6,
+          "cpuSec": 0.073,
+          "peakRssMb": 43.4,
+          "throughputRuns": [
+            687837.6,
+            671289.3,
+            751138.4
+          ],
+          "latencyMs": {
+            "p50": 0.001,
+            "p95": 0.001,
+            "p99": 0.002,
+            "max": 0.037
+          }
+        },
+        {
+          "params": {
+            "payloadBytes": 4096
+          },
+          "runs": 3,
+          "messages": 50000,
+          "failures": 0,
+          "durationSec": 0.1904,
+          "throughput": 262610.2,
+          "cpuSec": 0.19,
+          "peakRssMb": 43.4,
+          "throughputRuns": [
+            267773.2,
+            251732.6,
+            262610.2
+          ],
+          "latencyMs": {
+            "p50": 0.004,
+            "p95": 0.004,
+            "p99": 0.006,
+            "max": 0.039
+          }
+        },
+        {
+          "params": {
+            "payloadBytes": 65536
+          },
+          "runs": 3,
+          "messages": 50000,
+          "failures": 0,
+          "durationSec": 2.0735,
+          "throughput": 24114.1,
+          "cpuSec": 2.073,
+          "peakRssMb": 43.4,
+          "throughputRuns": [
+            24340.7,
+            23565.0,
+            24114.1
+          ],
+          "latencyMs": {
+            "p50": 0.042,
+            "p95": 0.048,
+            "p99": 0.062,
+            "max": 1.112
+          }
+        }
+      ]
+    },
+    {
+      "sdk": "typescript",
+      "scenario": "publish-confirm",
+      "variant": "sdk",
+      "runtime": "Node 22.22.1 (V8 12.4.254.21-node.35), polytransit 0.1.0-alpha.1, amqplib 2.4.3",
+      "cases": [
+        {
+          "params": {
+            "payloadBytes": 256,
+            "inFlight": 1,
+            "queueType": "classic"
+          },
+          "runs": 3,
+          "messages": 20000,
+          "failures": 0,
+          "durationSec": 4.1382,
+          "throughput": 4833,
+          "cpuSec": 1.784,
+          "peakRssMb": 122.4,
+          "throughputRuns": [
+            4878,
+            4397.9,
+            4833
+          ],
+          "latencyMs": {
+            "p50": 0.195,
+            "p95": 0.283,
+            "p99": 0.357,
+            "max": 2.729
+          }
+        },
+        {
+          "params": {
+            "payloadBytes": 256,
+            "inFlight": 16,
+            "queueType": "classic"
+          },
+          "runs": 3,
+          "messages": 20000,
+          "failures": 0,
+          "durationSec": 0.9281,
+          "throughput": 21549,
+          "cpuSec": 0.936,
+          "peakRssMb": 124.7,
+          "throughputRuns": [
+            20049,
+            21549,
+            21911.8
+          ],
+          "latencyMs": {
+            "p50": 0.719,
+            "p95": 1.017,
+            "p99": 1.38,
+            "max": 2.709
+          }
+        },
+        {
+          "params": {
+            "payloadBytes": 256,
+            "inFlight": 64,
+            "queueType": "classic"
+          },
+          "runs": 3,
+          "messages": 20000,
+          "failures": 0,
+          "durationSec": 0.595,
+          "throughput": 33612.3,
+          "cpuSec": 0.645,
+          "peakRssMb": 148.4,
+          "throughputRuns": [
+            34768.2,
+            33214.8,
+            33612.3
+          ],
+          "latencyMs": {
+            "p50": 1.801,
+            "p95": 2.648,
+            "p99": 3.071,
+            "max": 3.488
+          }
+        },
+        {
+          "params": {
+            "payloadBytes": 1024,
+            "inFlight": 16,
+            "queueType": "classic"
+          },
+          "runs": 3,
+          "messages": 20000,
+          "failures": 0,
+          "durationSec": 0.9826,
+          "throughput": 20354.5,
+          "cpuSec": 0.905,
+          "peakRssMb": 151.4,
+          "throughputRuns": [
+            21629.6,
+            20273.6,
+            20354.5
+          ],
+          "latencyMs": {
+            "p50": 0.737,
+            "p95": 1.077,
+            "p99": 1.386,
+            "max": 2.958
+          }
+        },
+        {
+          "params": {
+            "payloadBytes": 16384,
+            "inFlight": 16,
+            "queueType": "classic"
+          },
+          "runs": 3,
+          "messages": 20000,
+          "failures": 0,
+          "durationSec": 2.2965,
+          "throughput": 8708.8,
+          "cpuSec": 2.399,
+          "peakRssMb": 157.5,
+          "throughputRuns": [
+            8708.8,
+            8393.2,
+            8967.5
+          ],
+          "latencyMs": {
+            "p50": 1.726,
+            "p95": 2.412,
+            "p99": 2.804,
+            "max": 4.375
+          }
+        },
+        {
+          "params": {
+            "payloadBytes": 131072,
+            "inFlight": 16,
+            "queueType": "classic"
+          },
+          "runs": 3,
+          "messages": 20000,
+          "failures": 0,
+          "durationSec": 17.3497,
+          "throughput": 1152.8,
+          "cpuSec": 17.867,
+          "peakRssMb": 260.3,
+          "throughputRuns": [
+            1158.3,
+            1125.4,
+            1152.8
+          ],
+          "latencyMs": {
+            "p50": 14.035,
+            "p95": 15.914,
+            "p99": 19.914,
+            "max": 24.767
+          }
+        },
+        {
+          "params": {
+            "payloadBytes": 256,
+            "inFlight": 1,
+            "queueType": "quorum"
+          },
+          "runs": 3,
+          "messages": 20000,
+          "failures": 0,
+          "durationSec": 18.3539,
+          "throughput": 1089.7,
+          "cpuSec": 2.214,
+          "peakRssMb": 260.3,
+          "throughputRuns": [
+            1114.3,
+            1089.7,
+            1087.1
+          ],
+          "latencyMs": {
+            "p50": 0.893,
+            "p95": 1.061,
+            "p99": 1.287,
+            "max": 7.231
+          }
+        },
+        {
+          "params": {
+            "payloadBytes": 256,
+            "inFlight": 16,
+            "queueType": "quorum"
+          },
+          "runs": 3,
+          "messages": 20000,
+          "failures": 0,
+          "durationSec": 1.8585,
+          "throughput": 10761.5,
+          "cpuSec": 0.894,
+          "peakRssMb": 260.3,
+          "throughputRuns": [
+            11077.7,
+            10403,
+            10761.5
+          ],
+          "latencyMs": {
+            "p50": 1.364,
+            "p95": 2.119,
+            "p99": 2.369,
+            "max": 4.18
+          }
+        },
+        {
+          "params": {
+            "payloadBytes": 256,
+            "inFlight": 64,
+            "queueType": "quorum"
+          },
+          "runs": 3,
+          "messages": 20000,
+          "failures": 0,
+          "durationSec": 0.7891,
+          "throughput": 25346.4,
+          "cpuSec": 0.751,
+          "peakRssMb": 260.3,
+          "throughputRuns": [
+            24385.1,
+            25346.4,
+            26741.2
+          ],
+          "latencyMs": {
+            "p50": 2.416,
+            "p95": 3.271,
+            "p99": 3.914,
+            "max": 5.726
+          }
+        }
+      ]
+    },
+    {
+      "sdk": "typescript",
+      "scenario": "publish-confirm",
+      "variant": "raw",
+      "runtime": "Node 22.22.1 (V8 12.4.254.21-node.35), polytransit 0.1.0-alpha.1, amqplib 2.4.3",
+      "cases": [
+        {
+          "params": {
+            "payloadBytes": 256,
+            "inFlight": 1,
+            "queueType": "classic"
+          },
+          "runs": 3,
+          "messages": 20000,
+          "failures": 0,
+          "durationSec": 3.3697,
+          "throughput": 5935.2,
+          "cpuSec": 0.96,
+          "peakRssMb": 83.5,
+          "throughputRuns": [
+            6150,
+            5601.9,
+            5935.2
+          ],
+          "latencyMs": {
+            "p50": 0.161,
+            "p95": 0.22,
+            "p99": 0.273,
+            "max": 2.606
+          }
+        },
+        {
+          "params": {
+            "payloadBytes": 256,
+            "inFlight": 16,
+            "queueType": "classic"
+          },
+          "runs": 3,
+          "messages": 20000,
+          "failures": 0,
+          "durationSec": 0.6262,
+          "throughput": 31937.3,
+          "cpuSec": 0.446,
+          "peakRssMb": 92,
+          "throughputRuns": [
+            33156.3,
+            31602.6,
+            31937.3
+          ],
+          "latencyMs": {
+            "p50": 0.497,
+            "p95": 0.659,
+            "p99": 0.763,
+            "max": 1.065
+          }
+        },
+        {
+          "params": {
+            "payloadBytes": 256,
+            "inFlight": 64,
+            "queueType": "classic"
+          },
+          "runs": 3,
+          "messages": 20000,
+          "failures": 0,
+          "durationSec": 0.3133,
+          "throughput": 63829.2,
+          "cpuSec": 0.254,
+          "peakRssMb": 93.3,
+          "throughputRuns": [
+            63829.2,
+            58544.5,
+            66809.8
+          ],
+          "latencyMs": {
+            "p50": 0.938,
+            "p95": 1.475,
+            "p99": 1.711,
+            "max": 2.088
+          }
+        },
+        {
+          "params": {
+            "payloadBytes": 1024,
+            "inFlight": 16,
+            "queueType": "classic"
+          },
+          "runs": 3,
+          "messages": 20000,
+          "failures": 0,
+          "durationSec": 0.6811,
+          "throughput": 29363.6,
+          "cpuSec": 0.374,
+          "peakRssMb": 95.6,
+          "throughputRuns": [
+            28952.3,
+            29363.6,
+            32389.4
+          ],
+          "latencyMs": {
+            "p50": 0.56,
+            "p95": 0.704,
+            "p99": 0.795,
+            "max": 1.007
+          }
+        },
+        {
+          "params": {
+            "payloadBytes": 16384,
+            "inFlight": 16,
+            "queueType": "classic"
+          },
+          "runs": 3,
+          "messages": 20000,
+          "failures": 0,
+          "durationSec": 1.1126,
+          "throughput": 17976.7,
+          "cpuSec": 1.132,
+          "peakRssMb": 103.6,
+          "throughputRuns": [
+            17976.7,
+            16762.4,
+            18070.8
+          ],
+          "latencyMs": {
+            "p50": 0.842,
+            "p95": 1.142,
+            "p99": 1.339,
+            "max": 1.811
+          }
+        },
+        {
+          "params": {
+            "payloadBytes": 131072,
+            "inFlight": 16,
+            "queueType": "classic"
+          },
+          "runs": 3,
+          "messages": 20000,
+          "failures": 0,
+          "durationSec": 8.7269,
+          "throughput": 2291.8,
+          "cpuSec": 8.885,
+          "peakRssMb": 145.2,
+          "throughputRuns": [
+            2300.8,
+            2208.6,
+            2291.8
+          ],
+          "latencyMs": {
+            "p50": 6.479,
+            "p95": 8.742,
+            "p99": 9.58,
+            "max": 11.52
+          }
+        },
+        {
+          "params": {
+            "payloadBytes": 256,
+            "inFlight": 1,
+            "queueType": "quorum"
+          },
+          "runs": 3,
+          "messages": 20000,
+          "failures": 0,
+          "durationSec": 17.0052,
+          "throughput": 1176.1,
+          "cpuSec": 1.375,
+          "peakRssMb": 145.2,
+          "throughputRuns": [
+            1166.6,
+            1176.1,
+            1183.8
+          ],
+          "latencyMs": {
+            "p50": 0.83,
+            "p95": 0.982,
+            "p99": 1.159,
+            "max": 6.657
+          }
+        },
+        {
+          "params": {
+            "payloadBytes": 256,
+            "inFlight": 16,
+            "queueType": "quorum"
+          },
+          "runs": 3,
+          "messages": 20000,
+          "failures": 0,
+          "durationSec": 1.6656,
+          "throughput": 12007.7,
+          "cpuSec": 0.38,
+          "peakRssMb": 145.2,
+          "throughputRuns": [
+            11367.3,
+            12007.7,
+            12055.3
+          ],
+          "latencyMs": {
+            "p50": 1.317,
+            "p95": 1.447,
+            "p99": 1.638,
+            "max": 6.81
+          }
+        },
+        {
+          "params": {
+            "payloadBytes": 256,
+            "inFlight": 64,
+            "queueType": "quorum"
+          },
+          "runs": 3,
+          "messages": 20000,
+          "failures": 0,
+          "durationSec": 0.5467,
+          "throughput": 36580.4,
+          "cpuSec": 0.26,
+          "peakRssMb": 145.2,
+          "throughputRuns": [
+            36580.4,
+            36215.7,
+            36829.3
+          ],
+          "latencyMs": {
+            "p50": 1.613,
+            "p95": 2.234,
+            "p99": 2.421,
+            "max": 2.889
+          }
+        }
+      ]
+    },
+    {
+      "sdk": "typescript",
+      "scenario": "consume",
+      "variant": "sdk",
+      "runtime": "Node 22.22.1 (V8 12.4.254.21-node.35), polytransit 0.1.0-alpha.1, amqplib 2.4.3",
+      "cases": [
+        {
+          "params": {
+            "payloadBytes": 256,
+            "prefetch": 16,
+            "handlerMs": 0,
+            "queueType": "classic"
+          },
+          "runs": 3,
+          "messages": 20000,
+          "failures": 0,
+          "durationSec": 0.6046,
+          "throughput": 33079,
+          "cpuSec": 0.78,
+          "peakRssMb": 124.6,
+          "throughputRuns": [
+            34391.8,
+            31729.4,
+            33079
+          ],
+          "latencyMs": null
+        },
+        {
+          "params": {
+            "payloadBytes": 256,
+            "prefetch": 64,
+            "handlerMs": 0,
+            "queueType": "classic"
+          },
+          "runs": 3,
+          "messages": 20000,
+          "failures": 0,
+          "durationSec": 0.4374,
+          "throughput": 45720.9,
+          "cpuSec": 0.463,
+          "peakRssMb": 138.8,
+          "throughputRuns": [
+            47387.5,
+            45720.9,
+            41405.3
+          ],
+          "latencyMs": null
+        },
+        {
+          "params": {
+            "payloadBytes": 16384,
+            "prefetch": 16,
+            "handlerMs": 0,
+            "queueType": "classic"
+          },
+          "runs": 3,
+          "messages": 20000,
+          "failures": 0,
+          "durationSec": 0.9166,
+          "throughput": 21820.1,
+          "cpuSec": 0.952,
+          "peakRssMb": 145.9,
+          "throughputRuns": [
+            21820.1,
+            19238.8,
+            22125
+          ],
+          "latencyMs": null
+        },
+        {
+          "params": {
+            "payloadBytes": 256,
+            "prefetch": 16,
+            "handlerMs": 0,
+            "queueType": "quorum"
+          },
+          "runs": 3,
+          "messages": 20000,
+          "failures": 0,
+          "durationSec": 1.612,
+          "throughput": 12406.6,
+          "cpuSec": 0.654,
+          "peakRssMb": 158.2,
+          "throughputRuns": [
+            12246.9,
+            12406.6,
+            12532
+          ],
+          "latencyMs": null
+        },
+        {
+          "params": {
+            "payloadBytes": 256,
+            "prefetch": 64,
+            "handlerMs": 0,
+            "queueType": "quorum"
+          },
+          "runs": 3,
+          "messages": 20000,
+          "failures": 0,
+          "durationSec": 0.5754,
+          "throughput": 34757.4,
+          "cpuSec": 0.495,
+          "peakRssMb": 174.1,
+          "throughputRuns": [
+            34757.4,
+            34143.1,
+            34947.3
+          ],
+          "latencyMs": null
+        }
+      ]
+    },
+    {
+      "sdk": "typescript",
+      "scenario": "consume",
+      "variant": "raw",
+      "runtime": "Node 22.22.1 (V8 12.4.254.21-node.35), polytransit 0.1.0-alpha.1, amqplib 2.4.3",
+      "cases": [
+        {
+          "params": {
+            "payloadBytes": 256,
+            "prefetch": 16,
+            "handlerMs": 0,
+            "queueType": "classic"
+          },
+          "runs": 3,
+          "messages": 20000,
+          "failures": 0,
+          "durationSec": 0.3494,
+          "throughput": 57238.4,
+          "cpuSec": 0.366,
+          "peakRssMb": 83.5,
+          "throughputRuns": [
+            58340.2,
+            43959.5,
+            57238.4
+          ],
+          "latencyMs": null
+        },
+        {
+          "params": {
+            "payloadBytes": 256,
+            "prefetch": 64,
+            "handlerMs": 0,
+            "queueType": "classic"
+          },
+          "runs": 3,
+          "messages": 20000,
+          "failures": 0,
+          "durationSec": 0.2332,
+          "throughput": 85778.5,
+          "cpuSec": 0.206,
+          "peakRssMb": 84.3,
+          "throughputRuns": [
+            66292.4,
+            87246.7,
+            85778.5
+          ],
+          "latencyMs": null
+        },
+        {
+          "params": {
+            "payloadBytes": 16384,
+            "prefetch": 16,
+            "handlerMs": 0,
+            "queueType": "classic"
+          },
+          "runs": 3,
+          "messages": 20000,
+          "failures": 0,
+          "durationSec": 0.6767,
+          "throughput": 29556.8,
+          "cpuSec": 0.667,
+          "peakRssMb": 123.6,
+          "throughputRuns": [
+            29965.7,
+            29001,
+            29556.8
+          ],
+          "latencyMs": null
+        },
+        {
+          "params": {
+            "payloadBytes": 256,
+            "prefetch": 16,
+            "handlerMs": 0,
+            "queueType": "quorum"
+          },
+          "runs": 3,
+          "messages": 20000,
+          "failures": 0,
+          "durationSec": 1.6385,
+          "throughput": 12206.5,
+          "cpuSec": 0.303,
+          "peakRssMb": 128.4,
+          "throughputRuns": [
+            12206.5,
+            11859.7,
+            12282.7
+          ],
+          "latencyMs": null
+        },
+        {
+          "params": {
+            "payloadBytes": 256,
+            "prefetch": 64,
+            "handlerMs": 0,
+            "queueType": "quorum"
+          },
+          "runs": 3,
+          "messages": 20000,
+          "failures": 0,
+          "durationSec": 0.5315,
+          "throughput": 37631.9,
+          "cpuSec": 0.224,
+          "peakRssMb": 128.7,
+          "throughputRuns": [
+            39983.9,
+            34055.4,
+            37631.9
+          ],
+          "latencyMs": null
+        }
+      ]
+    },
+    {
+      "sdk": "typescript",
+      "scenario": "concurrency",
+      "variant": "sdk",
+      "runtime": "Node 22.22.1 (V8 12.4.254.21-node.35), polytransit 0.1.0-alpha.1, amqplib 2.4.3",
+      "cases": [
+        {
+          "params": {
+            "payloadBytes": 256,
+            "prefetch": 1,
+            "handlerMs": 5,
+            "queueType": "classic"
+          },
+          "runs": 3,
+          "messages": 2000,
+          "failures": 0,
+          "durationSec": 14.3453,
+          "throughput": 139.4,
+          "cpuSec": 3.004,
+          "peakRssMb": 103,
+          "throughputRuns": [
+            139.4,
+            144.3,
+            138.3
+          ],
+          "latencyMs": null
+        },
+        {
+          "params": {
+            "payloadBytes": 256,
+            "prefetch": 4,
+            "handlerMs": 5,
+            "queueType": "classic"
+          },
+          "runs": 3,
+          "messages": 2000,
+          "failures": 0,
+          "durationSec": 3.4776,
+          "throughput": 575.1,
+          "cpuSec": 1.057,
+          "peakRssMb": 119.7,
+          "throughputRuns": [
+            575.1,
+            600.5,
+            571.6
+          ],
+          "latencyMs": null
+        },
+        {
+          "params": {
+            "payloadBytes": 256,
+            "prefetch": 16,
+            "handlerMs": 5,
+            "queueType": "classic"
+          },
+          "runs": 3,
+          "messages": 2000,
+          "failures": 0,
+          "durationSec": 0.7915,
+          "throughput": 2526.9,
+          "cpuSec": 0.245,
+          "peakRssMb": 124.1,
+          "throughputRuns": [
+            2465.6,
+            2691.5,
+            2526.9
+          ],
+          "latencyMs": null
+        },
+        {
+          "params": {
+            "payloadBytes": 256,
+            "prefetch": 64,
+            "handlerMs": 5,
+            "queueType": "classic"
+          },
+          "runs": 3,
+          "messages": 2000,
+          "failures": 0,
+          "durationSec": 0.1888,
+          "throughput": 10592.4,
+          "cpuSec": 0.086,
+          "peakRssMb": 128.6,
+          "throughputRuns": [
+            10761.7,
+            10520.9,
+            10592.4
+          ],
+          "latencyMs": null
+        }
+      ]
+    },
+    {
+      "sdk": "typescript",
+      "scenario": "concurrency",
+      "variant": "raw",
+      "runtime": "Node 22.22.1 (V8 12.4.254.21-node.35), polytransit 0.1.0-alpha.1, amqplib 2.4.3",
+      "cases": [
+        {
+          "params": {
+            "payloadBytes": 256,
+            "prefetch": 1,
+            "handlerMs": 5,
+            "queueType": "classic"
+          },
+          "runs": 3,
+          "messages": 2000,
+          "failures": 0,
+          "durationSec": 13.6934,
+          "throughput": 146.1,
+          "cpuSec": 2.087,
+          "peakRssMb": 82.4,
+          "throughputRuns": [
+            146.1,
+            151.7,
+            145.7
+          ],
+          "latencyMs": null
+        },
+        {
+          "params": {
+            "payloadBytes": 256,
+            "prefetch": 4,
+            "handlerMs": 5,
+            "queueType": "classic"
+          },
+          "runs": 3,
+          "messages": 2000,
+          "failures": 0,
+          "durationSec": 3.4536,
+          "throughput": 579.1,
+          "cpuSec": 0.653,
+          "peakRssMb": 82.4,
+          "throughputRuns": [
+            567.3,
+            607.4,
+            579.1
+          ],
+          "latencyMs": null
+        },
+        {
+          "params": {
+            "payloadBytes": 256,
+            "prefetch": 16,
+            "handlerMs": 5,
+            "queueType": "classic"
+          },
+          "runs": 3,
+          "messages": 2000,
+          "failures": 0,
+          "durationSec": 0.8199,
+          "throughput": 2439.3,
+          "cpuSec": 0.149,
+          "peakRssMb": 82.4,
+          "throughputRuns": [
+            2439.3,
+            2491,
+            2342.1
+          ],
+          "latencyMs": null
+        },
+        {
+          "params": {
+            "payloadBytes": 256,
+            "prefetch": 64,
+            "handlerMs": 5,
+            "queueType": "classic"
+          },
+          "runs": 3,
+          "messages": 2000,
+          "failures": 0,
+          "durationSec": 0.1781,
+          "throughput": 11229,
+          "cpuSec": 0.035,
+          "peakRssMb": 82.4,
+          "throughputRuns": [
+            11250,
+            11026.3,
+            11229
+          ],
+          "latencyMs": null
+        }
+      ]
+    },
+    {
+      "sdk": "typescript",
+      "scenario": "validation",
+      "variant": "validate",
+      "runtime": "Node 22.22.1 (V8 12.4.254.21-node.35), polytransit 0.1.0-alpha.1, amqplib 2.4.3",
+      "cases": [
+        {
+          "params": {
+            "payloadBytes": 256
+          },
+          "runs": 3,
+          "messages": 50000,
+          "failures": 0,
+          "durationSec": 0.0341,
+          "throughput": 1465745.8,
+          "cpuSec": 0.039,
+          "peakRssMb": 81.1,
+          "throughputRuns": [
+            1413114,
+            1465745.8,
+            1566847.8
+          ],
+          "latencyMs": {
+            "p50": 0.001,
+            "p95": 0.001,
+            "p99": 0.001,
+            "max": 0.448
+          }
+        },
+        {
+          "params": {
+            "payloadBytes": 4096
+          },
+          "runs": 3,
+          "messages": 50000,
+          "failures": 0,
+          "durationSec": 0.0924,
+          "throughput": 541151.7,
+          "cpuSec": 0.096,
+          "peakRssMb": 91.2,
+          "throughputRuns": [
+            541151.7,
+            528655,
+            577775.7
+          ],
+          "latencyMs": {
+            "p50": 0.002,
+            "p95": 0.002,
+            "p99": 0.002,
+            "max": 0.154
+          }
+        },
+        {
+          "params": {
+            "payloadBytes": 65536
+          },
+          "runs": 3,
+          "messages": 50000,
+          "failures": 0,
+          "durationSec": 0.9898,
+          "throughput": 50516.7,
+          "cpuSec": 0.99,
+          "peakRssMb": 94.5,
+          "throughputRuns": [
+            52618.7,
+            46987.8,
+            50516.7
+          ],
+          "latencyMs": {
+            "p50": 0.018,
+            "p95": 0.026,
+            "p99": 0.048,
+            "max": 1.121
+          }
+        }
+      ]
+    },
+    {
+      "sdk": "typescript",
+      "scenario": "validation",
+      "variant": "parse",
+      "runtime": "Node 22.22.1 (V8 12.4.254.21-node.35), polytransit 0.1.0-alpha.1, amqplib 2.4.3",
+      "cases": [
+        {
+          "params": {
+            "payloadBytes": 256
+          },
+          "runs": 3,
+          "messages": 50000,
+          "failures": 0,
+          "durationSec": 0.0251,
+          "throughput": 1991653.9,
+          "cpuSec": 0.029,
+          "peakRssMb": 81,
+          "throughputRuns": [
+            1991653.9,
+            1845726.6,
+            2009921.1
+          ],
+          "latencyMs": {
+            "p50": 0,
+            "p95": 0.001,
+            "p99": 0.001,
+            "max": 0.633
+          }
+        },
+        {
+          "params": {
+            "payloadBytes": 4096
+          },
+          "runs": 3,
+          "messages": 50000,
+          "failures": 0,
+          "durationSec": 0.0798,
+          "throughput": 626878.6,
+          "cpuSec": 0.083,
+          "peakRssMb": 91,
+          "throughputRuns": [
+            626878.6,
+            579172.9,
+            630828.6
+          ],
+          "latencyMs": {
+            "p50": 0.001,
+            "p95": 0.002,
+            "p99": 0.002,
+            "max": 0.123
+          }
+        },
+        {
+          "params": {
+            "payloadBytes": 65536
+          },
+          "runs": 3,
+          "messages": 50000,
+          "failures": 0,
+          "durationSec": 0.9302,
+          "throughput": 53753.7,
+          "cpuSec": 0.938,
+          "peakRssMb": 96,
+          "throughputRuns": [
+            53868.5,
+            49687.7,
+            53753.7
+          ],
+          "latencyMs": {
+            "p50": 0.018,
+            "p95": 0.021,
+            "p99": 0.048,
+            "max": 1.099
+          }
+        }
+      ]
+    }
+  ]
+}

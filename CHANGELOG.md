@@ -4,7 +4,11 @@
 
 ### Added
 - Queue-type policies `classic` (default) and `quorum` for consumer, invalid and error queues, with per-contract overrides (PT-401, [docs/topology.md](docs/topology.md)).
+- Benchmark harness `bench/` (PT-402, [docs/benchmarks.md](docs/benchmarks.md)): publisher confirms, consume, concurrency and validation scenarios for the three SDKs against the direct RabbitMQ client, classic versus quorum queues, one JSON and one Markdown report with environment metadata; a small profile runs in CI.
 - `TopologyConflictException` (.NET) / `TopologyConflictError` (Python, TypeScript) when an existing queue conflicts with the configured policy. Queues are never altered or deleted.
+
+### Fixed
+- TypeScript: the SDK now connects with `noDelay` (TCP_NODELAY). amqplib leaves Nagle's algorithm on, which made every confirmed publish of a few KB or more wait about 40 ms for the broker's delayed ACK (a sequential 16 KB publish took 46 ms instead of 1.4 ms). Found by the benchmark harness (PT-402).
 
 ### Changed (may fail startup of existing deployments)
 - .NET: `RabbitMq:PrefetchCount` and `RabbitMq:ConsumerConcurrency` from configuration used to be ignored and now take effect.

@@ -90,7 +90,7 @@ const checkLimit = (limit: number) => {
 };
 
 async function withChannel<T>(amqpUrl: string, fn: (ch: ConfirmChannel) => Promise<T>): Promise<T> {
-  const conn = await connect(amqpUrl);
+  const conn = await connect(amqpUrl, { noDelay: true }); // see client.ts: Nagle plus delayed ACK costs ~40 ms per larger publish
   try {
     const ch = await conn.createConfirmChannel();
     ch.on("error", () => { /* surfaced through the failing call */ });
