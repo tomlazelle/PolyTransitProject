@@ -22,12 +22,12 @@ call per message); invalid messages are never published and never reach handlers
 Short, copy-pasteable examples of defining a message, publishing it and consuming it, in each language (the same contract,
 so they interoperate):
 
-* [.NET](docs/quickstart/dotnet.md): a C# record implements the contract; `AddPublisher<T>()`, `IMessageConsumer<T>`
-* [Python](docs/quickstart/python.md): `Messaging(...)`, `publishes(...)`, `consumes(...)`
-* [TypeScript / Node](docs/quickstart/typescript.md): the same shape as Python, with `await m.start()`
-* [Go](docs/quickstart/go.md): `polytransit.New(...)`, `Publishes`, `Consumes`, `Start(ctx)`
+* [.NET](https://github.com/tomlazelle/PolyTransitProject/wiki/Quickstart-DotNet): a C# record implements the contract; `AddPublisher<T>()`, `IMessageConsumer<T>`
+* [Python](https://github.com/tomlazelle/PolyTransitProject/wiki/Quickstart-Python): `Messaging(...)`, `publishes(...)`, `consumes(...)`
+* [TypeScript / Node](https://github.com/tomlazelle/PolyTransitProject/wiki/Quickstart-TypeScript): the same shape as Python, with `await m.start()`
+* [Go](https://github.com/tomlazelle/PolyTransitProject/wiki/Quickstart-Go): `polytransit.New(...)`, `Publishes`, `Consumes`, `Start(ctx)`
 
-Start with the [overview](docs/quickstart/README.md) (the contract file and a local broker), or jump to the Compose demo below.
+Start with the [overview](https://github.com/tomlazelle/PolyTransitProject/wiki/Quickstart) (the contract file and a local broker), or jump to the Compose demo below.
 
 ## Run it
 
@@ -52,7 +52,7 @@ docker compose logs -f sample-consumer
 curl -H 'content-type: application/json' -d '{"total":-5}' http://localhost:5051/orders
 ```
 
-The registry also serves an optional contract catalog at <http://localhost:5050/catalog/> ([docs/catalog.md](docs/catalog.md)): search contracts, read schemas, copy examples, see what changed between versions.
+The registry also serves an optional contract catalog at <http://localhost:5050/catalog/> ([Contract Catalog (wiki)](https://github.com/tomlazelle/PolyTransitProject/wiki/Contract-Catalog)): search contracts, read schemas, copy examples, see what changed between versions.
 
 Canonical schemas in [`contracts/`](contracts) are seeded into the registry at startup. Re-running is idempotent;
 changing an already-registered version fails loudly (versions are immutable, so add a new version file instead).
@@ -172,7 +172,7 @@ Behaviour options (all also settable from configuration):
 | `RetryBackoffFactor` / `RetryJitter` | `2.0` / `true` | Growth per retry; jitter waits the delay or half of it |
 | `StartupRetryTimeout` | `0` (fail fast) | Window in which an unreachable registry or broker is retried at startup |
 | `RabbitMq:ConsumerConcurrency` | `1` | Messages handled in parallel per queue (at least 1, at most the prefetch) |
-| `RabbitMq:QueueType` | `classic` | `classic` or `quorum` for the consumer, invalid and error queues; per-contract overrides; never alters an existing queue ([topology.md](docs/topology.md)) |
+| `RabbitMq:QueueType` | `classic` | `classic` or `quorum` for the consumer, invalid and error queues; per-contract overrides; never alters an existing queue ([topology.md](https://github.com/tomlazelle/PolyTransitProject/wiki/Topology)) |
 | `RabbitMq:PrefetchCount` | `16` | Unacknowledged deliveries per consumer |
 | `RabbitMq:NetworkRecoveryInterval` | `5s` | Delay between automatic reconnect attempts |
 | `RabbitMq:ShutdownTimeout` | `30s` | How long stop waits for in-flight handlers |
@@ -197,23 +197,23 @@ One repository, one language-neutral core, one folder per language SDK. `contrac
 | Path | Purpose |
 | --- | --- |
 | `contracts/` | Canonical JSON Schemas (`<domain>/<name>/<version>.json`), the source of truth for every language |
-| `docs/quickstart/` | Short define / publish / consume examples for .NET, Python, TypeScript and Go |
+| [Quickstart (wiki)](https://github.com/tomlazelle/PolyTransitProject/wiki/Quickstart) | Short define / publish / consume examples for .NET, Python, TypeScript and Go |
 | `docs/protocol.md` | The language-neutral wire protocol |
-| `docs/codegen.md` | Generating C#, Python and TypeScript model types from the contracts: supported constructs, refusals, determinism |
-| `docs/catalog.md` | The optional contract catalog page in the registry: browse, search, examples, version changes; security model |
+| [Code Generation (wiki)](https://github.com/tomlazelle/PolyTransitProject/wiki/Code-Generation) | Generating C#, Python and TypeScript model types from the contracts: supported constructs, refusals, determinism |
+| [Contract Catalog (wiki)](https://github.com/tomlazelle/PolyTransitProject/wiki/Contract-Catalog) | The optional contract catalog page in the registry: browse, search, examples, version changes; security model |
 | `docs/compatibility.md` | Compatibility modes, the check API and enforcement in the registry |
-| `docs/contract-notifications.md` | Registry announcements of new contract versions and how instances subscribe |
+| [Contract Notifications (wiki)](https://github.com/tomlazelle/PolyTransitProject/wiki/Contract-Notifications) | Registry announcements of new contract versions and how instances subscribe |
 | `docs/commands.md` | Point-to-point commands to a named endpoint: addressing, `send` vs `publish`, competing workers, missing endpoints |
 | `docs/request-response.md` | Request/response: typed answers over commands, timeouts, failures, reply addresses |
-| `docs/topology.md` | Queue-type policies (classic/quorum), prefetch and concurrency validation, safe handling of existing queues |
-| `docs/benchmarks.md` | The benchmark harness: what it measures, how to run it, how to read a report (and why it is not a capacity claim) |
+| [Topology (wiki)](https://github.com/tomlazelle/PolyTransitProject/wiki/Topology) | Queue-type policies (classic/quorum), prefetch and concurrency validation, safe handling of existing queues |
+| [Benchmarks (wiki)](https://github.com/tomlazelle/PolyTransitProject/wiki/Benchmarks) | The benchmark harness: what it measures, how to run it, how to read a report (and why it is not a capacity claim) |
 | `docs/outbox.md` | Transactional outbox (.NET, PostgreSQL): messages stored with your business change, dispatched with retries and leases |
-| `docs/observability.md` | Correlation, causation and OpenTelemetry tracing across SDKs: wire headers, spans, attributes, what is never recorded |
-| `docs/contract-refresh.md` | Loading new contract versions into a running service safely: rules, triggers, outcomes, metrics |
+| [Observability (wiki)](https://github.com/tomlazelle/PolyTransitProject/wiki/Observability) | Correlation, causation and OpenTelemetry tracing across SDKs: wire headers, spans, attributes, what is never recorded |
+| [Contract Refresh (wiki)](https://github.com/tomlazelle/PolyTransitProject/wiki/Contract-Refresh) | Loading new contract versions into a running service safely: rules, triggers, outcomes, metrics |
 | `docs/registry-security.md` | Registry authentication (JWT), scopes, namespaces, TLS and rotation guidance |
-| `docs/contract-ci.md` | `polytransit-contracts`: lint, validate, diff, compatibility, publish and generate in CI, with a GitHub Actions example |
+| [Contract CI (wiki)](https://github.com/tomlazelle/PolyTransitProject/wiki/Contract-CI) | `polytransit-contracts`: lint, validate, diff, compatibility, publish and generate in CI, with a GitHub Actions example |
 | `docs/idempotency.md` | Optional duplicate suppression (inbox) with PostgreSQL |
-| `docs/operations.md` | Inspecting and replaying failed messages (`polytransit-admin`) |
+| [Operations (wiki)](https://github.com/tomlazelle/PolyTransitProject/wiki/Operations) | Inspecting and replaying failed messages (`polytransit-admin`) |
 | `conformance/` | Language-neutral test vectors every SDK must pass |
 | `interop/` | Cross-language matrix (every SDK publishes, every SDK consumes) |
 | `dotnet/`, `python/`, `typescript/`, `go/` | The SDKs (.NET projects listed below) |

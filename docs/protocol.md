@@ -45,7 +45,7 @@ Three separate version dimensions exist and are unrelated:
 | `timestamp` | yes | RFC 3339 / ISO-8601 string | Producers write UTC with `Z`; consumers accept any offset |
 | `source` | yes | non-empty string | Publishing application name |
 | `payload` | yes | JSON value | Validated against the contract's JSON Schema |
-| `correlationId`, `causationId` | no | non-empty string or `null` | Business correlation and the `messageId` of the causing message; never a trace id. See [observability.md](observability.md) |
+| `correlationId`, `causationId` | no | non-empty string or `null` | Business correlation and the `messageId` of the causing message; never a trace id. See [observability.md](https://github.com/tomlazelle/PolyTransitProject/wiki/Observability) |
 
 Consumers **ignore unknown envelope fields** (forward compatibility). The envelope is owned by this protocol; **never**
 repeat envelope fields inside a payload schema.
@@ -60,7 +60,7 @@ repeat envelope fields inside a payload schema.
 | `x-message-kind`, `x-endpoint` | commands, requests, responses | `command`, `request` or `response`, and (not on a response) the destination endpoint; see the destination endpoint ([commands.md](commands.md)); absent on events |
 | `x-reply-to`, `x-expires-at` | requests only | The caller's reply queue and the instant after which nobody waits ([request-response.md](request-response.md)) |
 | `x-in-reply-to`, `x-reply-status` | responses only | The request's `messageId`, and `ok` or `error` |
-| `traceparent`, `tracestate` | when a trace is active | W3C Trace Context, written by the producer when tracing is on. Optional, ignored when absent or invalid; it never makes a message invalid ([observability.md](observability.md)) |
+| `traceparent`, `tracestate` | when a trace is active | W3C Trace Context, written by the producer when tracing is on. Optional, ignored when absent or invalid; it never makes a message invalid ([observability.md](https://github.com/tomlazelle/PolyTransitProject/wiki/Observability)) |
 
 The **envelope is authoritative**; headers are conveniences. A producer must not add library-specific headers
 (the reference implementation has a test asserting the exact header set). AMQP properties used: `content-type:
@@ -87,13 +87,13 @@ All names come from one function each in the reference implementation (`RabbitMq
 | Object | Name | Properties |
 | --- | --- | --- |
 | Exchange | `message.<contract-name>` | durable, **fanout**; shared by all versions of the contract |
-| Consumer queue | `<application>.<contract-name>` | durable; bound to the exchange (routing key empty); `classic` (no `x-queue-type`) or `quorum` per the [queue policy](topology.md) |
+| Consumer queue | `<application>.<contract-name>` | durable; bound to the exchange (routing key empty); `classic` (no `x-queue-type`) or `quorum` per the [queue policy](https://github.com/tomlazelle/PolyTransitProject/wiki/Topology) |
 | Invalid queue | `<application>.<contract-name>._invalid` | durable; reached via the default exchange; queue policy as the consumer queue |
 | Error queue | `<application>.<contract-name>._error` | durable; reached via the default exchange; queue policy as the consumer queue |
 | Command queue | `<endpoint>.<contract-name>._command` | durable; **not** bound to any exchange; reached through the default exchange with the queue name as routing key ([ADR 002](adr/002-command-routing.md)). Its invalid, error and retry queues are named from it by the rules in this table |
 | Retry wait queue | `<application>.<contract-name>._retry.<delay-ms>` | durable quorum queue, one per distinct retry delay; `x-dead-letter-strategy=at-least-once`, `x-overflow=reject-publish`, `x-message-ttl=<delay-ms>`, `x-dead-letter-exchange=""`, `x-dead-letter-routing-key=<consumer queue>`; declared by the consumer at start ([ADR 001](adr/001-delayed-retry-topology.md)) |
 
-An existing queue is never deleted or altered; a declaration that conflicts with it (for example a different queue type) fails startup ([ADR 005](adr/005-queue-policies.md), [topology.md](topology.md)).
+An existing queue is never deleted or altered; a declaration that conflicts with it (for example a different queue type) fails startup ([ADR 005](adr/005-queue-policies.md), [topology.md](https://github.com/tomlazelle/PolyTransitProject/wiki/Topology)).
 
 Each consuming application owns one queue per contract it consumes, so every application receives its own copy of
 each message (publish/subscribe). Two applications never compete for one queue unless they share an application name.
@@ -190,7 +190,7 @@ original headers untouched, plus:
 
 ### 6.4 Replay metadata (operator tools)
 
-Replaying a message from `_error` or `_invalid` ([operations.md](operations.md)) republishes it, confirmed, to the queue named by
+Replaying a message from `_error` or `_invalid` ([operations.md](https://github.com/tomlazelle/PolyTransitProject/wiki/Operations)) republishes it, confirmed, to the queue named by
 `x-original-queue` (the source queue name without its `._error` / `._invalid` suffix if the header is absent) **before** removing
 the original. The message id and all other headers are kept; `x-error-*`, `x-invalid-*`, `x-retry-*` and `x-death*` are removed
 (the retry counter resets, so the message gets its full attempts); these are added:
@@ -229,7 +229,7 @@ These are protocol-level expectations so that SDKs behave the same way, not impl
 | `GET /contracts` | List all contracts | `200` |
 | `POST /contracts` (`?dryRun=true` stores nothing: `200 {dryRun, outcome: created\|alreadyRegistered}` instead of `201`) | Register a contract | `201` created; `200` identical content already registered; `409` same `(name, version)` with different content, or (when compatibility is enforced) an incompatible new version, with a structured `compatibility` report; `400` invalid |
 | `POST /contracts/{name}/compatibility` | Non-mutating compatibility check of a candidate schema ([docs/compatibility.md](compatibility.md)) | `200` report; `404` nothing to compare with; `400` |
-| `GET /contracts/{name}/{version}/example` | A verified sample payload built from the schema ([docs/catalog.md](catalog.md)) | `200`, `404`, `400` |
+| `GET /contracts/{name}/{version}/example` | A verified sample payload built from the schema ([Contract Catalog (wiki)](https://github.com/tomlazelle/PolyTransitProject/wiki/Contract-Catalog)) | `200`, `404`, `400` |
 | `GET /contracts/{name}/changes` | Every version with the changes and compatibility output from the previous one | `200`, `404` |
 | `GET /health` | Liveness | `200` |
 
@@ -263,11 +263,11 @@ After a successful registration the registry may announce it on the broker's con
 a JSON body `{eventId, type: "contract.published", name, version, hash, publishedAt}` that references the contract and never
 carries the schema. Every running instance listens on its own exclusive queue. Notifications are best effort (duplicated, delayed,
 reordered or lost), so a receiver deduplicates by `eventId` and reconciles with the registry. See
-[contract-notifications.md](contract-notifications.md) and [`conformance/notifications/`](../conformance/notifications).
+[contract-notifications.md](https://github.com/tomlazelle/PolyTransitProject/wiki/Contract-Notifications) and [`conformance/notifications/`](../conformance/notifications).
 
 ### 8.2 Runtime contract refresh
 
-A running SDK may add contracts after startup ([contract-refresh.md](contract-refresh.md)). It fetches `name:version` from the registry,
+A running SDK may add contracts after startup ([contract-refresh.md](https://github.com/tomlazelle/PolyTransitProject/wiki/Contract-Refresh)). It fetches `name:version` from the registry,
 requires the answer to be for that identity, `json-schema`/`2020-12`, with a valid `hash` (and, when triggered by a notification, the
 announced one), compiles the schema, and only then adds it to the loaded set in one step. A version that is already loaded is never
 changed: different registry content for it is a conflict and the loaded entry is kept. Concurrent refreshes of one contract share
@@ -284,6 +284,6 @@ which case it is retried (and ends in the error queue, never lost) until the ver
 * [ ] Implements the consumer pipeline and ACK rules of section 6, including `x-retry-count`, the delayed-retry wait queues (retry vectors in `conformance/retry`) and the error queue.
 * [ ] Behaves as described in section 7 on connection loss, startup and shutdown.
 * [ ] If it refreshes contracts at runtime, follows section 8.2 and passes `conformance/refresh`.
-* [ ] Writes and reads `correlationId`/`causationId` and the W3C `traceparent` header as in [observability.md](observability.md), and passes `conformance/tracing`.
+* [ ] Writes and reads `correlationId`/`causationId` and the W3C `traceparent` header as in [observability.md](https://github.com/tomlazelle/PolyTransitProject/wiki/Observability), and passes `conformance/tracing`.
 * [ ] If it sends or handles commands, follows section 5.1 and passes `conformance/commands`.
 * [ ] If it sends or handles requests, follows section 5.2 and passes `conformance/requests`.

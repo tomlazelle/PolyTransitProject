@@ -100,7 +100,7 @@ Versions that are numerically equal but spelled differently (`1.0` and `1.0.0`) 
 Registrations are serialized in the registry process (its SQLite store is single-node), so concurrent versions are each checked
 against the true latest one. Registering identical content again stays idempotent. Seeding (`Seeding:Directory`) uses the same path, in numeric version order (`1.9` before `1.10`), so an incompatible
 file fails registry startup with the findings, which fails a CI run that seeds a registry. The command-line check for pipelines is
-[`polytransit-contracts`](contract-ci.md).
+[`polytransit-contracts`](https://github.com/tomlazelle/PolyTransitProject/wiki/Contract-CI).
 
 ## Test vectors
 

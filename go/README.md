@@ -54,13 +54,13 @@ cd go && go run ./examples/quickstart
   `Requests`/`Request` and `Responds` for request/response. Return a `*RequestFailure` from a responder to reject on purpose
   ([`docs/commands.md`](../docs/commands.md), [`docs/request-response.md`](../docs/request-response.md)).
 * **Topology.** `QueueType` / `ContractQueueTypes` choose classic or quorum queues; an existing queue is never altered, a conflict is
-  a `*TopologyConflictError` ([`docs/topology.md`](../docs/topology.md)).
+  a `*TopologyConflictError` ([Topology (wiki)](https://github.com/tomlazelle/PolyTransitProject/wiki/Topology)).
 * **Resilience.** The broker connection is rebuilt automatically with topology and consumers restored; while it is down publishes
   fail immediately and `IsReady()` is false. `Stop` waits for running handlers (`ShutdownTimeout`), then cancels them; their
   messages are redelivered.
 * **Correlation and tracing.** Inside a handler, `Publish` fills `correlationId` and `causationId` from the message being handled
   (override with `WithCorrelationID`, `WithCausationID`). Spans and the W3C `traceparent` header use the OpenTelemetry API and are
-  no-ops without a tracer provider; `DisableTracing` turns them off ([`docs/observability.md`](../docs/observability.md)).
+  no-ops without a tracer provider; `DisableTracing` turns them off ([Observability (wiki)](https://github.com/tomlazelle/PolyTransitProject/wiki/Observability)).
 
 ## Not in this release
 

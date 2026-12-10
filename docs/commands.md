@@ -26,7 +26,7 @@ Validate locally, build the canonical envelope (`source` = the sender), publish 
 exchange with routing key `<endpoint>.C._command`. The outcomes are `publish`'s ([delivery-semantics.md](delivery-semantics.md))
 plus one: **endpoint not found**, a kind of *unroutable*, when the broker returns the message because that queue does not exist
 (no worker of the endpoint has ever started). Correlation and causation are filled in exactly as for events
-([observability.md](observability.md)); the span is named `<contract> send`.
+([observability.md](https://github.com/tomlazelle/PolyTransitProject/wiki/Observability)); the span is named `<contract> send`.
 
 ## Receiving
 
