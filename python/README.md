@@ -35,7 +35,7 @@ Publishing is at-least-once: a returned `publish()` means the broker confirmed i
 Inside a handler, `publish()` fills `correlation_id` / `causation_id` from the message being handled (override them explicitly if you like), and
 `current_message()` returns it. With `opentelemetry-api` installed (`pip install polytransit[otel]`) publish, receive and handler spans are
 emitted and the W3C `traceparent` header continues the trace across services and SDKs; without it nothing changes. `tracing=False` turns spans
-and trace headers off. See [`docs/observability.md`](../docs/observability.md).
+and trace headers off. See [Observability (wiki)](https://github.com/tomlazelle/PolyTransitProject/wiki/Observability).
 
 Commands: `m.sends("name:1.0")` / `await m.send("name", "endpoint", payload)` sends point-to-point to a named endpoint (the receiving application's name), and
 `m.handles("name:1.0", handler)` receives them; workers sharing an `application_name` compete, and a missing endpoint raises `EndpointNotFoundError`. See

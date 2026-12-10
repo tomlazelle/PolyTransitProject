@@ -65,7 +65,7 @@ second registration at startup.
 ### What does not change
 
 The envelope, contract validation, the invalid and error queues, replay (`x-original-queue` names the command queue), the
-retry ladder, correlation / causation ([observability.md](../observability.md)) and registry behaviour. `source` stays the sender.
+retry ladder, correlation / causation ([observability.md](https://github.com/tomlazelle/PolyTransitProject/wiki/Observability)) and registry behaviour. `source` stays the sender.
 
 ## Consequences
 

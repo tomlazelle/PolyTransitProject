@@ -23,7 +23,7 @@ existing deployment, must not be surprised. A queue's type cannot be changed by 
 ## Not in scope
 
 Stream queues, per-queue `x-delivery-limit`, replication factor and leader placement. These are broker-side concerns better set with RabbitMQ policies
-(`rabbitmqctl set_policy`), which apply to existing queues without redeclaration. See [topology.md](../topology.md).
+(`rabbitmqctl set_policy`), which apply to existing queues without redeclaration. See [topology.md](https://github.com/tomlazelle/PolyTransitProject/wiki/Topology).
 
 ## Consequences
 

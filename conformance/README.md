@@ -63,7 +63,7 @@ registry with two seeded contracts (`orders.order-submitted:1.0`, `payments.paym
 give `result` (`event`, `ignored` for an unknown `type`, or `invalid`); for `event`, `eventId`, `name`, `version` and `hash`
 must match; an `invalid` result's reason mentions the offending field. `sequence.json`: `{ capacity, deliveries, delivered }`:
 feeding the (already parsed) deliveries through a deduper that remembers the last `capacity` distinct event ids must hand the
-handler exactly `delivered`, in order. See [docs/contract-notifications.md](../docs/contract-notifications.md).
+handler exactly `delivered`, in order. See [Contract Notifications (wiki)](https://github.com/tomlazelle/PolyTransitProject/wiki/Contract-Notifications).
 
 ## `refresh/decisions.json` – runtime contract refresh
 
@@ -71,7 +71,7 @@ handler exactly `delivered`, in order. See [docs/contract-notifications.md](../d
 answered for `identity`; `loadedHash` is the hash of the entry already loaded (`null`: none); `expectedHash` is the hash a
 notification announced. The decision (checked in this order: identity, schema type and version, hash form, notification hash, then
 loaded-versus-registry, then compiling) must be `loaded`, `unchanged`, `conflict`, `rejected` or `invalidSchema`; everything but
-`loaded` leaves the loaded set as it was. See [docs/contract-refresh.md](../docs/contract-refresh.md).
+`loaded` leaves the loaded set as it was. See [Contract Refresh (wiki)](https://github.com/tomlazelle/PolyTransitProject/wiki/Contract-Refresh).
 
 ## `tracing/` – trace context and correlation
 
@@ -79,7 +79,7 @@ loaded-versus-registry, then compiling) must be `loaded`, `unchanged`, `conflict
 delivery must give `valid`; a valid header yields a remote parent with that trace id, parent id and sampled flag, an invalid or
 absent one is ignored (a new trace starts; the message is **not** rejected). `correlation.json`: `{ cases: [{ name, inbound,
 explicit, expect }] }`: the `correlationId`/`causationId` a publish gets from the message being handled (`inbound`, or `null`) and
-the caller's explicit values; empty strings mean "not set". See [docs/observability.md](../docs/observability.md).
+the caller's explicit values; empty strings mean "not set". See [Observability (wiki)](https://github.com/tomlazelle/PolyTransitProject/wiki/Observability).
 
 ## `requests/reply-address.json` – reply addresses
 
@@ -102,9 +102,9 @@ command queue for `contract` is exactly `queue` (`<endpoint>.<contract>._command
 
 `{ queueTypes: [{ name, queueType, valid, arguments? }], prefetch: [{ name, value, valid }] }`. A valid `queueType` (`classic` or `quorum`, exact
 lower case) declares the consumer, invalid and error queues with exactly `arguments` as x-arguments (classic declares none, so an upgrade never changes an
-existing queue, and the broker's own default type applies); an invalid one must fail startup. A `prefetch` must be an integer 1-65535. See [docs/topology.md](../docs/topology.md).
+existing queue, and the broker's own default type applies); an invalid one must fail startup. A `prefetch` must be an integer 1-65535. See [Topology (wiki)](https://github.com/tomlazelle/PolyTransitProject/wiki/Topology).
 
 ## `codegen/` – generated models
 
 Contracts, golden generator output per language, round-trip payloads and the schemas that must be refused. See
-[docs/codegen.md](../docs/codegen.md#conformance). The .NET generator test owns the golden files; every SDK suite loads them.
+[Code Generation (wiki)](https://github.com/tomlazelle/PolyTransitProject/wiki/Code-Generation#conformance). The .NET generator test owns the golden files; every SDK suite loads them.
