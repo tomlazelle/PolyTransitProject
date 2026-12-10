@@ -638,3 +638,37 @@ func TestStopWaitsForRunningHandlers(t *testing.T) {
 	}
 	_ = fmt.Sprint()
 }
+
+func TestUnvalidatedPubSubWorksWithNoRegisteredContractAndNoRegistry(t *testing.T) {
+	name := app("go-it")
+	got := make(chan string, 4)
+	// No RegistryURL at all, and a contract that exists nowhere: only the opt-in makes this legal.
+	m := newMessaging(t, name, func(c *Config) { c.RegistryURL = "" })
+	contractName := "scratch.note-" + uuid.NewString()[:6]
+	contract := contractName + ":1.0"
+	_ = m.Publishes(contract, Unvalidated())
+	_ = m.Consumes(contract, func(ctx context.Context, msg *Message) error { got <- string(msg.Payload); return nil }, Unvalidated())
+	start(t, m)
+
+	if _, err := m.Publish(context.Background(), contractName, map[string]any{"free": "form", "n": 1}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case body := <-got:
+		if !strings.Contains(body, `"free":"form"`) {
+			t.Fatalf("payload not delivered as sent: %s", body)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("not delivered")
+	}
+}
+
+func TestAValidatedDeclarationOfAnUnregisteredContractStillFailsStartup(t *testing.T) {
+	m := newMessaging(t, app("go-it"), nil)
+	_ = m.Publishes("scratch.never-registered:1.0")
+	err := m.Start(context.Background())
+	var se *StartupError
+	if !errors.As(err, &se) || !strings.Contains(err.Error(), "scratch.never-registered:1.0") {
+		t.Fatalf("want a startup error naming the contract, got %v", err)
+	}
+}

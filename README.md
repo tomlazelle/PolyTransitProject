@@ -54,6 +54,10 @@ curl -H 'content-type: application/json' -d '{"total":-5}' http://localhost:5051
 
 The registry also serves an optional contract catalog at <http://localhost:5050/catalog/> ([Contract Catalog (wiki)](https://github.com/tomlazelle/PolyTransitProject/wiki/Contract-Catalog)): search contracts, read schemas, copy examples, see what changed between versions.
 
+**A message can only be validated against a registered contract**, so register it first. Pub/sub without a contract is allowed only as an
+explicit, per-contract opt-in (.NET `AllowUnvalidated<T>()`, Python `validate=False`, TypeScript `{ validate: false }`, Go
+`polytransit.Unvalidated()`): nothing is fetched or validated, the registry URL becomes optional, and a warning is logged at startup.
+
 For local development, the canonical schemas in [`contracts/`](contracts) are seeded into the registry at startup (idempotent;
 changing an already-registered version fails loudly). That is a bootstrap, not the production path: contracts are schema files that
 are reviewed in a pull request, registered by CI with a namespace-scoped credential, verified, and only then deployed against.

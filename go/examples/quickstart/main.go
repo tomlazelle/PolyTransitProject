@@ -1,4 +1,5 @@
-// Command quickstart publishes an order and consumes it in the same process.
+// Command quickstart publishes an order and consumes it in the same process. Validation needs a registered contract: the Compose
+// registry seeds orders.order-submitted:1.0 for development (examples/unvalidated shows the explicit opt-out).
 //
 //	docker compose up -d --wait rabbitmq contract-registry   # from the repository root
 //	cd go && go run ./examples/quickstart

@@ -43,6 +43,10 @@ cd go && go run ./examples/quickstart
   once from the registry at startup and compiled (JSON Schema 2020-12 with `format` asserted); the registry is never called per
   message. A secured registry needs `RegistryToken`, or `RegistryTokenFunc`, which is asked before every request so a rotated token
   is picked up without a restart ([`docs/registry-security.md`](../docs/registry-security.md)).
+* **Registration first, or opt out.** Validation needs a registered contract, and `Start` fails if a declared one is missing. To publish or
+  consume without one, pass `polytransit.Unvalidated()` to the declaration (`Publishes`, `Consumes`, `Sends`, `Handles`, `Requests`,
+  `Responds`): nothing is fetched, nothing is validated, `RegistryURL` becomes optional, and a warning is logged
+  (runnable: [`examples/unvalidated`](examples/unvalidated/main.go); [Contract Lifecycle](https://github.com/tomlazelle/PolyTransitProject/wiki/Contract-Lifecycle)).
 * **Publish.** `Publish` validates the payload locally, wraps it in the envelope and returns only when the broker confirmed it.
   Failures are typed (use `errors.Is`): `*ContractValidationError` (not sent), `ErrTransportUnavailable` (not sent, safe to retry),
   `ErrPublishRejected`, `ErrUnroutable` (with `FailOnUnroutable`), `ErrPublishOutcomeUnknown` (sent, unconfirmed: retrying may

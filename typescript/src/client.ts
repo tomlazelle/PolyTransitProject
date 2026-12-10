@@ -20,7 +20,8 @@ import { InboxGuard, type InboxOptions, type InboxStore } from "./inbox.js";
 
 export interface MessagingOptions {
   applicationName: string;
-  registryUrl: string;
+  /** Contract Registry URL. Required unless every contract is declared with `validate: false`. */
+  registryUrl?: string;
   /** Bearer token for the Contract Registry, or a function returning one (called before every request, so rotation works). */
   registryToken?: RegistryToken;
   amqpUrl: string;
@@ -165,7 +166,7 @@ export class Messaging {
       if (!topology.validQueueType(value)) throw new RangeError(`${where} '${String(value)}' is not supported; use 'classic' or 'quorum'`);
     this.o = {
       applicationName: options.applicationName,
-      registryUrl: options.registryUrl,
+      registryUrl: options.registryUrl ?? "",
       amqpUrl: options.amqpUrl,
       prefetch: options.prefetch ?? 16,
       queueType: options.queueType ?? "classic",
@@ -193,36 +194,50 @@ export class Messaging {
   }
 
   // -- declaration -----------------------------------------------------------------------------------------
-  publishes(contract: string): void {
+  /** Contracts declared WITHOUT `validate: false`: loaded from the registry and enforced. Everything else runs unvalidated. */
+  private readonly strict = new Set<string>();
+
+  private note(validate: boolean | undefined, ...ids: ContractIdentity[]): void {
+    if (validate !== false) for (const id of ids) this.strict.add(id.toString());
+  }
+
+  /**
+   * Declare an event contract this application publishes. `validate: false` publishes it with no registered schema and no validation
+   * (wiki: Contract Lifecycle); by default the contract must be registered first and startup fails if it is not.
+   */
+  publishes(contract: string, options: { validate?: boolean } = {}): void {
     const id = ContractIdentity.parse(contract);
     const existing = this.pubs.get(id.name);
     if (existing && !existing.equals(id)) throw new Error(`${id.name} is already registered for publishing as version ${existing.version}.`);
     this.pubs.set(id.name, id);
+    this.note(options.validate, id);
   }
 
   /** Declare a contract this application sends as a command to a named endpoint with `send` (docs/commands.md). */
-  sends(contract: string): void {
+  sends(contract: string, options: { validate?: boolean } = {}): void {
     const id = ContractIdentity.parse(contract);
     const existing = this.sendsMap.get(id.name);
     if (existing && !existing.equals(id)) throw new Error(`${id.name} is already registered for sending as version ${existing.version}.`);
     this.sendsMap.set(id.name, id);
+    this.note(options.validate, id);
   }
 
   /**
    * Handle `name:version` commands addressed to this application. Workers sharing `applicationName` compete: each command is processed
    * by one of them. A contract is an event consumer or a command handler in one application, not both.
    */
-  handles(contract: string, handler: Handler): void {
+  handles(contract: string, handler: Handler, options: { validate?: boolean } = {}): void {
     const id = ContractIdentity.parse(contract);
     if (!topology.validEndpoint(this.o.applicationName))
       throw new Error(`applicationName '${this.o.applicationName}' is not a valid endpoint name: use 1-128 ASCII letters, digits, '.', '_' or '-', starting with a letter or digit.`);
     if (this.commandHandlers.some((c) => c.identity.name === id.name)) throw new Error(`${id.name} already has a command handler in this application.`);
     if (this.cons.some((c) => c.identity.name === id.name)) throw new Error(`${id.name} is already consumed as an event in this application; use one.`);
     this.commandHandlers.push({ identity: id, handler });
+    this.note(options.validate, id);
   }
 
   /** Declare a request this application asks with `request`, and the response contract it expects back (docs/request-response.md). */
-  requests(requestContract: string, responseContract: string): void {
+  requests(requestContract: string, responseContract: string, options: { validate?: boolean } = {}): void {
     const req = ContractIdentity.parse(requestContract), resp = ContractIdentity.parse(responseContract);
     if (!topology.validReplyAddress(topology.replyQueueName(this.o.applicationName, "0".repeat(32))))
       throw new Error(`applicationName '${this.o.applicationName}' cannot own a reply queue: it must be a valid endpoint name.`);
@@ -231,17 +246,19 @@ export class Messaging {
     if (existing && !(existing.request.equals(req) && existing.response.equals(resp)))
       throw new Error(`${req.name} is already registered as a request with different contracts.`);
     this.requestsMap.set(req.name, { request: req, response: resp });
+    this.note(options.validate, req, resp);
   }
 
   /**
    * Answer `requestContract` requests addressed to this application: `handler` returns the response payload (validated against
    * `responseContract` before it is sent). Throw `RequestFailure` to reject on purpose. Workers sharing `applicationName` compete.
    */
-  responds(requestContract: string, responseContract: string, handler: (ctx: MessageContext) => unknown): void {
+  responds(requestContract: string, responseContract: string, handler: (ctx: MessageContext) => unknown, options: { validate?: boolean } = {}): void {
     const req = ContractIdentity.parse(requestContract), resp = ContractIdentity.parse(responseContract);
     if (req.name === resp.name) throw new Error("A request and its response must be different contracts.");
-    this.handles(requestContract, this.responder(resp, handler));
+    this.handles(requestContract, this.responder(resp, handler), options);
     this.responders.set(req.name, resp);
+    this.note(options.validate, resp);
   }
 
   private requestContracts(): ContractIdentity[] {
@@ -253,17 +270,24 @@ export class Messaging {
    * are loaded from the registry when they exist, and picked up later (refresh, notification) when they do not yet. A version that is
    * not listed is rejected. You are asserting that the handler reads those versions' payloads.
    */
-  consumes(contract: string, handler: Handler, options: { acceptVersions?: string[] } = {}): void {
+  consumes(contract: string, handler: Handler, options: { acceptVersions?: string[]; validate?: boolean } = {}): void {
     const id = ContractIdentity.parse(contract);
     if (this.cons.some((c) => c.identity.name === id.name)) throw new Error(`${id.name} already has a consumer in this application.`);
     if (this.commandHandlers.some((c) => c.identity.name === id.name)) throw new Error(`${id.name} is already handled as a command in this application; use one.`);
     const extra = (options.acceptVersions ?? []).map((v) => new ContractIdentity(id.name, v));
+    if (options.validate === false && extra.length) throw new Error("acceptVersions cannot be combined with validate: false: an unvalidated contract has no registry versions.");
     if (extra.some((e) => e.equals(id))) throw new Error(`${id} is already the consumed version; acceptVersions lists the other versions.`);
     this.cons.push({ identity: id, handler });
     this.accepts.set(id.name, [...new Map(extra.map((e) => [e.toString(), e])).values()]);
+    this.note(options.validate, id, ...extra);
   }
 
+  /** The contracts that come from the registry (and so can be refreshed): everything declared without `validate: false`. */
   private wanted(): ContractIdentity[] {
+    return this.declared().filter((id) => this.strict.has(id.toString()));
+  }
+
+  private declared(): ContractIdentity[] {
     const all = new Map<string, ContractIdentity>();
     for (const id of [...this.pubs.values(), ...this.sendsMap.values(), ...this.cons.map((c) => c.identity), ...this.commandHandlers.map((c) => c.identity), ...[...this.accepts.values()].flat(), ...this.requestContracts()]) all.set(id.toString(), id);
     return [...all.values()].sort((a, b) => a.toString().localeCompare(b.toString()));
@@ -278,8 +302,11 @@ export class Messaging {
    */
   async refreshContract(contract: string, options: { expectedHash?: string } = {}): Promise<RefreshResult> {
     const id = ContractIdentity.parse(contract);
-    if (!this.wanted().some((w) => w.equals(id))) throw new Error(`${id} is not configured for this application (publishes, consumes or acceptVersions).`);
-    const registry = new RegistryClient(this.o.registryUrl, undefined, this.registryToken);
+    if (!this.wanted().some((w) => w.equals(id))) {
+      const hint = this.declared().some((d) => d.equals(id)) ? " It is declared validate: false, so it has no registry version to refresh." : "";
+      throw new Error(`${id} is not configured for this application (publishes, consumes or acceptVersions).${hint}`);
+    }
+    const registry = this.registryOrThrow();
     return this.store.refresh(id, (i) => registry.get(i), options.expectedHash);
   }
 
@@ -288,8 +315,14 @@ export class Messaging {
    * timer (`contractRefreshIntervalMs`) and after a broker reconnect; call it yourself for a forced refresh.
    */
   async reconcileContracts(): Promise<RefreshResult[]> {
-    const registry = new RegistryClient(this.o.registryUrl, undefined, this.registryToken);
+    if (this.wanted().length === 0) return [];   // nothing comes from the registry (everything is validate: false)
+    const registry = this.registryOrThrow();
     return Promise.all(this.wanted().map((id) => this.store.refresh(id, (i) => registry.get(i))));
+  }
+
+  private registryOrThrow(): RegistryClient {
+    if (!this.o.registryUrl) throw new Error("registryUrl is required to refresh contracts.");
+    return new RegistryClient(this.o.registryUrl, undefined, this.registryToken);
   }
 
   /** Refresh outcomes counted since the object was created, by outcome name (`loaded`, `unchanged`, `conflict`, ...). */
@@ -325,13 +358,23 @@ export class Messaging {
     const required = new Set([...this.pubs.values(), ...this.sendsMap.values(), ...this.cons.map((c) => c.identity), ...this.commandHandlers.map((c) => c.identity), ...this.requestContracts()].map((i) => i.toString())); // failing to load these fails startup
     const extras = new Set([...this.accepts.values()].flat().map((i) => i.toString()));
     const wanted = new Map<string, ContractIdentity>();
-    for (const id of this.wanted()) wanted.set(id.toString(), id);
+    for (const id of this.declared()) wanted.set(id.toString(), id);
 
-    const registry = new RegistryClient(this.o.registryUrl, undefined, this.registryToken);
+    const registry = this.o.registryUrl ? new RegistryClient(this.o.registryUrl, undefined, this.registryToken) : undefined;
     const problems: string[] = [];
     let transient = false;
     for (const [key, id] of [...wanted].sort(([a], [b]) => a.localeCompare(b))) {
       if (this.store.has(id)) continue;
+      if (!this.strict.has(key)) {
+        // Declared `validate: false`: no registry request, no schema. The pipeline still checks protocol and envelope.
+        this.log.warn(`Contract ${id} is used without validation: it has no registered schema, so its messages are not checked`);
+        this.store.add({ identity: id, hash: "", validator: new SchemaValidator({}) });
+        continue;
+      }
+      if (!registry) {
+        problems.push(`Contract ${id} needs a registry to validate against: set registryUrl, or declare it with validate: false.`);
+        continue;
+      }
       if (extras.has(key) && !required.has(key)) {
         // An extra accepted version may legitimately not exist yet: load it if it does, pick it up later if not.
         const r = await this.store.refresh(id, (i) => registry.get(i));

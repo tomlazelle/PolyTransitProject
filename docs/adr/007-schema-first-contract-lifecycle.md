@@ -18,7 +18,10 @@ decided, documented, tested lifecycle so that teams do not register contracts fr
 4. **Identity stays `<namespace>.<message-name>:<explicit-version>`.** No automatically assigned subject versions.
 5. **Published versions are immutable.** Identical content is idempotent (`200`); different content for a version is `409`.
 6. **A new version does not widen what a running client accepts.** Accepted versions stay explicit in the consumer's configuration.
-7. **Seeding stays**, as the development bootstrap for a local registry. It is not the production publication path.
+7. **Validation requires registration; pub/sub without a contract is an explicit opt-in** (PT-512). A declaration without the opt-in
+   must resolve in the registry. With it (`AllowUnvalidated<T>()`, `validate=False`, `{ validate: false }`, `Unvalidated()`) nothing is
+   fetched and nothing is validated, the registry URL becomes optional, and a startup warning is logged. The wire format is unchanged.
+8. **Seeding stays**, as the development bootstrap for a local registry. It is not the production publication path.
 
 ## Consequences
 

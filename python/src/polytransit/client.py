@@ -94,8 +94,8 @@ class Messaging:
         self,
         application_name: str,
         *,
-        registry_url: str,
         amqp_url: str,
+        registry_url: str | None = None,
         registry_token: RegistryToken = None,
         prefetch: int = 16,
         queue_type: str = "classic",
@@ -145,6 +145,8 @@ class Messaging:
         self._inbox = InboxGuard(inbox, inbox_options) if inbox is not None else None
         # tracing=False: no spans, no traceparent written, an incoming one ignored. Correlation ids still work (docs/observability.md).
         self._tracing = tracing
+        # Contracts declared WITHOUT validate=False: loaded from the registry and enforced. Everything else runs unvalidated.
+        self._strict: set[ContractIdentity] = set()
         self._publishes: dict[str, ContractIdentity] = {}
         self._consumes: list[tuple[ContractIdentity, Handler]] = []
         self._sends: dict[str, ContractIdentity] = {}
@@ -176,37 +178,49 @@ class Messaging:
         self._notify_consumer: tuple[aio_pika.abc.AbstractQueue, str] | None = None
 
     # -- declaration ----------------------------------------------------------------------------------------
-    def publishes(self, contract: str) -> None:
+    def _note(self, validate: bool, *identities: ContractIdentity) -> None:
+        if validate:
+            self._strict.update(identities)
+
+    def publishes(self, contract: str, *, validate: bool = True) -> None:
+        """Declare an event contract this application publishes. ``validate=False`` publishes it with no registered schema and no
+        validation (docs: Contract Lifecycle); by default the contract must be registered first and startup fails if it is not."""
         identity = ContractIdentity.parse(contract)
         existing = self._publishes.get(identity.name)
         if existing and existing != identity:
             raise ValueError(f"{identity.name} is already registered for publishing as version {existing.version}.")
         self._publishes[identity.name] = identity
+        self._note(validate, identity)
 
-    def consumes(self, contract: str, handler: Handler, *, accept_versions: tuple[str, ...] | list[str] = ()) -> None:
+    def consumes(self, contract: str, handler: Handler, *, accept_versions: tuple[str, ...] | list[str] = (), validate: bool = True) -> None:
         """Consume ``name:version``. ``accept_versions`` lists other versions of the same contract the handler also accepts, e.g.
         ``["1.1"]``: they are loaded from the registry when they exist, and picked up later (refresh, notification) when they do not
-        yet. A version that is not listed is rejected. You are asserting that the handler reads those versions' payloads."""
+        yet. A version that is not listed is rejected. You are asserting that the handler reads those versions' payloads.
+        ``validate=False`` consumes without a registered schema: nothing is validated (the payload must still be JSON)."""
         identity = ContractIdentity.parse(contract)
         if any(i.name == identity.name for i, _ in self._consumes):
             raise ValueError(f"{identity.name} already has a consumer in this application.")
         if any(i.name == identity.name for i, _ in self._commands):
             raise ValueError(f"{identity.name} is already handled as a command in this application; use one.")
+        if not validate and accept_versions:
+            raise ValueError("accept_versions cannot be combined with validate=False: an unvalidated contract has no registry versions.")
         extra = [ContractIdentity(identity.name, v) for v in accept_versions]
         if any(e == identity for e in extra):
             raise ValueError(f"{identity} is already the consumed version; accept_versions lists the other versions.")
         self._consumes.append((identity, handler))
         self._accepts[identity.name] = list(dict.fromkeys(extra))
+        self._note(validate, identity, *extra)
 
-    def sends(self, contract: str) -> None:
+    def sends(self, contract: str, *, validate: bool = True) -> None:
         """Declare a contract this application sends as a command to a named endpoint with :meth:`send` (docs/commands.md)."""
         identity = ContractIdentity.parse(contract)
         existing = self._sends.get(identity.name)
         if existing and existing != identity:
             raise ValueError(f"{identity.name} is already registered for sending as version {existing.version}.")
         self._sends[identity.name] = identity
+        self._note(validate, identity)
 
-    def handles(self, contract: str, handler: Handler) -> None:
+    def handles(self, contract: str, handler: Handler, *, validate: bool = True) -> None:
         """Handle ``name:version`` commands addressed to this application. Workers sharing ``application_name`` compete: each command is
         processed by one of them. A contract is an event consumer or a command handler in one application, not both."""
         identity = ContractIdentity.parse(contract)
@@ -218,8 +232,9 @@ class Messaging:
         if any(i.name == identity.name for i, _ in self._consumes):
             raise ValueError(f"{identity.name} is already consumed as an event in this application; use one.")
         self._commands.append((identity, handler))
+        self._note(validate, identity)
 
-    def requests(self, request_contract: str, response_contract: str) -> None:
+    def requests(self, request_contract: str, response_contract: str, *, validate: bool = True) -> None:
         """Declare a request this application asks with :meth:`request`, and the response contract it expects back (docs/request-response.md)."""
         req, resp = ContractIdentity.parse(request_contract), ContractIdentity.parse(response_contract)
         if not topology.valid_reply_address(topology.reply_queue_name(self.application_name, "0" * 32)):
@@ -230,20 +245,26 @@ class Messaging:
         if existing and existing != (req, resp):
             raise ValueError(f"{req.name} is already registered as a request with different contracts.")
         self._requests[req.name] = (req, resp)
+        self._note(validate, req, resp)
 
-    def responds(self, request_contract: str, response_contract: str, handler: Callable[[MessageContext], Awaitable[Any]]) -> None:
+    def responds(self, request_contract: str, response_contract: str, handler: Callable[[MessageContext], Awaitable[Any]], *, validate: bool = True) -> None:
         """Answer ``request_contract`` requests addressed to this application: ``handler`` returns the response payload (validated against
         ``response_contract`` before it is sent). Raise :class:`RequestFailure` to reject on purpose. Workers sharing ``application_name`` compete."""
         req, resp = ContractIdentity.parse(request_contract), ContractIdentity.parse(response_contract)
         if req.name == resp.name:
             raise ValueError("A request and its response must be different contracts.")
-        self.handles(request_contract, self._responder(resp, handler))
+        self.handles(request_contract, self._responder(resp, handler), validate=validate)
         self._responders[req.name] = resp
+        self._note(validate, resp)
 
     def _request_contracts(self) -> list[ContractIdentity]:
         return [i for pair in self._requests.values() for i in pair] + list(self._responders.values())
 
     def _wanted(self) -> list[ContractIdentity]:
+        """The contracts that come from the registry (and so can be refreshed): everything declared without ``validate=False``."""
+        return [i for i in self._declared() if i in self._strict]
+
+    def _declared(self) -> list[ContractIdentity]:
         found = {*self._publishes.values(), *self._sends.values(), *(i for i, _ in self._consumes), *(i for i, _ in self._commands),
                  *(a for v in self._accepts.values() for a in v), *self._request_contracts()}
         return sorted(found, key=str)
@@ -256,12 +277,15 @@ class Messaging:
         loaded is exactly as before. A loaded version is never changed; different content in the registry is a ``conflict``."""
         identity = ContractIdentity.parse(contract)
         if identity not in self._wanted():
-            raise ValueError(f"{identity} is not configured for this application (publishes, consumes or accept_versions).")
+            hint = " It is declared validate=False, so it has no registry version to refresh." if identity in self._declared() else ""
+            raise ValueError(f"{identity} is not configured for this application (publishes, consumes or accept_versions).{hint}")
         return await self._store.refresh(identity, self._refresh_client().get, expected_hash)
 
     async def reconcile_contracts(self) -> list[RefreshResult]:
         """Check every configured contract against the registry: load the missing ones, flag any that differ from what is loaded.
         Run on a timer (``contract_refresh_interval``) and after a broker reconnect; call it yourself for a forced refresh."""
+        if not self._wanted():
+            return []                       # nothing comes from the registry (everything is validate=False): no registry needed
         get = self._refresh_client().get
         return list(await asyncio.gather(*(self._store.refresh(i, get) for i in self._wanted())))
 
@@ -269,6 +293,8 @@ class Messaging:
         """One registry client for all refreshes. A shared fetch outlives any single waiter, so no waiter may own (or close) it:
         it is closed with the transport."""
         if self._refresh_registry is None:
+            if not self._registry_url:
+                raise ValueError("registry_url is required to refresh contracts.")
             self._refresh_registry = RegistryClient(self._registry_url, token=self._registry_token)
         return self._refresh_registry
 
@@ -311,15 +337,23 @@ class Messaging:
                 delay *= 2
 
     async def _start_once(self) -> None:
-        wanted = self._wanted()
+        wanted = self._declared()
         required = {*self._publishes.values(), *self._sends.values(), *(i for i, _ in self._consumes),
                     *(i for i, _ in self._commands), *self._request_contracts()}   # a failure to load these fails startup
-        registry = RegistryClient(self._registry_url, token=self._registry_token)
+        registry = RegistryClient(self._registry_url, token=self._registry_token) if self._registry_url else None
         problems: list[str] = []
         transient: BaseException | None = None
         try:
             for identity in wanted:
                 if identity in self._store:
+                    continue
+                if identity not in self._strict:
+                    # Declared validate=False: no registry request, no schema. The pipeline still checks protocol and envelope.
+                    log.warning("Contract %s is used without validation: it has no registered schema, so its messages are not checked", identity)
+                    self._store.add(Contract(identity, "", SchemaValidator({})))
+                    continue
+                if registry is None:
+                    problems.append(f"Contract {identity} needs a registry to validate against: pass registry_url, or declare it validate=False.")
                     continue
                 if identity not in required and any(identity in extra for extra in self._accepts.values()):
                     # An extra accepted version may legitimately not exist yet: load it if it does, pick it up later if not.
@@ -336,7 +370,8 @@ class Messaging:
                 except ValueError as ex:
                     problems.append(f"Contract {identity} has an invalid schema: {ex}")
         finally:
-            await registry.aclose()
+            if registry is not None:
+                await registry.aclose()
         if problems:
             err = StartupError("Messaging startup failed:\n  - " + "\n  - ".join(problems))
             err.__cause__ = transient

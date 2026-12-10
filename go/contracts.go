@@ -78,6 +78,9 @@ func (v *SchemaValidator) ValidateJSON(raw []byte) ([]ValidationError, error) {
 
 // Validate validates a value produced by jsonschema.UnmarshalJSON.
 func (v *SchemaValidator) Validate(instance any) []ValidationError {
+	if v.schema == nil {
+		return nil // an unvalidated contract: any JSON is acceptable
+	}
 	err := v.schema.Validate(instance)
 	if err == nil {
 		return nil
@@ -119,6 +122,9 @@ func jsonPath(parts []string) string {
 	}
 	return b.String()
 }
+
+// NewAcceptAnyValidator returns the validator of an Unvalidated() contract: every JSON value is acceptable.
+func NewAcceptAnyValidator() *SchemaValidator { return &SchemaValidator{} }
 
 // Contract is a contract loaded from the registry.
 type Contract struct {

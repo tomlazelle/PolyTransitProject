@@ -18,7 +18,8 @@ import (
 // maxWaitDelay is the longest retry delay: x-message-ttl is a signed 32-bit number of milliseconds.
 const maxWaitDelay = 24 * 24 * time.Hour
 
-// Config is the application's connection to the framework. ApplicationName, RegistryURL and AMQPURL are required.
+// Config is the application's connection to the framework. ApplicationName and AMQPURL are required. RegistryURL is required
+// unless every declaration is Unvalidated().
 type Config struct {
 	ApplicationName string
 	RegistryURL     string
@@ -73,6 +74,8 @@ type Messaging struct {
 
 	store    map[ContractIdentity]*Contract
 	declared []*declaredConsumer
+	// strict holds every contract declared WITHOUT Unvalidated(): these are loaded from the registry and enforced.
+	strict map[ContractIdentity]bool
 
 	mu      sync.RWMutex
 	sess    *session
@@ -96,8 +99,8 @@ func New(cfg Config) (*Messaging, error) {
 	if strings.TrimSpace(cfg.ApplicationName) == "" {
 		return nil, errors.New("ApplicationName is required")
 	}
-	if cfg.RegistryURL == "" || cfg.AMQPURL == "" {
-		return nil, errors.New("RegistryURL and AMQPURL are required")
+	if cfg.AMQPURL == "" {
+		return nil, errors.New("AMQPURL is required")
 	}
 	if cfg.Prefetch == 0 {
 		cfg.Prefetch = 16
@@ -155,11 +158,40 @@ func New(cfg Config) (*Messaging, error) {
 		tel:       telemetry{enabled: !cfg.DisableTracing, provider: cfg.TracerProvider},
 		publishes: map[string]ContractIdentity{}, sends: map[string]ContractIdentity{},
 		requests: map[string][2]ContractIdentity{}, responders: map[string]ContractIdentity{},
-		store: map[ContractIdentity]*Contract{}, pending: map[string]*pendingRequest{},
+		store: map[ContractIdentity]*Contract{}, strict: map[ContractIdentity]bool{}, pending: map[string]*pendingRequest{},
 	}, nil
 }
 
 // -- declaration (before Start) ---------------------------------------------------------------------------------------------
+
+// DeclOption changes how a contract is declared.
+type DeclOption func(*declOptions)
+
+type declOptions struct{ unvalidated bool }
+
+// Unvalidated declares a contract used WITHOUT a registered schema: nothing is fetched from the registry and nothing is validated, on
+// publish or on receipt (the payload must still be valid JSON). Use it for prototypes or when no contract has been registered yet.
+// Without this option a contract must be registered first, and Start fails if it is not. A contract declared both ways in one
+// application is validated.
+func Unvalidated() DeclOption { return func(o *declOptions) { o.unvalidated = true } }
+
+func applyDecl(opts []DeclOption) declOptions {
+	var o declOptions
+	for _, f := range opts {
+		f(&o)
+	}
+	return o
+}
+
+// note records how a contract was declared. Call with m.mu held.
+func (m *Messaging) note(opts []DeclOption, ids ...ContractIdentity) {
+	if applyDecl(opts).unvalidated {
+		return
+	}
+	for _, id := range ids {
+		m.strict[id] = true
+	}
+}
 
 // checkNotStarted must be called with m.mu held.
 func (m *Messaging) checkNotStarted() error {
@@ -179,7 +211,7 @@ func (m *Messaging) consumes(name string) bool {
 }
 
 // Publishes declares an event contract ("name:version") this application publishes with Publish.
-func (m *Messaging) Publishes(contract string) error {
+func (m *Messaging) Publishes(contract string, opts ...DeclOption) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	id, err := ParseContract(contract)
@@ -193,12 +225,13 @@ func (m *Messaging) Publishes(contract string) error {
 		return fmt.Errorf("%s is already registered for publishing as version %s", id.Name, existing.Version)
 	}
 	m.publishes[id.Name] = id
+	m.note(opts, id)
 	return nil
 }
 
 // Consumes declares an event contract this application consumes. A contract is an event consumer or a command handler in one
 // application, not both.
-func (m *Messaging) Consumes(contract string, handler Handler) error {
+func (m *Messaging) Consumes(contract string, handler Handler, opts ...DeclOption) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	id, err := ParseContract(contract)
@@ -212,11 +245,12 @@ func (m *Messaging) Consumes(contract string, handler Handler) error {
 		return fmt.Errorf("%s already has a consumer or command handler in this application", id.Name)
 	}
 	m.consumers = append(m.consumers, consumerDecl{id, handler, false})
+	m.note(opts, id)
 	return nil
 }
 
 // Sends declares a contract this application sends as a command to a named endpoint with Send (docs/commands.md).
-func (m *Messaging) Sends(contract string) error {
+func (m *Messaging) Sends(contract string, opts ...DeclOption) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	id, err := ParseContract(contract)
@@ -230,18 +264,19 @@ func (m *Messaging) Sends(contract string) error {
 		return fmt.Errorf("%s is already registered for sending as version %s", id.Name, existing.Version)
 	}
 	m.sends[id.Name] = id
+	m.note(opts, id)
 	return nil
 }
 
 // Handles handles commands addressed to this application. Workers sharing ApplicationName compete: each command is processed
 // by one of them.
-func (m *Messaging) Handles(contract string, handler Handler) error {
+func (m *Messaging) Handles(contract string, handler Handler, opts ...DeclOption) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.handles(contract, handler)
+	return m.handles(contract, handler, opts)
 }
 
-func (m *Messaging) handles(contract string, handler Handler) error {
+func (m *Messaging) handles(contract string, handler Handler, opts []DeclOption) error {
 	id, err := ParseContract(contract)
 	if err != nil {
 		return err
@@ -256,11 +291,12 @@ func (m *Messaging) handles(contract string, handler Handler) error {
 		return fmt.Errorf("%s already has a consumer or command handler in this application", id.Name)
 	}
 	m.consumers = append(m.consumers, consumerDecl{id, handler, true})
+	m.note(opts, id)
 	return nil
 }
 
 // Requests declares a request this application asks with Request, and the response contract it expects back.
-func (m *Messaging) Requests(requestContract, responseContract string) error {
+func (m *Messaging) Requests(requestContract, responseContract string, opts ...DeclOption) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	req, err := ParseContract(requestContract)
@@ -284,6 +320,7 @@ func (m *Messaging) Requests(requestContract, responseContract string) error {
 		return fmt.Errorf("%s is already registered as a request with different contracts", req.Name)
 	}
 	m.requests[req.Name] = [2]ContractIdentity{req, resp}
+	m.note(opts, req, resp)
 	return nil
 }
 
@@ -292,7 +329,7 @@ func (m *Messaging) Requests(requestContract, responseContract string) error {
 type ResponseHandler func(ctx context.Context, m *Message) (any, error)
 
 // Responds answers requestContract requests addressed to this application. Workers sharing ApplicationName compete.
-func (m *Messaging) Responds(requestContract, responseContract string, handler ResponseHandler) error {
+func (m *Messaging) Responds(requestContract, responseContract string, handler ResponseHandler, opts ...DeclOption) error {
 	req, err := ParseContract(requestContract)
 	if err != nil {
 		return err
@@ -306,10 +343,11 @@ func (m *Messaging) Responds(requestContract, responseContract string, handler R
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if err := m.handles(requestContract, m.responder(resp, handler)); err != nil {
+	if err := m.handles(requestContract, m.responder(resp, handler), opts); err != nil {
 		return err
 	}
 	m.responders[req.Name] = resp
+	m.note(opts, resp)
 	return nil
 }
 
@@ -443,6 +481,16 @@ func (m *Messaging) loadContracts(ctx context.Context) error {
 	var transient bool
 	for _, id := range m.wanted() {
 		if _, ok := m.store[id]; ok {
+			continue
+		}
+		if !m.strict[id] {
+			// Explicitly declared Unvalidated(): no registry request and no schema. The pipeline still checks the protocol and the envelope.
+			m.log.Warn("contract used without validation: it has no registered schema, so its messages are not checked", "contract", id.String())
+			m.store[id] = &Contract{Identity: id, Validator: NewAcceptAnyValidator()}
+			continue
+		}
+		if m.cfg.RegistryURL == "" {
+			problems = append(problems, fmt.Sprintf("contract %s needs a registry to validate against: set RegistryURL, or declare it Unvalidated()", id))
 			continue
 		}
 		body, err := registry.get(ctx, id)

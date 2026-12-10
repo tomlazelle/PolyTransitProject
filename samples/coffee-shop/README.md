@@ -63,6 +63,14 @@ completed
 + 1.8s  drink-delivered   handed over by pickup-service
 ```
 
+## Contracts first
+
+Every service here **validates**, so every contract it uses must be registered before it starts. The Compose registry seeds the seven
+contracts from [`/contracts/coffee`](../../contracts/coffee) at startup (a development convenience; real deployments register from CI, see
+[Contract Lifecycle](https://github.com/tomlazelle/PolyTransitProject/wiki/Contract-Lifecycle)). A service that declares a contract the registry does not have fails
+startup naming it. To prototype a new message before its contract exists, opt that one contract out of validation explicitly (for
+example `m.publishes("coffee.new-thing:1.0", validate=False)` in Python); the other services keep validating everything they use.
+
 ## Things to try
 
 * **Declined payment:** send `"paymentToken": "tok_declined"` (or a total over 100). The order ends `declined` and no drink is made.
