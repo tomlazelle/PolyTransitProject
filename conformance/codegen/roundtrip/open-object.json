@@ -1,0 +1,11 @@
+{
+  "type": "OpenObject",
+  "contract": "codegen.open-object:1.0",
+  "payloads": [
+    { "id": "6f1c2b0e-3b0a-4d57-9d51-0f3a1c2b3d4e", "detail": { "source": "test" } },
+    { "id": "6f1c2b0e-3b0a-4d57-9d51-0f3a1c2b3d4e" }
+  ],
+  "ignoresExtra": [
+    { "id": "6f1c2b0e-3b0a-4d57-9d51-0f3a1c2b3d4e", "unknown": 1, "detail": { "source": "test", "more": [] } }
+  ]
+}

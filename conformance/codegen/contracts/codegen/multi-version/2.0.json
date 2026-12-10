@@ -1,0 +1,8 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "codegen.multi-version:2.0",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "label"],
+  "properties": { "id": { "type": "string", "format": "uuid" }, "label": { "type": "string" } }
+}

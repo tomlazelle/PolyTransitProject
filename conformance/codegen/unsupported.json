@@ -1,0 +1,29 @@
+{
+  "description": "Schemas code generation must refuse, with the reason's code and the JSON Pointer it points at. The contract is codegen.unsupported:1.0, so the root type is Unsupported. `languages` limits a case to the languages whose identifiers collide; the default is all three.",
+  "cases": [
+    { "name": "oneOf", "schema": { "type": "object", "properties": { "a": { "oneOf": [{ "type": "string" }, { "type": "integer" }] } } }, "errors": [{ "code": "unsupported-keyword", "pointer": "/properties/a/oneOf" }, { "code": "missing-type", "pointer": "/properties/a" }] },
+    { "name": "anyOf", "schema": { "type": "object", "properties": { "a": { "type": "string", "anyOf": [{ "minLength": 1 }] } } }, "errors": [{ "code": "unsupported-keyword", "pointer": "/properties/a/anyOf" }] },
+    { "name": "allOf", "schema": { "type": "object", "properties": { "a": { "type": "string", "allOf": [{ "minLength": 1 }] } } }, "errors": [{ "code": "unsupported-keyword", "pointer": "/properties/a/allOf" }] },
+    { "name": "ref", "schema": { "type": "object", "$defs": { "x": { "type": "string" } }, "properties": { "a": { "$ref": "#/$defs/x" } } }, "errors": [{ "code": "unsupported-keyword", "pointer": "/$defs" }, { "code": "unsupported-keyword", "pointer": "/properties/a/$ref" }, { "code": "missing-type", "pointer": "/properties/a" }] },
+    { "name": "const", "schema": { "type": "object", "properties": { "a": { "type": "string", "const": "x" } } }, "errors": [{ "code": "unsupported-keyword", "pointer": "/properties/a/const" }] },
+    { "name": "not", "schema": { "type": "object", "properties": { "a": { "type": "string", "not": { "const": "x" } } } }, "errors": [{ "code": "unsupported-keyword", "pointer": "/properties/a/not" }] },
+    { "name": "patternProperties", "schema": { "type": "object", "properties": { "a": { "type": "string" } }, "patternProperties": { "^x-": { "type": "string" } } }, "errors": [{ "code": "unsupported-keyword", "pointer": "/patternProperties" }] },
+    { "name": "prefixItems", "schema": { "type": "object", "properties": { "a": { "type": "array", "items": { "type": "string" }, "prefixItems": [{ "type": "integer" }] } } }, "errors": [{ "code": "unsupported-keyword", "pointer": "/properties/a/prefixItems" }] },
+    { "name": "if-then-else", "schema": { "type": "object", "properties": { "a": { "type": "string" } }, "if": { "required": ["a"] }, "then": { "required": ["a"] } }, "errors": [{ "code": "unsupported-keyword", "pointer": "/if" }, { "code": "unsupported-keyword", "pointer": "/then" }] },
+    { "name": "type union", "schema": { "type": "object", "properties": { "a": { "type": ["string", "integer"] } } }, "errors": [{ "code": "unsupported-type", "pointer": "/properties/a/type" }] },
+    { "name": "missing type", "schema": { "type": "object", "properties": { "a": { "minLength": 1 } } }, "errors": [{ "code": "missing-type", "pointer": "/properties/a" }] },
+    { "name": "integer enum", "schema": { "type": "object", "properties": { "a": { "type": "integer", "enum": [1, 2] } } }, "errors": [{ "code": "unsupported-enum", "pointer": "/properties/a/enum" }] },
+    { "name": "mixed enum", "schema": { "type": "object", "properties": { "a": { "type": "string", "enum": ["x", 1] } } }, "errors": [{ "code": "unsupported-enum", "pointer": "/properties/a/enum" }] },
+    { "name": "duplicate enum values", "schema": { "type": "object", "properties": { "a": { "type": "string", "enum": ["x", "x"] } } }, "errors": [{ "code": "unsupported-enum", "pointer": "/properties/a/enum" }] },
+    { "name": "nullable enum", "schema": { "type": "object", "properties": { "a": { "type": ["string", "null"], "enum": ["x"] } } }, "errors": [{ "code": "unsupported-enum", "pointer": "/properties/a/enum" }] },
+    { "name": "typed map", "schema": { "type": "object", "properties": { "a": { "type": "string" } }, "additionalProperties": { "type": "string" } }, "errors": [{ "code": "unsupported-additional-properties", "pointer": "/additionalProperties" }] },
+    { "name": "free-form object", "schema": { "type": "object", "properties": { "a": { "type": "object" } } }, "errors": [{ "code": "unsupported-object", "pointer": "/properties/a" }] },
+    { "name": "array without items", "schema": { "type": "object", "properties": { "a": { "type": "array" } } }, "errors": [{ "code": "unsupported-array", "pointer": "/properties/a" }] },
+    { "name": "nullable array element", "schema": { "type": "object", "properties": { "a": { "type": "array", "items": { "type": ["string", "null"] } } } }, "errors": [{ "code": "unsupported-type", "pointer": "/properties/a/items/type" }] },
+    { "name": "boolean schema", "schema": { "type": "object", "properties": { "a": true } }, "errors": [{ "code": "unsupported-schema", "pointer": "/properties/a" }] },
+    { "name": "array root", "schema": { "type": "array", "items": { "type": "string" } }, "errors": [{ "code": "unsupported-root", "pointer": "" }] },
+    { "name": "required property without a type", "schema": { "type": "object", "properties": { "a": { "type": "string" } }, "required": ["a", "b"] }, "errors": [{ "code": "unsupported-required", "pointer": "/required" }] },
+    { "name": "names that collide after conversion", "languages": ["csharp", "python"], "schema": { "type": "object", "properties": { "order-id": { "type": "string" }, "orderId": { "type": "string" } } }, "errors": [{ "code": "name-collision", "pointer": "Unsupported" }] },
+    { "name": "name without letters or digits", "languages": ["csharp", "python"], "schema": { "type": "object", "properties": { "---": { "type": "string" } } }, "errors": [{ "code": "invalid-name", "pointer": "Unsupported.---" }] }
+  ]
+}

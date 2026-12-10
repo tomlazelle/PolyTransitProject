@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "codegen.all-constructs:1.0",
+  "description": "Every construct code generation supports.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "name", "count", "bigCount", "amount", "active", "status", "createdAt", "deletedAt", "tags", "lines"],
+  "properties": {
+    "id": { "type": "string", "format": "uuid", "description": "Identity of the record." },
+    "name": { "type": "string", "minLength": 1, "maxLength": 50, "description": "Display name." },
+    "count": { "type": "integer", "minimum": 0, "maximum": 100 },
+    "bigCount": { "type": "integer" },
+    "amount": { "type": "number", "minimum": 0 },
+    "active": { "type": "boolean" },
+    "status": { "type": "string", "enum": ["pending", "in-progress", "done"] },
+    "createdAt": { "type": "string", "format": "date-time" },
+    "deletedAt": { "type": ["string", "null"], "format": "date-time", "description": "Required, and null while the record is live." },
+    "tags": { "type": "array", "items": { "type": "string" }, "uniqueItems": true },
+    "lines": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["sku", "quantity"],
+        "properties": {
+          "sku": { "type": "string" },
+          "quantity": { "type": "integer", "minimum": 1, "maximum": 1000 },
+          "unitPrice": { "type": "number" }
+        }
+      }
+    },
+    "grid": { "type": "array", "items": { "type": "array", "items": { "type": "integer" } } },
+    "note": { "type": "string" },
+    "score": { "type": ["number", "null"] },
+    "priority": { "type": "string", "enum": ["low", "high"] },
+    "order-ref": { "type": "string" },
+    "class": { "type": "string" },
+    "snake_case_name": { "type": "string" }
+  }
+}
