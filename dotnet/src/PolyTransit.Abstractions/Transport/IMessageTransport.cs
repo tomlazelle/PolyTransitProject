@@ -5,7 +5,8 @@ public sealed record OutboundTransportMessage(
     string ContractName,
     ReadOnlyMemory<byte> Body,
     IReadOnlyDictionary<string, string> Headers,
-    string? Endpoint = null);
+    string? Endpoint = null,
+    TimeSpan? Expiration = null);
 
 /// <summary>
 /// Marks a transport that can deliver point-to-point commands: it honours <see cref="OutboundTransportMessage.Endpoint"/> (one named queue, mandatory,
@@ -13,6 +14,19 @@ public sealed record OutboundTransportMessage(
 /// A transport without it cannot be used with commands; the runtime refuses to start rather than fan them out as events.
 /// </summary>
 public interface ICommandTransport : IMessageTransport { }
+
+/// <summary>
+/// A transport that can also carry request/response (docs/adr/003-request-response.md): a private reply queue per process, and replies published to
+/// a caller's reply address. Requires <see cref="ICommandTransport"/> (a request is a command that sets <see cref="OutboundTransportMessage.Expiration"/>).
+/// </summary>
+public interface IRequestTransport : ICommandTransport
+{
+    /// <summary>Declares this process's private reply queue, delivers every message arriving on it to <paramref name="onReply"/>, and returns its address.</summary>
+    Task<string> StartReplyConsumerAsync(Func<InboundTransportMessage, Task> onReply, CancellationToken cancellationToken);
+
+    /// <summary>Publishes a reply (non-persistent, mandatory). A reply to a caller that no longer exists is dropped, not an error.</summary>
+    Task PublishReplyAsync(string replyTo, ReadOnlyMemory<byte> body, IReadOnlyDictionary<string, string> headers, CancellationToken cancellationToken);
+}
 
 public interface IMessageTransport
 {

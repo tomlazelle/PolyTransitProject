@@ -75,6 +75,9 @@ jobs:
           npm run typecheck
           npm run build
           npm test
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
       - name: Cross-language interop matrix (3 producers x 3 consumers)
         run: python interop/run.py
       - name: Coffee shop sample (4 services, 3 languages)

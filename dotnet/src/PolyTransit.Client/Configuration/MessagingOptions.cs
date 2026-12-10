@@ -14,7 +14,11 @@ public enum ConsumerFailureBehavior
     Discard,
 }
 
-public sealed record ConsumerRegistration(Type MessageType, Type ConsumerType, bool IsCommand = false);
+/// <summary><paramref name="ResponseType"/> is set for a request handler (a command handler whose return value is the response).</summary>
+public sealed record ConsumerRegistration(Type MessageType, Type ConsumerType, bool IsCommand = false, Type? ResponseType = null);
+
+/// <summary>A request type and the response type this application expects back.</summary>
+public sealed record RequestRegistration(Type RequestType, Type ResponseType);
 
 /// <summary>Declares what this application publishes and consumes; this determines which contracts are loaded at startup.</summary>
 public sealed class MessagingOptions
@@ -22,6 +26,7 @@ public sealed class MessagingOptions
     private readonly List<Type> _publishers = [];
     private readonly List<Type> _commandSenders = [];
     private readonly List<ConsumerRegistration> _consumers = [];
+    private readonly List<RequestRegistration> _requestSenders = [];
     private readonly List<Action<IServiceCollection>> _serviceRegistrations = [];
 
     /// <summary>Used in queue names and as the envelope <c>source</c>. Defaults to the host application name.</summary>
@@ -140,6 +145,9 @@ public sealed class MessagingOptions
 
     public IReadOnlyList<ConsumerRegistration> Consumers => _consumers;
 
+    /// <summary>Request / response pairs this application asks with <see cref="PolyTransit.Publishing.IRequestSender"/> (docs/request-response.md).</summary>
+    public IReadOnlyList<RequestRegistration> RequestSenders => _requestSenders;
+
     /// <summary>Extension point for transports: registrations applied to the service collection by AddMessaging.</summary>
     public MessagingOptions ConfigureServices(Action<IServiceCollection> registration)
     {
@@ -177,6 +185,26 @@ public sealed class MessagingOptions
         var registration = new ConsumerRegistration(typeof(TMessage), typeof(TConsumer), IsCommand: true);
         if (!_consumers.Contains(registration)) _consumers.Add(registration);
         return this;
+    }
+
+    /// <summary>This application asks <typeparamref name="TRequest"/> requests with <see cref="PolyTransit.Publishing.IRequestSender"/> and expects <typeparamref name="TResponse"/> back.</summary>
+    public MessagingOptions AddRequestSender<TRequest, TResponse>()
+    {
+        var registration = new RequestRegistration(typeof(TRequest), typeof(TResponse));
+        if (!_requestSenders.Contains(registration)) _requestSenders.Add(registration);
+        return this;
+    }
+
+    /// <summary>
+    /// This application answers <typeparamref name="TRequest"/> requests addressed to its own name with <typeparamref name="THandler"/>. It is a command
+    /// handler whose result is sent back as <typeparamref name="TResponse"/>; workers sharing the application name compete.
+    /// </summary>
+    public MessagingOptions AddRequestHandler<TRequest, TResponse, THandler>() where THandler : class, PolyTransit.Publishing.IRequestHandler<TRequest, TResponse>
+    {
+        var registration = new ConsumerRegistration(
+            typeof(TRequest), typeof(Consuming.RequestHandlerAdapter<TRequest, TResponse, THandler>), IsCommand: true, ResponseType: typeof(TResponse));
+        if (!_consumers.Contains(registration)) _consumers.Add(registration);
+        return ConfigureServices(services => services.TryAddScoped<THandler>());
     }
 
     public MessagingOptions AddConsumer<TMessage, TConsumer>() where TConsumer : class, IMessageConsumer<TMessage>

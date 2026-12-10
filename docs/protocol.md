@@ -57,7 +57,9 @@ repeat envelope fields inside a payload schema.
 | `x-messaging-protocol-version` | **yes** | `1`. A consumer routes any other value to the invalid queue |
 | `x-message-id`, `x-message-type`, `x-contract-version`, `x-source` | producers send | Diagnostics/routing copies of the envelope fields |
 | `x-correlation-id`, `x-causation-id` | when set | Copies of the envelope fields |
-| `x-message-kind`, `x-endpoint` | commands only | `command` and the destination endpoint ([commands.md](commands.md)); absent on events |
+| `x-message-kind`, `x-endpoint` | commands, requests, responses | `command`, `request` or `response`, and (not on a response) the destination endpoint; see the destination endpoint ([commands.md](commands.md)); absent on events |
+| `x-reply-to`, `x-expires-at` | requests only | The caller's reply queue and the instant after which nobody waits ([request-response.md](request-response.md)) |
+| `x-in-reply-to`, `x-reply-status` | responses only | The request's `messageId`, and `ok` or `error` |
 | `traceparent`, `tracestate` | when a trace is active | W3C Trace Context, written by the producer when tracing is on. Optional, ignored when absent or invalid; it never makes a message invalid ([observability.md](observability.md)) |
 
 The **envelope is authoritative**; headers are conveniences. A producer must not add library-specific headers
@@ -116,6 +118,17 @@ default exchange `""` with routing key `<endpoint>.<contract-name>._command`; it
 *unroutable*, never a success. An endpoint name matches `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` (`conformance/commands`). A command
 consumer follows section 6 on its command queue and does not bind to the event exchange; workers sharing an application name compete
 for the queue, so each command is processed by one of them.
+
+### 5.2 Requests and responses
+
+A **request** is a command with `x-message-kind: request`, `x-reply-to: <application>._reply.<32 lower-case hex>` and `x-expires-at`,
+and an AMQP `expiration` equal to the caller's timeout. The caller declares one exclusive, non-durable, auto-delete reply queue per
+process and registers a pending entry (keyed by the request `messageId`) **before** sending. The responder publishes the **response**
+(a message of the response contract, or the reserved `polytransit.error-response` with payload `{code, message}`) to the default exchange
+with routing key `x-reply-to`, non-persistent and `mandatory`, with `x-message-kind: response`, `x-in-reply-to: <request messageId>`,
+`x-reply-status: ok|error`, `causationId` = the request `messageId`. A responder replies only to an address matching
+`^<endpoint>\._reply\.[0-9a-f]{32}\z` that is not `amq.`-prefixed (`conformance/requests/reply-address.json`). Full rules:
+[request-response.md](request-response.md), [ADR 003](adr/003-request-response.md).
 
 ## 6. Consumer obligations
 
@@ -269,3 +282,4 @@ which case it is retried (and ends in the error queue, never lost) until the ver
 * [ ] If it refreshes contracts at runtime, follows section 8.2 and passes `conformance/refresh`.
 * [ ] Writes and reads `correlationId`/`causationId` and the W3C `traceparent` header as in [observability.md](observability.md), and passes `conformance/tracing`.
 * [ ] If it sends or handles commands, follows section 5.1 and passes `conformance/commands`.
+* [ ] If it sends or handles requests, follows section 5.2 and passes `conformance/requests`.

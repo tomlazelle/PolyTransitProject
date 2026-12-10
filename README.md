@@ -197,6 +197,7 @@ One repository, one language-neutral core, one folder per language SDK. `contrac
 | `docs/compatibility.md` | Compatibility modes, the check API and enforcement in the registry |
 | `docs/contract-notifications.md` | Registry announcements of new contract versions and how instances subscribe |
 | `docs/commands.md` | Point-to-point commands to a named endpoint: addressing, `send` vs `publish`, competing workers, missing endpoints |
+| `docs/request-response.md` | Request/response: typed answers over commands, timeouts, failures, reply addresses |
 | `docs/observability.md` | Correlation, causation and OpenTelemetry tracing across SDKs: wire headers, spans, attributes, what is never recorded |
 | `docs/contract-refresh.md` | Loading new contract versions into a running service safely: rules, triggers, outcomes, metrics |
 | `docs/registry-security.md` | Registry authentication (JWT), scopes, namespaces, TLS and rotation guidance |

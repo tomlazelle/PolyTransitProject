@@ -28,6 +28,7 @@ public sealed class MessagingRuntime
     private readonly IMessageTransport? _transport;
     private readonly IConsumerEndpointFactory? _consumerEndpoints;
     private readonly ResiliencePipelineProvider<string>? _resiliencePipelines;
+    private readonly Publishing.RequestCorrelator? _requests;
     private readonly ILogger<MessagingRuntime> _logger;
     private volatile ContractCache _cache = ContractCache.Empty;
     private IReadOnlyDictionary<Type, ContractIdentity> _typeContracts = new Dictionary<Type, ContractIdentity>();
@@ -57,8 +58,10 @@ public sealed class MessagingRuntime
         ILogger<MessagingRuntime> logger,
         IMessageTransport? transport = null,
         IConsumerEndpointFactory? consumerEndpoints = null,
-        ResiliencePipelineProvider<string>? resiliencePipelines = null)
+        ResiliencePipelineProvider<string>? resiliencePipelines = null,
+        Publishing.RequestCorrelator? requests = null)
     {
+        _requests = requests;
         _resiliencePipelines = resiliencePipelines;
         _consumerEndpoints = consumerEndpoints;
         _options = options;
@@ -135,6 +138,7 @@ public sealed class MessagingRuntime
     {
         var previous = (MessagingRuntimeState)Interlocked.Exchange(ref _state, (int)MessagingRuntimeState.Stopping);
         await StopReconcileLoopAsync();
+        _requests?.FailAll(new TransportUnavailableException("Messaging stopped while waiting for a response."));
         if (previous == MessagingRuntimeState.Ready && _transport is not null)
         {
             try { await _transport.StopAsync(cancellationToken); }
@@ -315,7 +319,9 @@ public sealed class MessagingRuntime
     private Dictionary<ContractIdentity, List<Type>> ResolveRequiredContracts(List<InitializationFailure> failures)
     {
         var required = new Dictionary<ContractIdentity, List<Type>>();
-        var types = _options.Publishers.Concat(_options.CommandSenders).Concat(_options.Consumers.Select(c => c.MessageType)).Distinct();
+        var types = _options.Publishers.Concat(_options.CommandSenders).Concat(_options.Consumers.Select(c => c.MessageType))
+            .Concat(_options.RequestSenders.SelectMany(r => new[] { r.RequestType, r.ResponseType }))
+            .Concat(_options.Consumers.Where(c => c.ResponseType is not null).Select(c => c.ResponseType!)).Distinct();
 
         foreach (var type in types)
         {
@@ -384,6 +390,18 @@ public sealed class MessagingRuntime
         if (_transport is not null and not ICommandTransport && (_options.CommandSenders.Count > 0 || _options.Consumers.Any(c => c.IsCommand)))
             failures.Add(new("Commands are registered but the configured transport does not support point-to-point commands (it does not implement ICommandTransport).",
                 Detail: _transport.GetType().FullName));
+
+        if (_transport is not null and not IRequestTransport && (_options.RequestSenders.Count > 0 || _options.Consumers.Any(c => c.ResponseType is not null)))
+            failures.Add(new("Requests are registered but the configured transport does not support request/response (it does not implement IRequestTransport).",
+                Detail: _transport.GetType().FullName));
+        if (_options.RequestSenders.Count > 0
+            && !PolyTransit.Publishing.ReplyAddresses.IsValid(PolyTransit.Publishing.ReplyAddresses.QueueName(_options.ApplicationName ?? "", new string('0', 32))))
+            failures.Add(new("Request senders are registered but the application name cannot own a reply queue.",
+                Detail: $"'{_options.ApplicationName}' must be 1-128 ASCII letters, digits, '.', '_' or '-', starting with a letter or digit."));
+        foreach (var pair in _options.RequestSenders.Where(p => ContractNameOrNull(p.RequestType) is { } a && a == ContractNameOrNull(p.ResponseType)))
+            failures.Add(new("A request and its response must be different contracts.", LocalType: $"{pair.RequestType.FullName}, {pair.ResponseType.FullName}"));
+        foreach (var reg in _options.Consumers.Where(c => c.ResponseType is not null && ContractNameOrNull(c.MessageType) is { } a && a == ContractNameOrNull(c.ResponseType!)))
+            failures.Add(new("A request and its response must be different contracts.", LocalType: $"{reg.MessageType.FullName}, {reg.ResponseType!.FullName}"));
 
         foreach (var group in _options.Consumers.GroupBy(c => c.MessageType).Where(g => g.Count() > 1 && g.Select(c => c.IsCommand).Distinct().Count() == 1))
             failures.Add(new("Conflicting local registrations: several consumers are registered for one message type.",
@@ -502,6 +520,12 @@ public sealed class MessagingRuntime
                 if (_transport is not IConsumerTransport consumerTransport || _consumerEndpoints is null)
                     throw new InvalidOperationException("The configured transport cannot consume messages.");
                 await consumerTransport.StartConsumingAsync(_consumerEndpoints.Create(_cache), ct);
+            }
+            if (_options.RequestSenders.Count > 0)
+            {
+                if (_transport is not IRequestTransport requestTransport || _requests is null)
+                    throw new InvalidOperationException("The configured transport cannot carry request/response.");
+                _requests.ReplyAddress = await requestTransport.StartReplyConsumerAsync(_requests.OnReplyAsync, ct);
             }
         }
         catch (Exception ex) when (ex is not OperationCanceledException)

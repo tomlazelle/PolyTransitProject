@@ -16,4 +16,7 @@ public sealed class MessageContext<T>
     public string? CausationId { get; init; }
     public required DateTimeOffset Timestamp { get; init; }
     public required string Source { get; init; }
+
+    /// <summary>The transport headers of the inbound message.</summary>
+    public IReadOnlyDictionary<string, string> Headers { get; init; } = new Dictionary<string, string>();
 }

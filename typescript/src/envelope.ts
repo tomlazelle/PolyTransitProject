@@ -3,6 +3,8 @@ import type { ValidationError } from "./errors.js";
 
 export const PROTOCOL_VERSION = "1";
 
+export const ERROR_RESPONSE_TYPE = "polytransit.error-response";
+
 export const H = {
   messageId: "x-message-id",
   messageType: "x-message-type",
@@ -13,6 +15,10 @@ export const H = {
   source: "x-source",
   messageKind: "x-message-kind", // "command" on a command, absent on events (docs/commands.md)
   endpoint: "x-endpoint",
+  replyTo: "x-reply-to",
+  expiresAt: "x-expires-at",
+  inReplyTo: "x-in-reply-to",
+  replyStatus: "x-reply-status",
   retryCount: "x-retry-count",
   retryReason: "x-retry-reason",
   retryTimestamp: "x-retry-timestamp",

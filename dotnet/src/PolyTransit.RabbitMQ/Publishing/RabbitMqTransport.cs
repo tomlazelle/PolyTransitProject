@@ -23,7 +23,7 @@ public sealed class RabbitMqTransport(
     RabbitMqOptions rabbitOptions,
     RabbitMqConnection connection,
     ILogger<RabbitMqTransport> logger,
-    ContractNotificationListener? notifications = null) : ICommandTransport, IConsumerTransport, ITransportStatus
+    ContractNotificationListener? notifications = null) : IRequestTransport, IConsumerTransport, ITransportStatus
 {
     private readonly SemaphoreSlim _publishLock = new(1, 1);
     private readonly HashSet<string> _declaredContracts = [];
@@ -146,6 +146,8 @@ public sealed class RabbitMqTransport(
                 DeliveryMode = DeliveryModes.Persistent,
                 MessageId = message.Headers.GetValueOrDefault(MessageHeaders.MessageId),
                 Headers = message.Headers.ToDictionary(h => h.Key, h => (object?)h.Value),
+                // A request nobody waits for any more is dropped by the broker when it reaches the head of the queue.
+                Expiration = message.Expiration is { } ttl ? ((long)Math.Ceiling(ttl.TotalMilliseconds)).ToString(System.Globalization.CultureInfo.InvariantCulture) : null,
             };
             return PublishConfirmedAsync(string.Empty, RabbitMqTopology.CommandQueueName(endpoint, message.ContractName), command, message.Body,
                 $"endpoint '{endpoint}' (contract '{message.ContractName}')", mandatory: true, cancellationToken, endpoint);
@@ -165,6 +167,49 @@ public sealed class RabbitMqTransport(
         };
         return PublishConfirmedAsync(RabbitMqTopology.ExchangeName(message.ContractName), string.Empty,
             properties, message.Body, $"contract '{message.ContractName}'", rabbitOptions.FailOnUnroutable, cancellationToken);
+    }
+
+    // ---- request / response -----------------------------------------------------------------------------------
+
+    public async Task<string> StartReplyConsumerAsync(Func<InboundTransportMessage, Task> onReply, CancellationToken cancellationToken)
+    {
+        var queue = PolyTransit.Publishing.ReplyAddresses.QueueName(ApplicationName, Guid.NewGuid().ToString("N"));
+        var channel = await connection.Connection.CreateChannelAsync(
+            new CreateChannelOptions(publisherConfirmationsEnabled: false, publisherConfirmationTrackingEnabled: false), cancellationToken);
+        // Private to this process: gone when it is gone; replies are not retried, a lost reply is a timeout.
+        await channel.QueueDeclareAsync(queue, durable: false, exclusive: true, autoDelete: true, cancellationToken: cancellationToken);
+        var consumer = new AsyncEventingBasicConsumer(channel);
+        consumer.ReceivedAsync += async (_, delivery) =>
+        {
+            try { await onReply(new InboundTransportMessage(delivery.Body, ReadHeaders(delivery.BasicProperties.Headers))); }
+            catch (Exception ex) { logger.LogWarning(ex, "Could not process a reply from {Queue}", queue); }
+        };
+        var tag = await channel.BasicConsumeAsync(queue, autoAck: true, consumer, cancellationToken);
+        _consumers.Add((channel, tag));
+        logger.LogInformation("Reply queue {Queue} ready", queue);
+        return queue;
+    }
+
+    public async Task PublishReplyAsync(
+        string replyTo, ReadOnlyMemory<byte> body, IReadOnlyDictionary<string, string> headers, CancellationToken cancellationToken)
+    {
+        var properties = new BasicProperties
+        {
+            ContentType = "application/json",
+            ContentEncoding = "utf-8",
+            DeliveryMode = DeliveryModes.Transient,
+            MessageId = headers.GetValueOrDefault(MessageHeaders.MessageId),
+            Headers = headers.ToDictionary(h => h.Key, h => (object?)h.Value),
+        };
+        try
+        {
+            await PublishConfirmedAsync(string.Empty, replyTo, properties, body, $"reply queue '{replyTo}'", mandatory: true, cancellationToken);
+        }
+        catch (UnroutableMessageException)
+        {
+            // Returned: the caller's reply queue is gone (it stopped or crashed). Nobody is left to tell.
+            logger.LogInformation("Dropped a reply to {ReplyTo}: the caller no longer exists", replyTo);
+        }
     }
 
     private async Task PublishConfirmedAsync(
@@ -349,6 +394,7 @@ public sealed class RabbitMqTransport(
                     }, stopping);
                     logger.LogWarning("Invalid message moved to {InvalidQueue}: {Reason}", invalidQueue, result.Reason);
                     await channel.BasicAckAsync(delivery.DeliveryTag, multiple: false, stopping);
+                    await NotifyFailureAsync(endpoint, delivery, headers, result.Disposition, stopping);
                     break;
 
                 case InboundDisposition.Retry:
@@ -390,10 +436,12 @@ public sealed class RabbitMqTransport(
                     }, stopping);
                     logger.LogError("Message moved to {ErrorQueue} after repeated consumer failures: {Reason}", errorQueue, result.Reason);
                     await channel.BasicAckAsync(delivery.DeliveryTag, multiple: false, stopping);
+                    await NotifyFailureAsync(endpoint, delivery, headers, result.Disposition, stopping);
                     break;
 
                 default: // Discard
                     await channel.BasicNackAsync(delivery.DeliveryTag, multiple: false, requeue: false, stopping);
+                    await NotifyFailureAsync(endpoint, delivery, headers, result.Disposition, stopping);
                     break;
             }
         }
@@ -414,6 +462,15 @@ public sealed class RabbitMqTransport(
         {
             Interlocked.Decrement(ref _inFlight);
         }
+    }
+
+    /// <summary>Tells the handler a delivery has been settled as a final failure (a request's caller is answered). Best effort: the delivery is already settled.</summary>
+    private async Task NotifyFailureAsync(
+        ConsumerEndpoint endpoint, BasicDeliverEventArgs delivery, IReadOnlyDictionary<string, string> headers, InboundDisposition disposition, CancellationToken ct)
+    {
+        if (endpoint.Handler is not IInboundFailureNotifier notifier) return;
+        try { await notifier.NotifyFailureAsync(new InboundTransportMessage(delivery.Body, headers), disposition, ct); }
+        catch (Exception ex) when (ex is not OperationCanceledException) { logger.LogWarning(ex, "Could not notify the handler of a failed delivery"); }
     }
 
     /// <summary>

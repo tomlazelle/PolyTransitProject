@@ -41,7 +41,7 @@ more than one.
 | `x-expires-at` | UTC instant after which nobody is waiting, `yyyy-MM-ddTHH:mm:ss.fffZ` |
 
 The **request id is the envelope `messageId`**. The correlation id follows PT-304 (explicit, else inherited from the handler the
-request is sent from, else absent; the responder echoes whatever it received). The AMQP per-message `expiration` is set to the
+request is sent from, else absent). The AMQP per-message `expiration` is set to the
 timeout in milliseconds so the broker drops a request that nobody is waiting for any more; a responder additionally skips
 (acks, no reply) a request whose `x-expires-at` has passed, because expiry is only enforced at the head of a queue.
 
@@ -60,7 +60,7 @@ responder publish into any queue, for example another contract's command queue.
 The responder publishes to the default exchange, routing key = `x-reply-to`, persistent=false, **mandatory** (a returned reply
 means the caller is gone: logged, not an error, the request is still acknowledged). The message is an ordinary envelope of the
 response contract, validated before it is sent (a handler that returns an invalid response has failed: see errors), with
-`causationId` = request `messageId`, the request's correlation id, and headers:
+`causationId` = request `messageId`, the request's correlation id (its `messageId` when it had none, as for any message sent from a handler), and headers:
 
 | Header | Value |
 | --- | --- |

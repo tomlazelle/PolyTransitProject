@@ -60,3 +60,34 @@ export class EndpointNotFoundError extends UnroutableMessageError {
  * TransportUnavailableError so existing handling for an unavailable broker keeps working.
  */
 export class PublishOutcomeUnknownError extends TransportUnavailableError {}
+
+/** No response arrived within the timeout. Says nothing about whether the handler ran (docs/request-response.md). */
+export class RequestTimeoutError extends PolyTransitError {}
+
+/** The responder answered with an error: `code` is `handler-failed`, `invalid-request` or an application code. */
+export class RequestFailedError extends PolyTransitError {
+  constructor(readonly code: string, readonly reason: string, options?: ErrorOptions) {
+    super(`Request failed (${code}): ${reason}`, options);
+  }
+}
+
+/** A reply for this request arrived but is not a valid response (not well formed, wrong contract, or failed its schema). */
+export class InvalidResponseError extends PolyTransitError {}
+
+const FAILURE_CODE = /^[a-z][a-z0-9-]{0,63}$/;
+export const RESERVED_FAILURE_CODES = ["handler-failed", "invalid-request"] as const;
+
+/**
+ * Throw from a request handler to reject the request on purpose: the caller gets a failed response with this `code` and `message` at
+ * once, and nothing is retried. `code` is lower-case words joined by '-'; `handler-failed` and `invalid-request` are reserved.
+ */
+export class RequestFailure extends PolyTransitError {
+  readonly reason: string;
+  constructor(readonly code: string, message = "") {
+    if (!FAILURE_CODE.test(code ?? "") || (RESERVED_FAILURE_CODES as readonly string[]).includes(code))
+      throw new Error(`'${code}' is not a usable failure code: lower-case letters, digits and '-', starting with a letter, up to 64; ${RESERVED_FAILURE_CODES.join(" and ")} are reserved.`);
+    if (message.length > 1024) throw new Error("message is longer than 1024 characters");
+    super(message || code);
+    this.reason = message || code;
+  }
+}

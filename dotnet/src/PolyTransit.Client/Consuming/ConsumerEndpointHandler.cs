@@ -103,6 +103,7 @@ public sealed class ConsumerEndpointHandler<TMessage, TConsumer>(
             CausationId = envelope.CausationId,
             Timestamp = envelope.Timestamp,
             Source = envelope.Source,
+            Headers = message.Headers,
         };
 
         var messageKey = envelope.MessageId.ToString().ToLowerInvariant();   // one spelling per message id

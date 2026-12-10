@@ -8,7 +8,8 @@ Producers : .NET sample producer (HTTP), Python SDK, TypeScript SDK
 Consumers : .NET sample consumer (container logs), Python SDK, TypeScript SDK
 Pass: all 3 consumers saw all 3 producers' messages, for both contracts, with the right `source`; and one W3C trace runs
 .NET -> Python -> TypeScript with the correlation/causation chain of docs/observability.md (PT-304); and every SDK sends a
-command to every SDK's endpoint, exactly one delivery each, with a missing endpoint an error everywhere (PT-301).
+command to every SDK's endpoint, exactly one delivery each, with a missing endpoint an error everywhere (PT-301); and every SDK
+asks every SDK's responder and gets the typed answer (PT-302).
 """
 import json
 import os
@@ -119,6 +120,68 @@ def check_commands(sent: dict, received: dict, logs: str) -> bool:
     return ok
 
 
+REQ, RESP = "interop.double-request:1.0", "interop.double-response:1.0"
+REGISTRY_URL = os.environ.get("POLYTRANSIT_REGISTRY_URL", "http://localhost:5050")
+DOTNET_CLI = ["dotnet", "run", "--project", "dotnet/samples/Interop.Cli", "-c", "Release", "--"]
+
+
+def register_double_contracts() -> None:
+    base = {"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object", "additionalProperties": False}
+    for name, schema in (("interop.double-request", {**base, "required": ["n"], "properties": {"n": {"type": "integer"}}}),
+                         ("interop.double-response", {**base, "required": ["doubled"], "properties": {"doubled": {"type": "integer"}}})):
+        body = json.dumps({"name": name, "version": "1.0", "schemaType": "json-schema", "schemaVersion": "2020-12", "schema": schema}).encode()
+        try:
+            urllib.request.urlopen(urllib.request.Request(REGISTRY_URL + "/contracts", data=body, method="POST",
+                                                          headers={"content-type": "application/json"}), timeout=15).close()
+        except urllib.error.HTTPError:
+            pass   # already registered (identical schema)
+
+
+def request_one(caller: str, source: str, endpoint: str) -> str:
+    env = {**os.environ, "REQ_CONTRACT": REQ, "RESP_CONTRACT": RESP}
+    cmd = {"python": ([PY, "python/examples/interop.py", "request", source, endpoint], ROOT),
+           "typescript": (["node", "examples/interop.mjs", "request", source, endpoint], ROOT / "typescript"),
+           "dotnet": (DOTNET_CLI + ["request", source, endpoint], ROOT)}[caller]
+    out = subprocess.run(cmd[0], cwd=cmd[1], env=env, capture_output=True, text=True, timeout=120).stdout.strip().splitlines()
+    return out[-1] if out else "NO OUTPUT"
+
+
+def request_matrix(run_id: str) -> bool:
+    """Every SDK asks every SDK's responder (PT-302): the typed answer comes back, and a missing endpoint is an error everywhere."""
+    register_double_contracts()
+    env = {**os.environ, "REQ_CONTRACT": REQ, "RESP_CONTRACT": RESP}
+    apps = {"dotnet": f"interop-net-r-{run_id}", "python": f"interop-py-r-{run_id}", "typescript": f"interop-ts-r-{run_id}"}
+    cmds = {"dotnet": (DOTNET_CLI + ["respond", apps["dotnet"]], ROOT), "python": ([PY, "python/examples/interop.py", "respond", apps["python"]], ROOT),
+            "typescript": (["node", "examples/interop.mjs", "respond", apps["typescript"]], ROOT / "typescript")}
+    procs = []
+    ok = True
+    try:
+        for name, (cmd, cwd) in cmds.items():   # .NET first: it registers the contracts if the HTTP call above did not
+            p = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+            procs.append(p)
+            wait_ready(p, f"{name} responder")
+        print(f"{'responder \\ caller':26}" + "".join(f"{c:>14}" for c in SOURCES))
+        for target, endpoint in apps.items():
+            cells = []
+            for caller, source in SOURCES.items():
+                got = request_one(caller, source, endpoint)
+                good = got == 'RESPONSE {"doubled": 42}' or got == 'RESPONSE {"doubled":42}'
+                cells.append("ok" if good else got[:12])
+                ok &= good
+            print(f"{target:26}" + "".join(f"{x:>14}" for x in cells))
+        for caller, source in SOURCES.items():
+            got = request_one(caller, source, f"nobody-{run_id}")
+            passed = got == "ENDPOINT-NOT-FOUND"
+            ok &= passed
+            print(f"  {'ok' if passed else 'FAIL':5}{caller}: a request to a missing endpoint is an error ({got})")
+    finally:
+        for p in procs:
+            if p.poll() is None:
+                p.terminate()
+    print("REQUESTS PASS" if ok else "REQUESTS FAIL")
+    return ok
+
+
 def span_lines(text: str) -> list[dict]:
     return [json.loads(m.group(1)) for m in re.finditer(r"SPAN (\{.*\})\s*$", text, re.MULTILINE)]
 
@@ -225,7 +288,8 @@ def main() -> int:
         cmd_ok = check_commands(commands, {"python_raw": py_out, "typescript_raw": ts_out}, logs)
         chain = trace_chain(run_id)
         print("TRACE PASS" if chain else "TRACE FAIL")
-        return 0 if ok and chain and cmd_ok else 1
+        req_ok = request_matrix(run_id)
+        return 0 if ok and chain and cmd_ok and req_ok else 1
     finally:
         for p in (py_c, ts_c):
             if p.poll() is None:

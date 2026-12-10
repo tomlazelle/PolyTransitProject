@@ -71,6 +71,11 @@ public static class ServiceCollectionExtensions
         services.TryAddSingleton<MessagePublisher>();
         services.TryAddSingleton<IMessagePublisher>(sp => sp.GetRequiredService<MessagePublisher>());
         services.TryAddSingleton<ICommandSender>(sp => sp.GetRequiredService<MessagePublisher>());
+        services.TryAddSingleton(TimeProvider.System);
+        services.TryAddSingleton<RequestCorrelator>();
+        services.TryAddSingleton<RequestReplier>();
+        services.TryAddSingleton<RequestSender>();
+        services.TryAddSingleton<IRequestSender>(sp => sp.GetRequiredService<RequestSender>());
         services.AddHostedService<MessagingHostedService>();
         return services;
     }

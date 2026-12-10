@@ -81,6 +81,12 @@ absent one is ignored (a new trace starts; the message is **not** rejected). `co
 explicit, expect }] }`: the `correlationId`/`causationId` a publish gets from the message being handled (`inbound`, or `null`) and
 the caller's explicit values; empty strings mean "not set". See [docs/observability.md](../docs/observability.md).
 
+## `requests/reply-address.json` – reply addresses
+
+`{ reply_queue: [{ application, id, queue }], accept: [{ name, address, accept }] }`. The reply queue of a process is exactly `queue`
+(`<application>._reply.<id>`, `id` = 32 lower-case hex characters); a responder may publish a reply to `address` only when `accept` is
+true (anything that is not a well-formed, non-`amq.` reply queue must be refused). See [docs/request-response.md](../docs/request-response.md).
+
 ## `commands/addressing.json` – command endpoints
 
 `{ cases: [{ name, endpoint, contract, valid, queue? }] }`. A sender must refuse an `endpoint` that does not match

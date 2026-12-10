@@ -33,7 +33,7 @@ public sealed class FakeEndpointFactory : PolyTransit.Client.Consuming.IConsumer
         [new ConsumerEndpoint(new ContractIdentity("orders.order-submitted", "1.0"), new NoopHandler())];
 }
 
-public sealed class FakeTransport : ICommandTransport, IConsumerTransport, ITransportStatus
+public sealed class FakeTransport : IRequestTransport, IConsumerTransport, ITransportStatus
 {
     public bool Connected { get; set; } = true;
     public bool IsConnected => Connected;
@@ -57,6 +57,20 @@ public sealed class FakeTransport : ICommandTransport, IConsumerTransport, ITran
         return Task.CompletedTask;
     }
     public Task StopAsync(CancellationToken ct) { Stopped = true; return Task.CompletedTask; }
+
+    /// <summary>The caller's reply consumer, once started (request/response).</summary>
+    public Func<InboundTransportMessage, Task>? OnReply { get; private set; }
+    public List<(string ReplyTo, ReadOnlyMemory<byte> Body, IReadOnlyDictionary<string, string> Headers)> Replies { get; } = [];
+    public Task<string> StartReplyConsumerAsync(Func<InboundTransportMessage, Task> onReply, CancellationToken ct)
+    {
+        OnReply = onReply;
+        return Task.FromResult("test-app._reply.0123456789abcdef0123456789abcdef");
+    }
+    public Task PublishReplyAsync(string replyTo, ReadOnlyMemory<byte> body, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+    {
+        Replies.Add((replyTo, body, headers));
+        return Task.CompletedTask;
+    }
     public List<OutboundTransportMessage> Sent { get; } = [];
     /// <summary>When set, publishing throws it (after the message would have been handed to the broker).</summary>
     public Exception? PublishFailure { get; set; }

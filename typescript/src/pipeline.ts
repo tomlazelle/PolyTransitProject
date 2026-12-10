@@ -23,6 +23,8 @@ export interface MessageContext<T = any> {
   source: string;
   correlationId: string | null;
   causationId: string | null;
+  /** The transport headers of the inbound message. */
+  headers: Record<string, string>;
 }
 
 export type Handler<T = any> = (ctx: MessageContext<T>) => Promise<void> | void;
@@ -110,7 +112,7 @@ export class ConsumerPipeline {
         telemetry.withHandlerSpan(this.tracing, env.contract, async () => {
           await this.handler({
             payload: env.payload, messageId: env.messageId, contract: env.contract, timestamp: env.timestamp,
-            source: env.source, correlationId: env.correlationId, causationId: env.causationId,
+            source: env.source, correlationId: env.correlationId, causationId: env.causationId, headers,
           });
         }));
       if (token) await this.inbox!.store.complete(this.consumerKey, key);
