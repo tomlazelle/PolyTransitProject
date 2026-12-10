@@ -39,7 +39,7 @@ Checked at construction (Python, TypeScript) or when `UseRabbitMq` is configured
 * **.NET `ConsumerConcurrency`**: at least 1 and not more than `PrefetchCount`.
 * **Queue type** and every per-contract override: `classic` or `quorum`.
 
-**Upgrade note.** In .NET a `RabbitMq:Port` (or prefetch/concurrency) value from configuration that cannot be parsed used to be ignored and now throws at `UseRabbitMq`. Earlier versions accepted a prefetch of 0 (unlimited), values above 65535 (silently wrapped or rejected by the broker) and, in .NET, a
+**Upgrade note.** In .NET, `PrefetchCount` and `ConsumerConcurrency` under `Messaging:RabbitMq` used to be ignored when set in configuration; they now take effect (check any such values you may have left in appsettings). In .NET a `RabbitMq:Port` (or prefetch/concurrency) value from configuration that cannot be parsed used to be ignored and now throws at `UseRabbitMq`. Earlier versions accepted a prefetch of 0 (unlimited), values above 65535 (silently wrapped or rejected by the broker) and, in .NET, a
 `ConsumerConcurrency` above `PrefetchCount`. These now fail at startup with a clear message. Set `PrefetchCount` at least as high as `ConsumerConcurrency`.
 An override for a contract the application does not consume is not an error, but logs a warning at startup of a consuming application (it usually means a typo).
 
