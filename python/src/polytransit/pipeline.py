@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import enum
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Protocol
@@ -45,6 +45,7 @@ class MessageContext:
     source: str
     correlation_id: str | None = None
     causation_id: str | None = None
+    headers: Mapping[str, str] = field(default_factory=dict)   # the transport headers of the inbound message
 
 
 Handler = Callable[[MessageContext], Awaitable[None]]
@@ -113,7 +114,7 @@ class ConsumerPipeline:
             return self._invalid(f"Payload failed validation against {contract.identity}.", errors, env.message_id)
 
         ctx = MessageContext(env.payload, env.message_id, env.contract, env.timestamp, env.source,
-                             env.correlation_id, env.causation_id)
+                             env.correlation_id, env.causation_id, headers)
         token: str | None = None
         message_key = str(env.message_id).lower()   # one spelling per message id
         try:
