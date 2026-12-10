@@ -24,6 +24,10 @@ async def main():
 asyncio.run(main())
 ```
 
+**Validation needs a registered contract**, so register it first ([Contract Lifecycle](https://github.com/tomlazelle/PolyTransitProject/wiki/Contract-Lifecycle)). To publish or consume without one, opt out per
+contract with `validate=False` (on `publishes`, `consumes`, `sends`, `handles`, `requests`, `responds`): nothing is fetched, nothing is validated
+and `registry_url` is optional. A warning is logged at startup; the default stays validated and fails startup for an unregistered contract.
+
 A secured registry needs `registry_token="…"` (or a callable, asked before every request, for rotation); see [`docs/registry-security.md`](../docs/registry-security.md).
 
 Payloads are validated locally against the contract (JSON Schema 2020-12, `format` asserted) before publishing, and

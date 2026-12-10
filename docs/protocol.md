@@ -145,6 +145,10 @@ For each delivery, in order:
 
 Any failure in steps 1–5 means the message is **invalid**: the handler is not called.
 
+An SDK may let an application opt out of steps 3's registry lookup and 4 for a contract it declares **unvalidated**: the contract is
+then not loaded from the registry, any JSON payload passes step 4, and the envelope checks of steps 1–2 still apply. This is a local,
+explicit choice and changes nothing on the wire; a consumer that does validate is not affected by how the producer was configured.
+
 ### 6.1 Acknowledgement semantics
 
 | Situation | Action |

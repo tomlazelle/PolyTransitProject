@@ -17,7 +17,7 @@ func cfg() Config {
 func TestConfigIsValidatedBeforeAnythingConnects(t *testing.T) {
 	bad := map[string]func(*Config){
 		"empty name":         func(c *Config) { c.ApplicationName = " " },
-		"no registry":        func(c *Config) { c.RegistryURL = "" },
+		"no broker":          func(c *Config) { c.AMQPURL = "" },
 		"prefetch too high":  func(c *Config) { c.Prefetch = 65536 },
 		"prefetch negative":  func(c *Config) { c.Prefetch = -1 },
 		"unknown queue type": func(c *Config) { c.QueueType = "Quorum" },
@@ -132,5 +132,55 @@ func TestTheRegistryTokenIsSentAndNeverEchoedInErrors(t *testing.T) {
 	bad := func(context.Context) (string, error) { return "has space s3cr3t", nil }
 	if _, err = newRegistryClient(srv.URL, bad).get(context.Background(), id); err == nil || strings.Contains(err.Error(), "s3cr3t") {
 		t.Fatalf("a malformed token must be refused without echoing it: %v", err)
+	}
+}
+
+func TestAContractDeclaredWithoutUnvalidatedNeedsARegistryAndFailsStartupWithoutOne(t *testing.T) {
+	c := cfg()
+	c.RegistryURL = ""
+	m, err := New(c)
+	if err != nil {
+		t.Fatalf("a registry is optional when nothing needs it: %v", err)
+	}
+	_ = m.Publishes("scratch.note:1.0") // validated by default
+	err = m.loadContracts(context.Background())
+	var se *StartupError
+	if !errors.As(err, &se) || se.Transient || !strings.Contains(err.Error(), "Unvalidated()") {
+		t.Fatalf("want a permanent startup error that names the opt-in, got %v", err)
+	}
+}
+
+func TestUnvalidatedContractsLoadWithoutAnyRegistryAndAcceptAnyJSON(t *testing.T) {
+	c := cfg()
+	c.RegistryURL = ""
+	m, _ := New(c)
+	_ = m.Publishes("scratch.note:1.0", Unvalidated())
+	_ = m.Consumes("scratch.other:1.0", func(context.Context, *Message) error { return nil }, Unvalidated())
+	_ = m.Requests("scratch.ask:1.0", "scratch.answer:1.0", Unvalidated())
+	if err := m.loadContracts(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range m.wanted() {
+		contract := m.store[id]
+		if contract == nil || contract.Hash != "" {
+			t.Fatalf("%s: want a hash-less pass-through contract, got %+v", id, contract)
+		}
+		if errs, err := contract.Validator.ValidateJSON([]byte(`{"anything":[1,"goes"]}`)); err != nil || len(errs) != 0 {
+			t.Fatalf("%s: %v %v", id, errs, err)
+		}
+		if _, err := contract.Validator.ValidateJSON([]byte(`not json`)); err == nil {
+			t.Fatalf("%s: text that is not JSON must still be refused", id)
+		}
+	}
+}
+
+func TestDeclaringAContractBothWaysValidatesIt(t *testing.T) {
+	c := cfg()
+	c.RegistryURL = ""
+	m, _ := New(c)
+	_ = m.Publishes("scratch.note:1.0", Unvalidated())
+	_ = m.Sends("scratch.note:1.0") // validated
+	if err := m.loadContracts(context.Background()); err == nil {
+		t.Fatal("a validated declaration must not be weakened by an unvalidated one")
 	}
 }

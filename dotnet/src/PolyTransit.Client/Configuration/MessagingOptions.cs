@@ -115,6 +115,24 @@ public sealed class MessagingOptions
         return this;
     }
 
+    private readonly HashSet<Type> _unvalidated = [];
+
+    /// <summary>Message types explicitly declared without validation (see <see cref="AllowUnvalidated{TMessage}"/>).</summary>
+    public IReadOnlySet<Type> UnvalidatedTypes => _unvalidated;
+
+    /// <summary>
+    /// Explicit opt-in: <typeparamref name="TMessage"/> is published and consumed WITHOUT a registered schema. Nothing is fetched from
+    /// the registry and nothing is validated, on publish or on receipt (the payload must still be JSON). Use it for prototypes or while no
+    /// contract has been registered yet. Without this call a message type's contract must be registered first and startup fails when it
+    /// is not. The registry URL is only required when at least one type is still validated. Cannot be combined with
+    /// <see cref="AcceptContractVersions{TMessage}"/>.
+    /// </summary>
+    public MessagingOptions AllowUnvalidated<TMessage>()
+    {
+        _unvalidated.Add(typeof(TMessage));
+        return this;
+    }
+
     public TimeSpan ContractRegistryTimeout { get; set; } = TimeSpan.FromSeconds(30);
 
     /// <summary>

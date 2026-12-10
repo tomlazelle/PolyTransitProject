@@ -97,13 +97,14 @@ public sealed class MessagingRuntime
             var failures = new List<InitializationFailure>();
             ValidateOptions(failures);
             var required = ResolveRequiredContracts(failures);
+            ValidateRegistryEndpoint(required.Any(kv => !IsUnvalidated(kv.Value)), failures);
             if (failures.Count > 0) throw new MessagingInitializationException(failures);
 
             var descriptors = await LoadContractsAsync(required, failures, cancellationToken);
             if (failures.Count > 0) throw new MessagingInitializationException(failures);
 
             _cache = new ContractCache(descriptors);
-            _wanted = [.. required.Keys, .. _accepted.Values.SelectMany(v => v)];
+            _wanted = [.. required.Where(kv => !IsUnvalidated(kv.Value)).Select(kv => kv.Key), .. _accepted.Values.SelectMany(v => v)];   // only registry-backed contracts can be refreshed
             await LoadAcceptedVersionsAsync(failures, cancellationToken);
             if (failures.Count > 0) throw new MessagingInitializationException(failures);
             _typeContracts = required
@@ -176,7 +177,7 @@ public sealed class MessagingRuntime
     public Task<RefreshResult> RefreshContractAsync(ContractIdentity identity, string? expectedHash = null, CancellationToken cancellationToken = default)
     {
         if (!_wanted.Contains(identity))
-            throw new ArgumentException($"{identity} is not configured for this application (a publisher, a consumer or an accepted version).", nameof(identity));
+            throw new ArgumentException($"{identity} is not configured for this application (a publisher, a consumer or an accepted version), or it was declared with AllowUnvalidated and has no registry version to refresh.", nameof(identity));
         var shared = _refreshing.GetOrAdd(identity, id => new Lazy<Task<RefreshResult>>(async () =>
         {
             try { return await RefreshCoreAsync(id, expectedHash); }
@@ -309,10 +310,24 @@ public sealed class MessagingRuntime
     {
         if (string.IsNullOrWhiteSpace(_options.ApplicationName))
             failures.Add(new("Application name is not configured.", Detail: "Set Messaging:ApplicationName."));
-        if (string.IsNullOrWhiteSpace(_options.ContractRegistryBaseUrl)
-            || !Uri.TryCreate(_options.ContractRegistryBaseUrl, UriKind.Absolute, out _))
+    }
+
+    /// <summary>The registry is only needed for contracts that are validated, so it is checked once those are known.</summary>
+    private void ValidateRegistryEndpoint(bool anyValidated, List<InitializationFailure> failures)
+    {
+        if (anyValidated && (string.IsNullOrWhiteSpace(_options.ContractRegistryBaseUrl)
+            || !Uri.TryCreate(_options.ContractRegistryBaseUrl, UriKind.Absolute, out _)))
             failures.Add(new("Contract Registry endpoint is not configured or is not an absolute URL.",
-                Detail: _options.ContractRegistryBaseUrl ?? "(none)"));
+                Detail: (_options.ContractRegistryBaseUrl ?? "(none)") + ". Set it, or declare every message type with AllowUnvalidated<T>()."));
+    }
+
+    /// <summary>A contract is unvalidated only when every local type implementing it was declared with AllowUnvalidated.</summary>
+    private bool IsUnvalidated(List<Type> localTypes) => localTypes.All(_options.UnvalidatedTypes.Contains);
+
+    private sealed class AcceptAnyPayload : IMessageValidator
+    {
+        public static readonly AcceptAnyPayload Instance = new();
+        public ValidationResult Validate(ReadOnlyMemory<byte> payload) => ValidationResult.Valid;
     }
 
     /// <summary>Maps each required contract to the local types implementing it; reports metadata problems and conflicts.</summary>
@@ -352,6 +367,12 @@ public sealed class MessagingRuntime
         var accepted = new Dictionary<Type, IReadOnlyList<ContractIdentity>>();
         foreach (var (type, versions) in _options.AcceptedVersions)
         {
+            if (_options.UnvalidatedTypes.Contains(type))
+            {
+                failures.Add(new("Accepted contract versions cannot be combined with AllowUnvalidated: an unvalidated contract has no registry versions.",
+                    LocalType: type.FullName));
+                continue;
+            }
             if (!_options.Consumers.Any(c => c.MessageType == type))
             {
                 failures.Add(new("Accepted contract versions were configured for a message type that has no consumer.",
@@ -422,7 +443,9 @@ public sealed class MessagingRuntime
         List<InitializationFailure> failures,
         CancellationToken ct)
     {
-        var results = await Task.WhenAll(required.Select(kv => LoadOneAsync(kv.Key, kv.Value, ct)));
+        var results = await Task.WhenAll(required.Select(kv => IsUnvalidated(kv.Value)
+            ? Task.FromResult<(ContractDescriptor?, InitializationFailure?)>((UnvalidatedDescriptor(kv.Key), null))
+            : LoadOneAsync(kv.Key, kv.Value, ct)));
         var descriptors = new List<ContractDescriptor>();
         foreach (var (descriptor, failure) in results)
         {
@@ -430,6 +453,12 @@ public sealed class MessagingRuntime
             if (failure is not null) failures.Add(failure);
         }
         return descriptors;
+    }
+
+    private ContractDescriptor UnvalidatedDescriptor(ContractIdentity identity)
+    {
+        _logger.LogWarning("Contract {Contract} is used without validation: it has no registered schema, so its messages are not checked", identity);
+        return new ContractDescriptor(identity, "none", "none", "", AcceptAnyPayload.Instance);
     }
 
     private async Task<(ContractDescriptor?, InitializationFailure?)> LoadOneAsync(
@@ -445,7 +474,8 @@ public sealed class MessagingRuntime
             if (contract is null)
                 return (null, new("Required contract was not found.", identity.ToString(), local,
                     "It is not registered. Applications never create contracts: publish it first (polytransit-contracts publish), " +
-                    "check the name and version, and that the token may read this namespace."));
+                    "check the name and version, and that the token may read this namespace. To run without validation instead, declare the type with " +
+                    "AllowUnvalidated<T>() (explicit opt-in)."));
 
             if (contract.SchemaType != "json-schema" || contract.SchemaVersion != "2020-12")
                 return (null, new("Contract uses an unsupported schema type or version.", identity.ToString(), local,
