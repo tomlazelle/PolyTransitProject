@@ -1,6 +1,6 @@
 # Coffee shop: a multi-language PolyTransit sample
 
-Order a drink and watch it flow through four services written in three languages, all talking only through
+Order a drink and watch it flow through five services written in four languages, all talking only through
 contract-validated messages. It exercises every SDK, pub/sub fan-out, and contract rejection.
 
 ```
@@ -30,10 +30,11 @@ contract-validated messages. It exercises every SDK, pub/sub fan-out, and contra
 | [payment-service](payment-service/app.py) | Python | `order-placed` | `payment-captured`, `payment-declined` |
 | [barista-service](barista-service/index.mjs) | TypeScript | `drink-requested` | `drink-started`, `drink-ready` |
 | [pickup-service](../../dotnet/samples/Coffee.PickupService) | .NET | `drink-ready` | `drink-delivered` |
+| [loyalty-service](../../go/examples/loyalty/main.go) | Go | `drink-delivered` | nothing (awards a point per delivered drink) |
 
 The seven contracts are plain JSON Schema files in [`/contracts/coffee`](../../contracts/coffee); the registry seeds them
-at startup. The .NET message types are in [`Coffee.Contracts`](../../dotnet/samples/Coffee.Contracts). The Python and
-TypeScript services use plain dictionaries and are validated against the same schemas.
+at startup. The .NET message types are in [`Coffee.Contracts`](../../dotnet/samples/Coffee.Contracts). The Python, TypeScript and Go
+services use plain dictionaries / structs and are validated against the same schemas.
 
 ## Run it
 
@@ -67,8 +68,9 @@ completed
 * **Declined payment:** send `"paymentToken": "tok_declined"` (or a total over 100). The order ends `declined` and no drink is made.
 * **Contract rejection:** send `"size": "gigantic"`. The order service answers `422` with `$.items[0].size` and nothing is
   published, because the payload is validated against `coffee.order-placed:1.0` before it leaves the process.
-* **Fan-out:** each service owns its own queue per contract (`<service>.<contract>`). Add a service that consumes
-  `coffee.drink-delivered` (say, a loyalty-points service) and every order reaches it without touching the others.
+* **Fan-out:** each service owns its own queue per contract (`<service>.<contract>`). The Go loyalty-service consumes
+  `coffee.drink-delivered` next to the order service (`docker compose logs -f loyalty-service`) without touching anything
+  else; add your own service the same way.
 * **Resilience:** `docker compose restart rabbitmq` while orders are flowing; services reconnect and carry on.
 * **Failure path:** make a handler throw. After 5 attempts the message lands in `<service>.<contract>._error`
   (RabbitMQ UI at http://localhost:15672, guest/guest).
@@ -81,4 +83,5 @@ With the base stack up (`docker compose up -d rabbitmq contract-registry`):
 dotnet run --project dotnet/samples/Coffee.OrderService          # http://localhost:5000 by default; set ASPNETCORE_URLS
 pip install -e python && python samples/coffee-shop/payment-service/app.py
 (cd typescript && npm ci && npm run build) && (cd samples/coffee-shop/barista-service && npm install --install-links && node index.mjs)
+(cd go && go run ./examples/loyalty)
 ```

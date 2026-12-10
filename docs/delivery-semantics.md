@@ -86,7 +86,7 @@ at-least-once, never atomic across the database and the broker.
 
 ## At-least-once delivery matrix
 
-What happens to a message in each failure, for all three SDKs (all behaviours are tested):
+What happens to a message in each failure, for all four SDKs (all behaviours are tested):
 
 | Failure | Message after the failure | Duplicate possible? |
 | --- | --- | --- |

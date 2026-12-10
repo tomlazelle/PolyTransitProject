@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """End-to-end check of the coffee shop (needs: docker compose --profile coffee up -d --build --wait).
 
-Python standard library only. Exercises: the happy path across four services in three languages, a declined payment,
+Python standard library only. Exercises: the happy path across the services in four languages, a declined payment,
 and a contract rejection at the edge.
 """
 import json

@@ -142,3 +142,5 @@ The Python and TypeScript SDKs work without OpenTelemetry installed; the trace f
 `traceparent`) publishes `OrderSubmitted`; a Python consumer handles it and publishes `OrderCancelled` from inside the handler; a
 TypeScript consumer handles that. The run passes only if all three handlers observed the **same trace id**, each receive span's
 parent was the previous publish span, and the `correlationId` and `causationId` chain is the one in section 1.1.
+
+The Go SDK writes and reads the same `traceparent` through the OpenTelemetry API. It passes the `conformance/tracing` vectors and has a test that a trace crosses a publish and a consume, but it is not part of this span-exporter chain.

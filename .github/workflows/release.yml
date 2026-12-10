@@ -6,6 +6,7 @@
 #             set the repository variable NUGET_USER to the nuget.org profile name that owns the packages.
 #   * PyPI:   pypi.org > the project's Publishing > add a trusted publisher (this repo, `release.yml`, env `release`).
 #   * npm:    npmjs.com > the package's Settings > Trusted Publisher (this repo, `release.yml`, env `release`).
+# Go:       the module is published by a git tag, so the `go` job tags `go/v<version>` and asks the module proxy for it; nothing to set up.
 # Tag format: v0.1.0-alpha.1 (the tag, minus `v`, must equal every package's version; the check below enforces it).
 name: Release
 
@@ -90,3 +91,30 @@ jobs:
           npm run typecheck
           npm run build
           npm publish --provenance --access public --tag next
+
+  go:
+    needs: verify
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go/go.mod
+          cache-dependency-path: go/go.sum
+      - run: cd go && go vet ./... && go test -count=1 ./...
+      - name: Tag the module (a Go module in a subdirectory is released by a go/vX.Y.Z tag)
+        run: |
+          version="v${GITHUB_REF_NAME#v}"
+          git tag "go/$version" "$GITHUB_SHA"
+          git push origin "go/$version"
+      - name: Ask the module proxy so it is available at once
+        run: |
+          version="v${GITHUB_REF_NAME#v}"
+          for i in 1 2 3 4 5; do
+            GOPROXY=https://proxy.golang.org GOFLAGS=-mod=mod go list -m "github.com/tomlazelle/PolyTransitProject/go@$version" && exit 0
+            sleep 10
+          done
+          echo "the module proxy does not have go/$version yet; it will fetch it on first use"
