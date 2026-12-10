@@ -33,6 +33,10 @@ updates:
     directory: /python
     schedule: { interval: weekly }
 
+  - package-ecosystem: gomod
+    directory: /go
+    schedule: { interval: weekly }
+
   # @types/node must match the oldest Node we support (engines >=20, tested on 22), so its major is held back.
   - package-ecosystem: npm
     directory: /typescript

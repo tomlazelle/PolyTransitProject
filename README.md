@@ -63,8 +63,8 @@ original body and headers are preserved with `x-invalid-*` headers explaining wh
 
 ### Try the coffee shop
 
-A fuller example: order a drink and watch it flow through four services in three languages (.NET order and pickup,
-Python payment, TypeScript barista), over seven contracts, with a declined-payment branch and contract rejection at the edge.
+A fuller example: order a drink and watch it flow through five services in four languages (.NET order and pickup,
+Python payment, TypeScript barista, Go loyalty), over seven contracts, with a declined-payment branch and contract rejection at the edge.
 
 ```bash
 docker compose --profile coffee up -d --build --wait
@@ -192,7 +192,7 @@ Stopping, Stopped`. The health check is healthy only in `Ready`.
 ## Layout
 
 One repository, one language-neutral core, one folder per language SDK. `contracts/` and `docs/` are shared by all SDKs;
-`dotnet/` is the reference implementation, with `python/` and `typescript/` beside it.
+`dotnet/` is the reference implementation, with `python/`, `typescript/` and `go/` beside it.
 
 | Path | Purpose |
 | --- | --- |
@@ -216,8 +216,8 @@ One repository, one language-neutral core, one folder per language SDK. `contrac
 | `docs/operations.md` | Inspecting and replaying failed messages (`polytransit-admin`) |
 | `conformance/` | Language-neutral test vectors every SDK must pass |
 | `interop/` | Cross-language matrix (every SDK publishes, every SDK consumes) |
-| `dotnet/`, `python/`, `typescript/` | The SDKs (.NET projects listed below) |
-| `samples/coffee-shop/` | Multi-language worked example: payment (Python) and barista (TypeScript) services, README, smoke test |
+| `dotnet/`, `python/`, `typescript/`, `go/` | The SDKs (.NET projects listed below) |
+| `samples/coffee-shop/` | Multi-language worked example: payment (Python), barista (TypeScript) and loyalty (Go) services, README, smoke test |
 | `docker-compose.yml`, `Dockerfile` | Local environment: RabbitMQ, registry, the basic sample and (profile `coffee`) the coffee shop |
 
 .NET projects:
@@ -246,7 +246,7 @@ One repository, one language-neutral core, one folder per language SDK. `contrac
 * **Python and TypeScript SDKs:** conformance, integration against a real broker (round trip, wire format, retry then error
   queue, invalid queue, startup failure, graceful stop, broker restart) and .NET producer to each SDK's consumer.
 * **Interop matrix:** [`interop/run.py`](interop/run.py), 4 producers x 4 consumers x 2 contracts, plus commands and request/response.
-* **Coffee shop:** [`samples/coffee-shop/smoke.py`](samples/coffee-shop/smoke.py), the full order flow across four services,
+* **Coffee shop:** [`samples/coffee-shop/smoke.py`](samples/coffee-shop/smoke.py), the full order flow across the services,
   a declined payment, and contract rejection.
 * **Wire interoperability (section 43):** a message hand-written like a foreign producer is consumed; a framework
   message is verified using only raw JSON and the schema file, with an exact header whitelist and a scan for any .NET

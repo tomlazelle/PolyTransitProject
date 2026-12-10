@@ -162,5 +162,17 @@ services:
       rabbitmq: { condition: service_healthy }
       contract-registry: { condition: service_healthy }
 
+  loyalty-service:
+    profiles: [coffee]
+    build:
+      context: .
+      dockerfile: samples/coffee-shop/loyalty-service/Dockerfile
+    environment:
+      POLYTRANSIT_REGISTRY_URL: http://contract-registry:8080
+      POLYTRANSIT_AMQP_URL: amqp://guest:guest@rabbitmq:5672/
+    depends_on:
+      rabbitmq: { condition: service_healthy }
+      contract-registry: { condition: service_healthy }
+
 volumes:
   registry-data:
