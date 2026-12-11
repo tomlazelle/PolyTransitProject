@@ -88,6 +88,22 @@ async def test_capabilities_and_a_scheduled_event_is_delivered_with_the_schedule
         await consumer.stop()
 
 
+async def test_a_schedule_that_is_already_late_is_delivered_at_once_and_reports_when() -> None:
+    """A due time already in the past (a misfire, or a producer clock skew): never dropped, dispatched as soon as possible, and the status shows the lateness."""
+    got: list = []
+    consumer = await _consumer(got)
+    try:
+        async with _scheduler() as s:
+            due = datetime.now(timezone.utc) - timedelta(seconds=30)
+            result = await s.schedule_event("orders.order-cancelled", _order(), due_at_utc=due)
+            assert await _until(lambda: got, 30) and got[0].message_id == result.message_id
+            assert await _until_status(s, result.id, ScheduleStatus.DISPATCHED, 15)
+            info = await s.get_status(result.id)
+            assert info.dispatched_at_utc is not None and info.dispatched_at_utc >= info.due_at_utc
+    finally:
+        await consumer.stop()
+
+
 async def _until_status(s: Scheduler, schedule_id: str, status: ScheduleStatus, timeout: float) -> bool:
     end = asyncio.get_running_loop().time() + timeout
     while asyncio.get_running_loop().time() < end:
