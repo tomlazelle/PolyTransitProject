@@ -196,7 +196,7 @@ async def test_scheduler_over_the_gateway_provider_without_local_schemas() -> No
 
 
 async def test_registry_name_creates_the_provider() -> None:
-    for name in ("gateway", "native"):
+    for name in ("gateway", "native", "hangfire"):
         assert isinstance(create_provider(name, base_url="http://x"), GatewayScheduleProvider)
 
 
