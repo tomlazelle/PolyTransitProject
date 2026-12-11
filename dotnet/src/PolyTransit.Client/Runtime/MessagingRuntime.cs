@@ -322,7 +322,7 @@ public sealed class MessagingRuntime
     }
 
     /// <summary>A contract is unvalidated only when every local type implementing it was declared with AllowUnvalidated.</summary>
-    private bool IsUnvalidated(List<Type> localTypes) => localTypes.All(_options.UnvalidatedTypes.Contains);
+    private bool IsUnvalidated(List<Type> localTypes) => localTypes.Count > 0 && localTypes.All(_options.UnvalidatedTypes.Contains);
 
     private sealed class AcceptAnyPayload : IMessageValidator
     {
@@ -351,6 +351,9 @@ public sealed class MessagingRuntime
             if (!required.TryGetValue(identity, out var list)) required[identity] = list = [];
             list.Add(type);
         }
+
+        foreach (var identity in _options.DynamicContracts)
+            if (!required.ContainsKey(identity)) required[identity] = [];   // loaded and refreshed like the others, but with no local type
 
         foreach (var (identity, list) in required.Where(kv => kv.Value.Count > 1))
             failures.Add(new("Conflicting local registrations: several message types implement the same contract.",

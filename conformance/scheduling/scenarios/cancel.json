@@ -1,0 +1,94 @@
+{
+ "description": "Cancelling is idempotent; a cancelled schedule is never revived.",
+ "vars": {
+  "due1": "now+3600s",
+  "due2": "now+7200s",
+  "order": "uuid",
+  "key": "uuid"
+ },
+ "steps": [
+  {
+   "name": "create",
+   "request": {
+    "method": "POST",
+    "path": "/v1/schedules",
+    "body": {
+     "kind": "event",
+     "contract": "orders.order-submitted",
+     "contractVersion": "1.0",
+     "dueAtUtc": "{{due1}}",
+     "payload": {
+      "orderId": "{{order}}",
+      "total": 125.5,
+      "submittedAt": "2030-01-01T00:00:00Z"
+     }
+    }
+   },
+   "expect": {
+    "status": 202,
+    "body": {
+     "id": "$id"
+    }
+   },
+   "capture": {
+    "id": "id"
+   }
+  },
+  {
+   "name": "cancel",
+   "request": {
+    "method": "POST",
+    "path": "/v1/schedules/{{id}}/cancel"
+   },
+   "expect": {
+    "status": 200,
+    "body": {
+     "id": "{{id}}",
+     "outcome": "cancelled"
+    }
+   }
+  },
+  {
+   "name": "cancel again",
+   "request": {
+    "method": "POST",
+    "path": "/v1/schedules/{{id}}/cancel"
+   },
+   "expect": {
+    "status": 200,
+    "body": {
+     "outcome": "alreadyCancelled"
+    }
+   }
+  },
+  {
+   "name": "get",
+   "request": {
+    "method": "GET",
+    "path": "/v1/schedules/{{id}}"
+   },
+   "expect": {
+    "status": 200,
+    "body": {
+     "status": "cancelled"
+    }
+   }
+  },
+  {
+   "name": "reschedule a cancelled schedule",
+   "request": {
+    "method": "POST",
+    "path": "/v1/schedules/{{id}}/reschedule",
+    "body": {
+     "dueAtUtc": "{{due2}}"
+    }
+   },
+   "expect": {
+    "status": 409,
+    "body": {
+     "code": "cancelled"
+    }
+   }
+  }
+ ]
+}

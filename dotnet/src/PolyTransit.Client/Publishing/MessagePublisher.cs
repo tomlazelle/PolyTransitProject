@@ -96,6 +96,23 @@ public sealed class MessagePublisher(
         catch (Exception ex) { MessagingTelemetry.Fail(span, ex); throw; }
     }
 
+    /// <summary>
+    /// <see cref="Prepare{T}"/> for a payload that is already JSON, with no local .NET type: used by the scheduling gateway, which serves the contracts
+    /// declared with <c>AddDynamicContract</c>. The same checks apply: the contract must be configured and loaded, the exact payload bytes are
+    /// validated against it, and the envelope and headers are built identically.
+    /// </summary>
+    public PreparedMessage PrepareDynamic(ContractIdentity contract, ReadOnlyMemory<byte> payload, string? endpoint = null, PublishOptions? publishOptions = null)
+    {
+        if (runtime.State != MessagingRuntimeState.Ready)
+            throw new InvalidOperationException($"Cannot enqueue {contract}: messaging runtime is {runtime.State}, not Ready.");
+        if (!options.DynamicContracts.Contains(contract) || !runtime.Contracts.TryGet(contract, out _))
+            throw new InvalidOperationException($"{contract} is not a configured dynamic contract. Call AddDynamicContract(\"{contract.Name}\", \"{contract.Version}\") in AddMessaging.");
+        if (endpoint is not null) CommandEndpoints.Validate(endpoint);
+        using var span = MessagingTelemetry.StartPublish(options.Tracing, contract, endpoint is not null ? CommandEndpoints.QueueName(endpoint, contract.Name) : RabbitExchange(contract.Name), endpoint is not null);
+        try { return BuildCore(payload, null, contract, endpoint, publishOptions ?? new PublishOptions(), null, null, span); }
+        catch (Exception ex) { MessagingTelemetry.Fail(span, ex); throw; }
+    }
+
     /// <summary>The shared pipeline: build, then the transport. <paramref name="endpoint"/> set means a command.</summary>
     internal async Task SendCoreAsync<T>(
         T message, ContractIdentity contract, string? endpoint, PublishOptions publishOptions, CancellationToken cancellationToken,
@@ -124,15 +141,20 @@ public sealed class MessagePublisher(
         T message, ContractIdentity contract, string? endpoint, PublishOptions publishOptions, Guid? messageId,
         IReadOnlyDictionary<string, string>? extraHeaders, System.Diagnostics.Activity? span)
     {
-        var type = typeof(T);
         // Serialize to canonical JSON, then validate exactly those bytes against the cached contract.
-        var payload = serializer.Serialize(message);
+        return BuildCore(serializer.Serialize(message), typeof(T).FullName, contract, endpoint, publishOptions, messageId, extraHeaders, span);
+    }
+
+    private PreparedMessage BuildCore(
+        ReadOnlyMemory<byte> payload, string? localTypeName, ContractIdentity contract, string? endpoint, PublishOptions publishOptions, Guid? messageId,
+        IReadOnlyDictionary<string, string>? extraHeaders, System.Diagnostics.Activity? span)
+    {
         var result = runtime.Contracts.Get(contract).Validator.Validate(payload);
         if (!result.IsValid)
         {
             logger.LogWarning("Contract validation failed for {Contract} ({ErrorCount} error(s)); message not published",
                 contract, result.Errors.Count);
-            throw new ContractValidationException(contract, type.FullName, result.Errors);
+            throw new ContractValidationException(contract, localTypeName, result.Errors);
         }
 
         var (correlationId, causationId) = CorrelationRules.Resolve(

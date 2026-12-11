@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <PropertyGroup>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);CS1591</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\PolyTransit.Abstractions\PolyTransit.Abstractions.csproj" />
+    <ProjectReference Include="..\PolyTransit.Client\PolyTransit.Client.csproj" />
+    <ProjectReference Include="..\PolyTransit.RabbitMQ\PolyTransit.RabbitMQ.csproj" />
+    <ProjectReference Include="..\PolyTransit.Scheduling.Postgres\PolyTransit.Scheduling.Postgres.csproj" />
+    <ProjectReference Include="..\PolyTransit.Scheduling.Hangfire\PolyTransit.Scheduling.Hangfire.csproj" />
+    <ProjectReference Include="..\PolyTransit.Scheduling.Quartz\PolyTransit.Scheduling.Quartz.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Hangfire.NetCore" Version="1.8.25" />
+    <PackageReference Include="Hangfire.PostgreSql" Version="1.21.1" />
+    <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="10.0.16" />
+    <PackageReference Include="Quartz" Version="4.10.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The machine-readable contract, served at /v1/openapi.json (the same file is linked from the docs). -->
+    <EmbeddedResource Include="openapi.v1.json" LogicalName="openapi.json" />
+  </ItemGroup>
+
+</Project>

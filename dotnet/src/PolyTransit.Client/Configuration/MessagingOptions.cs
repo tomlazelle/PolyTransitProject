@@ -156,6 +156,21 @@ public sealed class MessagingOptions
         });
     }
 
+    private readonly List<PolyTransit.Contracts.ContractIdentity> _dynamicContracts = [];
+
+    /// <summary>
+    /// Contracts loaded from the registry and validated against without a local .NET type (the scheduling gateway, tools). Not for ordinary services:
+    /// they declare typed publishers and consumers.
+    /// </summary>
+    public IReadOnlyList<PolyTransit.Contracts.ContractIdentity> DynamicContracts => _dynamicContracts;
+
+    public MessagingOptions AddDynamicContract(string name, string version)
+    {
+        var identity = new PolyTransit.Contracts.ContractIdentity(name, version);
+        if (!_dynamicContracts.Contains(identity)) _dynamicContracts.Add(identity);
+        return this;
+    }
+
     public IReadOnlyList<Type> Publishers => _publishers;
 
     /// <summary>Message types this application sends as commands to a named endpoint (docs/commands.md).</summary>

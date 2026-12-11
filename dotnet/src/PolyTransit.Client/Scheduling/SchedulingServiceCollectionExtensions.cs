@@ -36,9 +36,12 @@ public static class SchedulingServiceCollectionExtensions
         services.AddSingleton(options);
         services.TryAddSingleton<IScheduledMessageDispatcher, ScheduledMessageDispatcher>();
         services.RemoveAll<IMessageScheduler>();
-        services.AddSingleton<IMessageScheduler>(sp => new MessageScheduler(
+        services.RemoveAll<IRawMessageScheduler>();
+        services.AddSingleton(sp => new MessageScheduler(
             sp.GetRequiredService<MessagePublisher>(), sp.GetRequiredService<IScheduleProvider>(), sp.GetRequiredService<SchedulingOptions>(),
             sp.GetRequiredService<Microsoft.Extensions.Logging.ILogger<MessageScheduler>>(), sp.GetService<TimeProvider>()));
+        services.AddSingleton<IMessageScheduler>(sp => sp.GetRequiredService<MessageScheduler>());
+        services.AddSingleton<IRawMessageScheduler>(sp => sp.GetRequiredService<MessageScheduler>());
         return services;
     }
 }
