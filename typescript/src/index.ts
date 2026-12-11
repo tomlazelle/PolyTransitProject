@@ -10,3 +10,11 @@ export { RetrySchedule } from "./retry.js";
 export { InMemoryInboxStore, PostgresInboxStore, InboxGuard, INBOX_SCHEMA, type InboxStore, type InboxOptions, type BeginResult } from "./inbox.js";
 export { parseNotification, NotificationDeduper, type ContractPublished, type NotificationHandler, type ResyncHandler } from "./notifications.js";
 export { currentMessage, type CurrentMessage } from "./telemetry.js";
+export {
+  Scheduler, FakeScheduleProvider, SchedulingError, ScheduleConflictError, ScheduleRejectedError, SchedulerCapabilityError, SchedulerUnavailableError,
+  SchedulerAuthError, SchedulerNotStartedError, SchedulerClosedError, registerProvider, createProvider, scheduleId, newScheduleId, isValidScheduleId,
+  formatInstant, parseInstant, SCHEDULE_KINDS, SCHEDULE_STATUSES, CREATE_OUTCOMES, CANCEL_OUTCOMES, RESCHEDULE_OUTCOMES,
+  type ScheduleProvider, type ScheduleId, type ScheduleKind, type ScheduleStatus, type CreateOutcome, type CancelOutcome, type RescheduleOutcome,
+  type ScheduleRequest, type ScheduleResult, type RescheduleResult, type ScheduleInfo, type SchedulerCapabilities, type SchedulerOptions,
+  type ScheduleOptions, type CallOptions, type ProviderFactory,
+} from "./scheduling.js";

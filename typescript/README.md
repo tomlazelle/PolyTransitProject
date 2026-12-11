@@ -51,3 +51,5 @@ Request/response: `m.requests("req:1.0", "resp:1.0")` then `await m.request("req
 (the handler returns the response; `throw new RequestFailure("code", "text")` rejects on purpose). Errors: `RequestTimeoutError`, `RequestFailedError`, `InvalidResponseError`. See [`docs/request-response.md`](../docs/request-response.md).
 
 Status: alpha. Node 20+, ESM only.
+
+**Scheduling (PT-630).** `Scheduler` delivers an event or command later, at a UTC instant, through a pluggable `ScheduleProvider` (idempotent create, status, cancel, reschedule, explicit `tooLate` races, `AbortSignal` support). `FakeScheduleProvider` is the in-memory test double; real backends arrive with PT-631..633. See [`examples/scheduling-fake.mjs`](examples/scheduling-fake.mjs) and the [Scheduling wiki](https://github.com/tomlazelle/PolyTransitProject/wiki/Scheduling).
