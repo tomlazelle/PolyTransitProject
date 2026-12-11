@@ -16,6 +16,9 @@ public sealed class ScheduledMessageDispatcher(IMessageTransport transport, ILog
         if (submission.Kind == ScheduleKind.Command && transport is not ICommandTransport)
             throw new InvalidOperationException($"Cannot dispatch scheduled command {submission.Id}: the configured transport does not support point-to-point commands.");
 
+        // A process that only dispatches (the scheduler worker) never declared this event type: make sure its route exists.
+        if (submission.Kind == ScheduleKind.Event && transport is IEventRouteTransport routes)
+            await routes.EnsureEventRouteAsync(submission.Contract, cancellationToken);
         await transport.PublishAsync(
             new OutboundTransportMessage(submission.Contract, submission.Body, submission.Headers, submission.Endpoint), cancellationToken);
         logger.LogInformation("Dispatched schedule {ScheduleId} ({Kind} {Contract}, message {MessageId})",

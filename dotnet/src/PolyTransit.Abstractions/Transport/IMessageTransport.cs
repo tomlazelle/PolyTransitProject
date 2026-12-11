@@ -28,6 +28,15 @@ public interface IRequestTransport : ICommandTransport
     Task PublishReplyAsync(string replyTo, ReadOnlyMemory<byte> body, IReadOnlyDictionary<string, string> headers, CancellationToken cancellationToken);
 }
 
+/// <summary>
+/// A transport that can make sure the route for an event contract exists before publishing it. A process that only dispatches stored messages
+/// (the scheduler worker) never declared the event types it carries, so it asks the transport to create the route; the operation is idempotent.
+/// </summary>
+public interface IEventRouteTransport : IMessageTransport
+{
+    Task EnsureEventRouteAsync(string contractName, CancellationToken cancellationToken);
+}
+
 public interface IMessageTransport
 {
     Task StartAsync(CancellationToken cancellationToken);

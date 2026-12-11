@@ -28,6 +28,7 @@
     <ProjectReference Include="..\..\src\PolyTransit.RabbitMQ\PolyTransit.RabbitMQ.csproj" />
     <ProjectReference Include="..\..\src\PolyTransit.Inbox.Postgres\PolyTransit.Inbox.Postgres.csproj" />
     <ProjectReference Include="..\..\src\PolyTransit.Outbox.Postgres\PolyTransit.Outbox.Postgres.csproj" />
+    <ProjectReference Include="..\..\src\PolyTransit.Scheduling.Postgres\PolyTransit.Scheduling.Postgres.csproj" />
     <ProjectReference Include="..\..\samples\Sample.Contracts\Sample.Contracts.csproj" />
   </ItemGroup>
 

@@ -1,3 +1,5 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 
 namespace PolyTransit.Scheduling;
@@ -6,6 +8,7 @@ namespace PolyTransit.Scheduling;
 /// Portable, opaque identifier of a schedule (docs/adr/008-scheduling-abstraction.md). 1-128 characters of <c>[A-Za-z0-9._:-]</c>, so it is safe in a URL path,
 /// a log line and a database key, and means the same thing to every provider and every language SDK.
 /// </summary>
+[JsonConverter(typeof(ScheduleIdJsonConverter))]
 public readonly partial record struct ScheduleId
 {
     public string Value { get; }
@@ -28,14 +31,17 @@ public readonly partial record struct ScheduleId
 }
 
 /// <summary>Whether a schedule delivers an event (fan-out) or a command (one named endpoint).</summary>
+[JsonConverter(typeof(JsonStringEnumConverter))]
 public enum ScheduleKind { Event, Command }
 
 /// <summary>
 /// Lifecycle of a schedule. <c>Scheduled -> Dispatching -> Dispatched</c>; <c>Scheduled -> Cancelled</c>; a failed dispatch attempt returns
 /// to <c>Scheduled</c> (retry) or ends in <c>Failed</c>. <c>Dispatched</c> means the broker confirmed the publish, not that anyone consumed it.
 /// </summary>
+[JsonConverter(typeof(JsonStringEnumConverter))]
 public enum ScheduleStatus { Scheduled, Dispatching, Dispatched, Cancelled, Failed }
 
+[JsonConverter(typeof(JsonStringEnumConverter))]
 public enum CreateOutcome
 {
     /// <summary>A new schedule was stored.</summary>
@@ -44,6 +50,7 @@ public enum CreateOutcome
     AlreadyExists,
 }
 
+[JsonConverter(typeof(JsonStringEnumConverter))]
 public enum CancelOutcome
 {
     Cancelled,
@@ -54,6 +61,7 @@ public enum CancelOutcome
     NotFound,
 }
 
+[JsonConverter(typeof(JsonStringEnumConverter))]
 public enum RescheduleOutcome
 {
     Rescheduled,
@@ -114,4 +122,17 @@ public sealed record SchedulerCapabilities
     public bool Durable { get; init; } = true;
     /// <summary>Enforces owner on read, cancel and reschedule.</summary>
     public bool OwnerChecks { get; init; }
+}
+
+/// <summary>A schedule id is a plain JSON string, so every language sees the same value.</summary>
+public sealed class ScheduleIdJsonConverter : JsonConverter<ScheduleId>
+{
+    public override ScheduleId Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) =>
+        new(reader.GetString() ?? throw new JsonException("A schedule id must be a string."));
+
+    public override void Write(Utf8JsonWriter writer, ScheduleId value, JsonSerializerOptions options) => writer.WriteStringValue(value.Value);
+
+    public override ScheduleId ReadAsPropertyName(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) => Read(ref reader, typeToConvert, options);
+
+    public override void WriteAsPropertyName(Utf8JsonWriter writer, ScheduleId value, JsonSerializerOptions options) => writer.WritePropertyName(value.Value);
 }

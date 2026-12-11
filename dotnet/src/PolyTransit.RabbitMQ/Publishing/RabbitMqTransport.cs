@@ -23,10 +23,12 @@ public sealed class RabbitMqTransport(
     RabbitMqOptions rabbitOptions,
     RabbitMqConnection connection,
     ILogger<RabbitMqTransport> logger,
-    ContractNotificationListener? notifications = null) : IRequestTransport, IConsumerTransport, ITransportStatus
+    ContractNotificationListener? notifications = null) : IRequestTransport, IEventRouteTransport, IConsumerTransport, ITransportStatus
 {
     private readonly SemaphoreSlim _publishLock = new(1, 1);
     private readonly HashSet<string> _declaredContracts = [];
+    private bool AddDeclared(string name) { lock (_declaredContracts) return _declaredContracts.Add(name); }
+    private bool IsDeclared(string name) { lock (_declaredContracts) return _declaredContracts.Contains(name); }
     private readonly List<(IChannel Channel, string Tag)> _consumers = [];
     // Confirms are pipelined: many publishes may await the broker at once, keyed by publish sequence number.
     private readonly ConcurrentDictionary<ulong, TaskCompletionSource<bool>> _pendingConfirms = new();
@@ -69,7 +71,7 @@ public sealed class RabbitMqTransport(
         foreach (var type in messagingOptions.Publishers)
         {
             var contract = ContractMetadata.GetIdentity(type);
-            if (!_declaredContracts.Add(contract.Name)) continue;
+            if (!AddDeclared(contract.Name)) continue;
             var exchange = RabbitMqTopology.ExchangeName(contract.Name);
             await _channel.ExchangeDeclareAsync(exchange, ExchangeType.Fanout, durable: true, autoDelete: false,
                 cancellationToken: cancellationToken);
@@ -134,6 +136,22 @@ public sealed class RabbitMqTransport(
 
     // ---- publishing -------------------------------------------------------------------------------------------
 
+    public async Task EnsureEventRouteAsync(string contractName, CancellationToken cancellationToken)
+    {
+        await _publishLock.WaitAsync(cancellationToken);   // the channel is not thread-safe for concurrent operations
+        try
+        {
+            if (IsDeclared(contractName)) return;
+            var channel = _channel ?? throw new InvalidOperationException("RabbitMQ transport has not been started.");
+            if (!channel.IsOpen) throw new TransportUnavailableException("RabbitMQ connection is down (recovering); the exchange could not be declared.");
+            var exchange = RabbitMqTopology.ExchangeName(contractName);
+            await channel.ExchangeDeclareAsync(exchange, ExchangeType.Fanout, durable: true, autoDelete: false, cancellationToken: cancellationToken);
+            AddDeclared(contractName);
+            logger.LogInformation("Topology created: exchange {Exchange}", exchange);
+        }
+        finally { _publishLock.Release(); }
+    }
+
     public Task PublishAsync(OutboundTransportMessage message, CancellationToken cancellationToken)
     {
         if (message.Endpoint is { } endpoint)
@@ -153,7 +171,7 @@ public sealed class RabbitMqTransport(
                 $"endpoint '{endpoint}' (contract '{message.ContractName}')", mandatory: true, cancellationToken, endpoint);
         }
 
-        if (!_declaredContracts.Contains(message.ContractName))
+        if (!IsDeclared(message.ContractName))
             throw new InvalidOperationException(
                 $"No exchange was declared for contract '{message.ContractName}'; it is not a registered publisher.");
 

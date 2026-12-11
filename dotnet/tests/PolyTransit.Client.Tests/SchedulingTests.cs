@@ -10,6 +10,7 @@ using PolyTransit.Client.Serialization;
 using PolyTransit.Contracts;
 using PolyTransit.Messages;
 using PolyTransit.Scheduling;
+using PolyTransit.Transport;
 
 namespace PolyTransit.Client.Tests;
 
@@ -333,6 +334,30 @@ public class SchedulingTests
         Assert.Equal("two", options.Owner);
     }
 
+    private sealed class RouteTransport : IEventRouteTransport
+    {
+        public List<string> Routes { get; } = [];
+        public List<OutboundTransportMessage> Sent { get; } = [];
+        public Task StartAsync(CancellationToken ct) => Task.CompletedTask;
+        public Task StopAsync(CancellationToken ct) => Task.CompletedTask;
+        public Task EnsureEventRouteAsync(string contractName, CancellationToken ct) { Routes.Add(contractName); return Task.CompletedTask; }
+        public Task PublishAsync(OutboundTransportMessage m, CancellationToken ct) { Sent.Add(m); return Task.CompletedTask; }
+    }
+
+    [Fact]
+    public async Task A_dispatch_only_process_has_the_event_route_created_before_publishing()
+    {
+        var f = await CreateAsync();
+        var transport = new RouteTransport();
+        await f.Scheduler.ScheduleEventAsync(Order, In(f, TimeSpan.FromSeconds(1)));
+        f.Time.Advance(TimeSpan.FromSeconds(1));
+
+        await f.Provider.RunDueAsync(new ScheduledMessageDispatcher(transport, NullLogger<ScheduledMessageDispatcher>.Instance));
+
+        Assert.Equal(["orders.order-submitted"], transport.Routes);
+        Assert.Single(transport.Sent);
+    }
+
     [Fact]
     public void A_schedule_id_is_portable_and_validated()
     {
@@ -341,6 +366,20 @@ public class SchedulingTests
         foreach (var bad in new[] { "", "has space", "slash/inside", new string('a', 129), "new\nline" })
             Assert.Throws<ArgumentException>(() => new ScheduleId(bad));
         Assert.Equal(new ScheduleId("a-b_c.d:e"), new ScheduleId("a-b_c.d:e"));
+    }
+
+    [Fact]
+    public async Task Ids_and_statuses_serialize_as_plain_strings_for_other_languages()
+    {
+        var f = await CreateAsync();
+        var result = await f.Scheduler.ScheduleEventAsync(Order, In(f, TimeSpan.FromHours(1)));
+        using var json = JsonDocument.Parse(JsonSerializer.Serialize((await f.Scheduler.GetStatusAsync(result.Id))!));
+
+        Assert.Equal(result.Id.Value, json.RootElement.GetProperty("Id").GetString());
+        Assert.Equal("Scheduled", json.RootElement.GetProperty("Status").GetString());
+        Assert.Equal("Event", json.RootElement.GetProperty("Kind").GetString());
+        Assert.Equal(result.Id, JsonSerializer.Deserialize<ScheduleId>($"\"{result.Id.Value}\""));
+        Assert.Throws<ArgumentException>(() => JsonSerializer.Deserialize<ScheduleId>("\"not valid\""));
     }
 
     [Fact]

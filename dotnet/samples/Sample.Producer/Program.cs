@@ -4,6 +4,8 @@ using PolyTransit.Client.Hosting;
 using PolyTransit.Contracts;
 using PolyTransit.Publishing;
 using PolyTransit.RabbitMQ.Configuration;
+using PolyTransit.Scheduling;
+using PolyTransit.Scheduling.Postgres;
 using PolyTransit.Transport;
 using Sample.Contracts;
 
@@ -38,6 +40,12 @@ builder.Services.AddMessaging(builder.Configuration.GetSection("Messaging"), opt
     options.AddPublisher<OrderCancelled>();
     options.AddCommandSender<CancelOrderCommand>();
 });
+
+// Optional scheduling (docs/adr/009-native-postgres-scheduler.md): set Scheduling:ConnectionString to a PostgreSQL database. This service only
+// stores schedules (no worker); run Scheduler.Worker against the same database to dispatch them. Unset, the scheduling endpoints do not exist.
+var schedulingConnection = builder.Configuration["Scheduling:ConnectionString"];
+if (!string.IsNullOrWhiteSpace(schedulingConnection))
+    builder.Services.AddPostgresScheduling(schedulingConnection, configureScheduling: o => o.Owner = "sample-producer", runWorker: false);
 
 builder.Services.AddHealthChecks().AddMessaging();
 
@@ -124,7 +132,58 @@ app.MapPost("/commands/cancel-order", async (SendCancelOrder request, ICommandSe
     }
 });
 
+if (!string.IsNullOrWhiteSpace(schedulingConnection))
+{
+    // POST /schedule/order-cancelled {"reason": "payment window expired", "delaySeconds": 30, "idempotencyKey": "..."}  -> schedules an event
+    // A retry with the same idempotencyKey returns the same schedule only if the content is identical: send the same orderId and dueAtUtc.
+    app.MapPost("/schedule/order-cancelled", async (ScheduleCancelled request, IMessageScheduler scheduler, CancellationToken ct) =>
+    {
+        var due = request.DueAtUtc?.ToUniversalTime() ?? DateTimeOffset.UtcNow.AddSeconds(request.DelaySeconds ?? 30);
+        var message = new OrderCancelled(request.OrderId ?? Guid.NewGuid(), request.Reason ?? "scheduled", due);
+        try
+        {
+            var result = await scheduler.ScheduleEventAsync(message, due, new ScheduleOptions { IdempotencyKey = request.IdempotencyKey }, ct);
+            return Results.Accepted($"/schedule/{result.Id}", new { id = result.Id.Value, outcome = result.Outcome.ToString(), dueAtUtc = result.DueAtUtc });
+        }
+        catch (ContractValidationException ex) { return Results.UnprocessableEntity(new { contract = ex.Contract.ToString(), errors = ex.Errors.Select(e => new { e.Path, e.Message }) }); }
+        catch (ScheduleConflictException ex) { return Results.Conflict(new { error = ex.Message }); }
+    });
+
+    // POST /schedule/cancel-order {"endpoint": "sample-consumer", "reason": "...", "delaySeconds": 30}  -> schedules a command to one endpoint
+    app.MapPost("/schedule/cancel-order", async (ScheduleCancelOrder request, IMessageScheduler scheduler, CancellationToken ct) =>
+    {
+        try
+        {
+            var result = await scheduler.ScheduleCommandAsync(request.Endpoint ?? string.Empty,
+                new CancelOrderCommand(request.OrderId ?? Guid.NewGuid(), request.Reason ?? "scheduled"),
+                DateTimeOffset.UtcNow.AddSeconds(request.DelaySeconds ?? 30), new ScheduleOptions { IdempotencyKey = request.IdempotencyKey }, ct);
+            return Results.Accepted($"/schedule/{result.Id}", new { id = result.Id.Value, outcome = result.Outcome.ToString(), dueAtUtc = result.DueAtUtc });
+        }
+        catch (ArgumentException ex) { return Results.BadRequest(new { error = ex.Message }); }
+        catch (ContractValidationException ex) { return Results.UnprocessableEntity(new { contract = ex.Contract.ToString(), errors = ex.Errors.Select(e => new { e.Path, e.Message }) }); }
+        catch (ScheduleConflictException ex) { return Results.Conflict(new { error = ex.Message }); }
+    });
+
+    // GET /schedule/{id}  -> status (never the payload)         DELETE /schedule/{id}  -> cancel (409 when dispatch has already begun)
+    app.MapGet("/schedule/{id}", async (string id, IMessageScheduler scheduler, CancellationToken ct) =>
+        ScheduleId.IsValid(id) && await scheduler.GetStatusAsync(new ScheduleId(id), ct) is { } info ? Results.Ok(info) : Results.NotFound());
+    app.MapDelete("/schedule/{id}", async (string id, IMessageScheduler scheduler, CancellationToken ct) =>
+    {
+        if (!ScheduleId.IsValid(id)) return Results.NotFound();
+        return await scheduler.CancelAsync(new ScheduleId(id), ct) switch
+        {
+            CancelOutcome.Cancelled or CancelOutcome.AlreadyCancelled => Results.NoContent(),
+            CancelOutcome.TooLate => Results.Conflict(new { error = "Dispatch has already begun; the message may be delivered." }),
+            _ => Results.NotFound(),
+        };
+    });
+}
+
 app.Run();
+
+public sealed record ScheduleCancelled(Guid? OrderId, string? Reason, int? DelaySeconds, DateTimeOffset? DueAtUtc, string? IdempotencyKey);
+
+public sealed record ScheduleCancelOrder(string? Endpoint, Guid? OrderId, string? Reason, int? DelaySeconds, string? IdempotencyKey);
 
 public sealed record CreateOrder(decimal Total);
 
