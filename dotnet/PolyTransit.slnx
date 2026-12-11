@@ -8,6 +8,7 @@
     <Project Path="samples/Sample.Consumer/Sample.Consumer.csproj" />
     <Project Path="samples/Sample.Contracts/Sample.Contracts.csproj" />
     <Project Path="samples/Sample.Producer/Sample.Producer.csproj" />
+    <Project Path="samples/Sample.Scheduling/Sample.Scheduling.csproj" />
   </Folder>
   <Folder Name="/src/">
     <Project Path="src/PolyTransit.Abstractions/PolyTransit.Abstractions.csproj" />

@@ -214,6 +214,7 @@ One repository, one language-neutral core, one folder per language SDK. `contrac
 | `docs/request-response.md` | Request/response: typed answers over commands, timeouts, failures, reply addresses |
 | [Topology (wiki)](https://github.com/tomlazelle/PolyTransitProject/wiki/Topology) | Queue-type policies (classic/quorum), prefetch and concurrency validation, safe handling of existing queues |
 | [Benchmarks (wiki)](https://github.com/tomlazelle/PolyTransitProject/wiki/Benchmarks) | The benchmark harness: what it measures, how to run it, how to read a report (and why it is not a capacity claim) |
+| [Scheduling (wiki)](https://github.com/tomlazelle/PolyTransitProject/wiki/Scheduling) | Scheduling an event or command for a UTC instant (.NET, [ADR 008](docs/adr/008-scheduling-abstraction.md)): API, outcomes, races, at-least-once; providers follow in the epic |
 | `docs/outbox.md` | Transactional outbox (.NET, PostgreSQL): messages stored with your business change, dispatched with retries and leases |
 | [Observability (wiki)](https://github.com/tomlazelle/PolyTransitProject/wiki/Observability) | Correlation, causation and OpenTelemetry tracing across SDKs: wire headers, spans, attributes, what is never recorded |
 | [Contract Refresh (wiki)](https://github.com/tomlazelle/PolyTransitProject/wiki/Contract-Refresh) | Loading new contract versions into a running service safely: rules, triggers, outcomes, metrics |
