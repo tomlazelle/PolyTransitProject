@@ -1,0 +1,28 @@
+{
+ "description": "Capability discovery reports the API version and what the backend supports.",
+ "vars": {},
+ "steps": [
+  {
+   "name": "capabilities",
+   "request": {
+    "method": "GET",
+    "path": "/v1/capabilities"
+   },
+   "expect": {
+    "status": 200,
+    "body": {
+     "apiVersion": "1",
+     "provider": "$any",
+     "events": true,
+     "commands": true,
+     "cancel": true,
+     "reschedule": true,
+     "idempotentCreate": true,
+     "durable": true,
+     "ownerChecks": true,
+     "contracts": "$nonEmpty"
+    }
+   }
+  }
+ ]
+}

@@ -1,0 +1,56 @@
+{
+ "description": "A command names one endpoint.",
+ "vars": {
+  "due1": "now+3600s",
+  "due2": "now+7200s",
+  "order": "uuid",
+  "key": "uuid"
+ },
+ "steps": [
+  {
+   "name": "create",
+   "request": {
+    "method": "POST",
+    "path": "/v1/schedules",
+    "body": {
+     "kind": "command",
+     "contract": "orders.order-submitted",
+     "contractVersion": "1.0",
+     "dueAtUtc": "{{due1}}",
+     "payload": {
+      "orderId": "{{order}}",
+      "total": 125.5,
+      "submittedAt": "2030-01-01T00:00:00Z"
+     },
+     "endpoint": "billing"
+    }
+   },
+   "expect": {
+    "status": 202,
+    "body": {
+     "id": "$id",
+     "outcome": "created",
+     "status": "scheduled"
+    }
+   },
+   "capture": {
+    "id": "id"
+   }
+  },
+  {
+   "name": "get",
+   "request": {
+    "method": "GET",
+    "path": "/v1/schedules/{{id}}"
+   },
+   "expect": {
+    "status": 200,
+    "body": {
+     "kind": "command",
+     "endpoint": "billing",
+     "status": "scheduled"
+    }
+   }
+  }
+ ]
+}

@@ -1,0 +1,350 @@
+{
+ "description": "Nothing is stored for a request that fails validation; every error has a stable code.",
+ "vars": {
+  "due1": "now+3600s",
+  "due2": "now+7200s",
+  "order": "uuid",
+  "key": "uuid"
+ },
+ "steps": [
+  {
+   "name": "payload violates the contract",
+   "request": {
+    "method": "POST",
+    "path": "/v1/schedules",
+    "body": {
+     "kind": "event",
+     "contract": "orders.order-submitted",
+     "contractVersion": "1.0",
+     "dueAtUtc": "{{due1}}",
+     "payload": {
+      "orderId": "{{order}}",
+      "total": -1,
+      "submittedAt": "2030-01-01T00:00:00Z"
+     }
+    }
+   },
+   "expect": {
+    "status": 422,
+    "body": {
+     "code": "contract_invalid",
+     "errors": "$nonEmpty"
+    }
+   }
+  },
+  {
+   "name": "contract the gateway does not serve",
+   "request": {
+    "method": "POST",
+    "path": "/v1/schedules",
+    "body": {
+     "kind": "event",
+     "contract": "payments.payment-authorized",
+     "contractVersion": "1.0",
+     "dueAtUtc": "{{due1}}",
+     "payload": {
+      "orderId": "{{order}}",
+      "total": 125.5,
+      "submittedAt": "2030-01-01T00:00:00Z"
+     }
+    }
+   },
+   "expect": {
+    "status": 422,
+    "body": {
+     "code": "contract_not_served"
+    }
+   }
+  },
+  {
+   "name": "version the gateway does not serve",
+   "request": {
+    "method": "POST",
+    "path": "/v1/schedules",
+    "body": {
+     "kind": "event",
+     "contract": "orders.order-submitted",
+     "contractVersion": "9.9",
+     "dueAtUtc": "{{due1}}",
+     "payload": {
+      "orderId": "{{order}}",
+      "total": 125.5,
+      "submittedAt": "2030-01-01T00:00:00Z"
+     }
+    }
+   },
+   "expect": {
+    "status": 422,
+    "body": {
+     "code": "contract_not_served"
+    }
+   }
+  },
+  {
+   "name": "local offset instead of UTC",
+   "request": {
+    "method": "POST",
+    "path": "/v1/schedules",
+    "body": {
+     "kind": "event",
+     "contract": "orders.order-submitted",
+     "contractVersion": "1.0",
+     "dueAtUtc": "2030-01-01T10:00:00+02:00",
+     "payload": {
+      "orderId": "{{order}}",
+      "total": 125.5,
+      "submittedAt": "2030-01-01T00:00:00Z"
+     }
+    }
+   },
+   "expect": {
+    "status": 400,
+    "body": {
+     "code": "invalid_request"
+    }
+   }
+  },
+  {
+   "name": "no offset at all",
+   "request": {
+    "method": "POST",
+    "path": "/v1/schedules",
+    "body": {
+     "kind": "event",
+     "contract": "orders.order-submitted",
+     "contractVersion": "1.0",
+     "dueAtUtc": "2030-01-01T10:00:00",
+     "payload": {
+      "orderId": "{{order}}",
+      "total": 125.5,
+      "submittedAt": "2030-01-01T00:00:00Z"
+     }
+    }
+   },
+   "expect": {
+    "status": 400,
+    "body": {
+     "code": "invalid_request"
+    }
+   }
+  },
+  {
+   "name": "trailing whitespace after the instant",
+   "request": {
+    "method": "POST",
+    "path": "/v1/schedules",
+    "body": {
+     "kind": "event",
+     "contract": "orders.order-submitted",
+     "contractVersion": "1.0",
+     "dueAtUtc": "{{due1}}\n",
+     "payload": {
+      "orderId": "{{order}}",
+      "total": 125.5,
+      "submittedAt": "2030-01-01T00:00:00Z"
+     }
+    }
+   },
+   "expect": {
+    "status": 400,
+    "body": {
+     "code": "invalid_request"
+    }
+   }
+  },
+  {
+   "name": "duplicate property names",
+   "request": {
+    "method": "POST",
+    "path": "/v1/schedules",
+    "rawBody": "{\"kind\":\"event\",\"kind\":\"command\"}"
+   },
+   "expect": {
+    "status": 400,
+    "body": {
+     "code": "invalid_request"
+    }
+   }
+  },
+  {
+   "name": "command without endpoint",
+   "request": {
+    "method": "POST",
+    "path": "/v1/schedules",
+    "body": {
+     "kind": "command",
+     "contract": "orders.order-submitted",
+     "contractVersion": "1.0",
+     "dueAtUtc": "{{due1}}",
+     "payload": {
+      "orderId": "{{order}}",
+      "total": 125.5,
+      "submittedAt": "2030-01-01T00:00:00Z"
+     }
+    }
+   },
+   "expect": {
+    "status": 400,
+    "body": {
+     "code": "invalid_request"
+    }
+   }
+  },
+  {
+   "name": "event with an endpoint",
+   "request": {
+    "method": "POST",
+    "path": "/v1/schedules",
+    "body": {
+     "kind": "event",
+     "contract": "orders.order-submitted",
+     "contractVersion": "1.0",
+     "dueAtUtc": "{{due1}}",
+     "payload": {
+      "orderId": "{{order}}",
+      "total": 125.5,
+      "submittedAt": "2030-01-01T00:00:00Z"
+     },
+     "endpoint": "billing"
+    }
+   },
+   "expect": {
+    "status": 400,
+    "body": {
+     "code": "invalid_request"
+    }
+   }
+  },
+  {
+   "name": "unknown kind",
+   "request": {
+    "method": "POST",
+    "path": "/v1/schedules",
+    "body": {
+     "kind": "cron",
+     "contract": "orders.order-submitted",
+     "contractVersion": "1.0",
+     "dueAtUtc": "{{due1}}",
+     "payload": {
+      "orderId": "{{order}}",
+      "total": 125.5,
+      "submittedAt": "2030-01-01T00:00:00Z"
+     }
+    }
+   },
+   "expect": {
+    "status": 400,
+    "body": {
+     "code": "invalid_request"
+    }
+   }
+  },
+  {
+   "name": "payload is not an object",
+   "request": {
+    "method": "POST",
+    "path": "/v1/schedules",
+    "body": {
+     "kind": "event",
+     "contract": "orders.order-submitted",
+     "contractVersion": "1.0",
+     "dueAtUtc": "{{due1}}",
+     "payload": [
+      1
+     ]
+    }
+   },
+   "expect": {
+    "status": 400,
+    "body": {
+     "code": "invalid_request"
+    }
+   }
+  },
+  {
+   "name": "body is not JSON",
+   "request": {
+    "method": "POST",
+    "path": "/v1/schedules",
+    "rawBody": "this is not json"
+   },
+   "expect": {
+    "status": 400,
+    "body": {
+     "code": "invalid_request"
+    }
+   }
+  },
+  {
+   "name": "invalid id",
+   "request": {
+    "method": "GET",
+    "path": "/v1/schedules/has%20space"
+   },
+   "expect": {
+    "status": 400,
+    "body": {
+     "code": "invalid_request"
+    }
+   }
+  },
+  {
+   "name": "unknown id",
+   "request": {
+    "method": "GET",
+    "path": "/v1/schedules/sch_00000000000000000000000000000000"
+   },
+   "expect": {
+    "status": 404,
+    "body": {
+     "code": "not_found"
+    }
+   }
+  },
+  {
+   "name": "cancel unknown id",
+   "request": {
+    "method": "POST",
+    "path": "/v1/schedules/sch_00000000000000000000000000000000/cancel"
+   },
+   "expect": {
+    "status": 404,
+    "body": {
+     "code": "not_found"
+    }
+   }
+  },
+  {
+   "name": "reschedule unknown id",
+   "request": {
+    "method": "POST",
+    "path": "/v1/schedules/sch_00000000000000000000000000000000/reschedule",
+    "body": {
+     "dueAtUtc": "{{due2}}"
+    }
+   },
+   "expect": {
+    "status": 404,
+    "body": {
+     "code": "not_found"
+    }
+   }
+  },
+  {
+   "name": "reschedule with a local offset",
+   "request": {
+    "method": "POST",
+    "path": "/v1/schedules/sch_00000000000000000000000000000000/reschedule",
+    "body": {
+     "dueAtUtc": "2030-01-01T10:00:00+02:00"
+    }
+   },
+   "expect": {
+    "status": 400,
+    "body": {
+     "code": "invalid_request"
+    }
+   }
+  }
+ ]
+}
