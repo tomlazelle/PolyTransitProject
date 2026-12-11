@@ -73,7 +73,7 @@ public sealed class RabbitMqFixture : IAsyncLifetime
 }
 
 [CollectionDefinition("rabbit")]
-public sealed class RabbitCollection : ICollectionFixture<RabbitMqFixture>;
+public sealed class RabbitCollection : ICollectionFixture<RabbitMqFixture>, ICollectionFixture<PostgresFixture>;
 
 /// <summary>Shared sink so tests can observe, slow down, block and fail a consumer.</summary>
 public sealed class Received

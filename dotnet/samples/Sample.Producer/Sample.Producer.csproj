@@ -5,6 +5,12 @@
     <ProjectReference Include="..\..\src\PolyTransit.Client\PolyTransit.Client.csproj" />
     <ProjectReference Include="..\..\src\PolyTransit.RabbitMQ\PolyTransit.RabbitMQ.csproj" />
     <ProjectReference Include="..\..\src\PolyTransit.Scheduling.Postgres\PolyTransit.Scheduling.Postgres.csproj" />
+    <ProjectReference Include="..\..\src\PolyTransit.Scheduling.Hangfire\PolyTransit.Scheduling.Hangfire.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Hangfire.NetCore" Version="1.8.25" />
+    <PackageReference Include="Hangfire.PostgreSql" Version="1.21.1" />
   </ItemGroup>
 
   <PropertyGroup>

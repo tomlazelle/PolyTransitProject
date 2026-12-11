@@ -27,7 +27,7 @@ services:
 
   # Only needed by the inbox (idempotency) tests and examples (docker compose --profile inbox up -d postgres) and the native scheduler (profile scheduler)
   postgres:
-    profiles: [inbox, scheduler]
+    profiles: [inbox, scheduler, hangfire]
     image: postgres:17-alpine
     environment:
       POSTGRES_USER: polytransit
@@ -81,6 +81,7 @@ services:
       Messaging__RabbitMq__Host: rabbitmq
       # Scheduling endpoints (POST /schedule/...) exist only when this is set; see the scheduler profile below and the wiki page Scheduling.
       Scheduling__ConnectionString: ${POLYTRANSIT_SCHEDULING_CONNECTION:-}
+      Scheduling__Provider: ${POLYTRANSIT_SCHEDULING_PROVIDER:-postgres}   # postgres (native scheduler) or hangfire
     depends_on:
       rabbitmq: { condition: service_healthy }
       contract-registry: { condition: service_healthy }
@@ -104,6 +105,29 @@ services:
         ASSEMBLY: Scheduler.Worker.dll
     environment:
       Messaging__ApplicationName: scheduler-worker
+      Messaging__ContractRegistry__BaseUrl: http://contract-registry:8080
+      Messaging__RabbitMq__Host: rabbitmq
+      Scheduling__ConnectionString: Host=postgres;Username=polytransit;Password=polytransit;Database=polytransit
+    depends_on:
+      rabbitmq: { condition: service_healthy }
+      contract-registry: { condition: service_healthy }
+      postgres: { condition: service_healthy }
+
+  # ---- Hangfire provider (docker compose --profile hangfire up -d --build --wait) ----------------------------------------------
+  # An ordinary Hangfire server on PostgreSQL storage that dispatches the schedules sample-producer stores:
+  #   POLYTRANSIT_SCHEDULING_PROVIDER=hangfire \
+  #   POLYTRANSIT_SCHEDULING_CONNECTION="Host=postgres;Username=polytransit;Password=polytransit;Database=polytransit" \
+  #     docker compose --profile hangfire up -d --build --wait
+  # Use one provider at a time: scheduler-worker (profile scheduler) and hangfire-worker read different tables.
+  hangfire-worker:
+    profiles: [hangfire]
+    build:
+      context: .
+      args:
+        PROJECT: samples/Scheduler.HangfireWorker
+        ASSEMBLY: Scheduler.HangfireWorker.dll
+    environment:
+      Messaging__ApplicationName: hangfire-worker
       Messaging__ContractRegistry__BaseUrl: http://contract-registry:8080
       Messaging__RabbitMq__Host: rabbitmq
       Scheduling__ConnectionString: Host=postgres;Username=polytransit;Password=polytransit;Database=polytransit
