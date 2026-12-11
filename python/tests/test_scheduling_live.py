@@ -1,10 +1,11 @@
 """End to end against a running stack: the scheduling gateway (any backend), PostgreSQL, RabbitMQ and the Contract Registry.
 
-    POLYTRANSIT_GATEWAY_BACKEND=postgres docker compose --profile gateway up -d --build --wait
+    POLYTRANSIT_GATEWAY_BACKEND=postgres|hangfire|quartz docker compose --profile gateway up -d --build --wait
     POLYTRANSIT_SCHEDULING_GATEWAY_URL=http://localhost:5052 POLYTRANSIT_AMQP_URL=amqp://guest:guest@localhost/ \
       POLYTRANSIT_REGISTRY_URL=http://localhost:5050 pytest tests/test_scheduling_live.py
 
 Set POLYTRANSIT_SCHEDULING_COMPOSE=1 as well to run the restart and broker-outage tests, which stop and start the compose services.
+POLYTRANSIT_SCHEDULING_PROVIDER=native|hangfire|quartz names the backend the gateway runs (default native).
 Without the variables these tests are skipped.
 """
 import asyncio
@@ -25,6 +26,8 @@ GATEWAY = os.environ.get("POLYTRANSIT_SCHEDULING_GATEWAY_URL")
 AMQP = os.environ.get("POLYTRANSIT_AMQP_URL")
 REGISTRY = os.environ.get("POLYTRANSIT_REGISTRY_URL")
 TOKEN = os.environ.get("POLYTRANSIT_SCHEDULING_TOKEN")
+PROVIDER = os.environ.get("POLYTRANSIT_SCHEDULING_PROVIDER", "native")      # native | hangfire | quartz: the gateway's backend, by the name this SDK registers
+BACKEND_NAME = {"native": "native-postgres", "hangfire": "hangfire", "quartz": "quartz"}
 COMPOSE = os.environ.get("POLYTRANSIT_SCHEDULING_COMPOSE") == "1"
 pytestmark = pytest.mark.skipif(not (GATEWAY and AMQP and REGISTRY), reason="no scheduling gateway / RabbitMQ / registry configured")
 
@@ -36,7 +39,7 @@ def _order() -> dict:
 
 
 def _scheduler() -> Scheduler:
-    s = Scheduler(create_provider("native", base_url=GATEWAY, token=TOKEN), registry_url=REGISTRY)   # contracts validated here AND by the gateway
+    s = Scheduler(create_provider(PROVIDER, base_url=GATEWAY, token=TOKEN), registry_url=REGISTRY)   # contracts validated here AND by the gateway
     s.events(CANCELLED)
     return s
 
@@ -70,6 +73,7 @@ async def test_capabilities_and_a_scheduled_event_is_delivered_with_the_schedule
     consumer = await _consumer(got)
     try:
         async with _scheduler() as s:
+            assert s.capabilities.provider == BACKEND_NAME[PROVIDER]
             assert s.capabilities.cancel and s.capabilities.reschedule and s.capabilities.idempotent_create and s.capabilities.durable
             payload = _order()
             result = await s.schedule_event("orders.order-cancelled", payload, due_at_utc=datetime.now(timezone.utc) + timedelta(seconds=3),
@@ -123,8 +127,37 @@ async def test_idempotency_status_reschedule_cancel_and_validation_against_the_r
             await s.schedule_event("orders.order-cancelled", {**_order(), "reason": ""}, due_at_utc=due)
 
 
+async def test_a_retry_after_a_lost_response_with_the_same_key_finds_the_same_schedule() -> None:
+    """The client cannot know whether a timed-out create was applied (maybe_applied); the key makes the retry safe."""
+    import httpx
+    from polytransit import SchedulerUnavailableError
+
+    key, due, payload = str(uuid.uuid4()), datetime.now(timezone.utc) + timedelta(hours=1), _order()
+    s = _scheduler()
+    async with s:
+        provider = s._provider
+        real = provider._client
+        lose = {"on": True}
+
+        class LoseResponse(httpx.AsyncBaseTransport):
+            async def handle_async_request(self, request):
+                response = await real._transport.handle_async_request(request)    # the gateway applies it...
+                if lose["on"] and request.method == "POST":
+                    lose["on"] = False
+                    raise httpx.ReadTimeout("response lost", request=request)       # ...but the answer never arrives
+                return response
+
+        provider._client = httpx.AsyncClient(base_url=GATEWAY, transport=LoseResponse(), headers=real.headers)
+        with pytest.raises(SchedulerUnavailableError) as ex:
+            await s.schedule_event("orders.order-cancelled", payload, due_at_utc=due, idempotency_key=key)
+        assert ex.value.maybe_applied
+        retried = await s.schedule_event("orders.order-cancelled", payload, due_at_utc=due, idempotency_key=key)
+        assert retried.outcome is CreateOutcome.ALREADY_EXISTS
+        assert await s.cancel(retried.id) is CancelOutcome.CANCELLED
+
+
 async def test_the_gateway_validates_even_when_the_client_does_not() -> None:
-    s = Scheduler(create_provider("native", base_url=GATEWAY, token=TOKEN))
+    s = Scheduler(create_provider(PROVIDER, base_url=GATEWAY, token=TOKEN))
     s.events(CANCELLED, validate=False)
     async with s:
         with pytest.raises(ContractValidationError) as ex:

@@ -200,4 +200,5 @@ def _validation_errors(data: Any) -> list[ValidationError]:
 
 
 register_provider("gateway", GatewayScheduleProvider)
+register_provider("hangfire", GatewayScheduleProvider)   # PT-622: the gateway with Gateway:Backend=hangfire
 register_provider("native", GatewayScheduleProvider)     # PT-621: the gateway with Gateway:Backend=postgres; same client, named for configuration
