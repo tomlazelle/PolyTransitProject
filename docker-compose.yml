@@ -25,9 +25,9 @@ services:
       retries: 20
       start_period: 10s
 
-  # Only needed by the inbox (idempotency) tests and examples: docker compose --profile inbox up -d postgres
+  # Only needed by the inbox (idempotency) tests and examples (docker compose --profile inbox up -d postgres) and the native scheduler (profile scheduler)
   postgres:
-    profiles: [inbox]
+    profiles: [inbox, scheduler]
     image: postgres:17-alpine
     environment:
       POSTGRES_USER: polytransit
@@ -79,6 +79,8 @@ services:
       Messaging__ApplicationName: sample-producer
       Messaging__ContractRegistry__BaseUrl: http://contract-registry:8080
       Messaging__RabbitMq__Host: rabbitmq
+      # Scheduling endpoints (POST /schedule/...) exist only when this is set; see the scheduler profile below and the wiki page Scheduling.
+      Scheduling__ConnectionString: ${POLYTRANSIT_SCHEDULING_CONNECTION:-}
     depends_on:
       rabbitmq: { condition: service_healthy }
       contract-registry: { condition: service_healthy }
@@ -87,6 +89,28 @@ services:
     healthcheck:
       <<: *tcp-health
       test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/8080 && printf \"GET /health/ready HTTP/1.0\\r\\n\\r\\n\" >&3 && head -n1 <&3 | grep -q 200'"]
+
+  # ---- Native scheduler (docker compose --profile scheduler up -d --build --wait) -------------------------------------------
+  # Dispatches the schedules that sample-producer stores. Start the producer with the connection set:
+  #   POLYTRANSIT_SCHEDULING_CONNECTION="Host=postgres;Username=polytransit;Password=polytransit;Database=polytransit" \
+  #     docker compose --profile scheduler up -d --build --wait
+  # Run several workers with: --scale scheduler-worker=3. Producers and consumers do not need this service (docs/adr/009).
+  scheduler-worker:
+    profiles: [scheduler]
+    build:
+      context: .
+      args:
+        PROJECT: samples/Scheduler.Worker
+        ASSEMBLY: Scheduler.Worker.dll
+    environment:
+      Messaging__ApplicationName: scheduler-worker
+      Messaging__ContractRegistry__BaseUrl: http://contract-registry:8080
+      Messaging__RabbitMq__Host: rabbitmq
+      Scheduling__ConnectionString: Host=postgres;Username=polytransit;Password=polytransit;Database=polytransit
+    depends_on:
+      rabbitmq: { condition: service_healthy }
+      contract-registry: { condition: service_healthy }
+      postgres: { condition: service_healthy }
 
   sample-consumer:
     build:
