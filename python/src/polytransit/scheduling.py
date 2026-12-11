@@ -30,7 +30,7 @@ from .registry import RegistryClient, RegistryToken
 __all__ = [
     "Scheduler", "ScheduleProvider", "FakeScheduleProvider", "ScheduleId", "ScheduleKind", "ScheduleStatus", "CreateOutcome", "CancelOutcome",
     "RescheduleOutcome", "ScheduleRequest", "ScheduleResult", "ScheduleInfo", "RescheduleResult", "SchedulerCapabilities", "SchedulingError",
-    "ScheduleConflictError", "SchedulerCapabilityError", "SchedulerUnavailableError", "SchedulerAuthError", "SchedulerNotStartedError",
+    "ScheduleConflictError", "ScheduleRejectedError", "SchedulerCapabilityError", "SchedulerUnavailableError", "SchedulerAuthError", "SchedulerNotStartedError",
     "SchedulerClosedError", "register_provider", "create_provider", "format_instant", "parse_instant",
 ]
 
@@ -212,12 +212,28 @@ class SchedulerCapabilityError(SchedulingError):
 
 
 class SchedulerUnavailableError(SchedulingError):
-    """The scheduling backend could not be reached or failed; nothing was changed, so the call is safe to retry (use an idempotency key when creating).
-    Publishing and consuming are unaffected."""
+    """The scheduling backend could not be reached or failed. Publishing and consuming are unaffected.
+
+    ``maybe_applied`` is False when the request provably never took effect (it was not sent, or the backend said it failed before changing anything), so
+    the call is safe to repeat. It is True when the outcome is unknown (a timeout or a lost response after the request was sent): the schedule may
+    exist, so repeat a create only with an idempotency key, and check the status before repeating a cancel or reschedule."""
+
+    def __init__(self, message: str = "", *, maybe_applied: bool = False):
+        self.maybe_applied = maybe_applied
+        super().__init__(message)
 
 
 class SchedulerAuthError(SchedulingError):
     """The backend refused the credentials (not authenticated, or the token lacks the scope, namespace or owner for this operation)."""
+
+
+class ScheduleRejectedError(SchedulingError):
+    """The backend refused the request as not acceptable (for example the contract is not served by it, or the request is malformed). ``code`` is the
+    backend's stable error code; nothing was scheduled."""
+
+    def __init__(self, code: str, message: str):
+        self.code = code
+        super().__init__(f"{code}: {message}")
 
 
 class SchedulerNotStartedError(SchedulingError):
@@ -251,6 +267,9 @@ class ScheduleProvider(ABC):
 
     @abstractmethod
     async def reschedule(self, schedule_id: ScheduleId, due_at_utc: datetime) -> RescheduleResult: ...
+
+    async def open(self) -> None:
+        """Called once by :meth:`Scheduler.start`, before any operation: connect, discover capabilities, fail fast on a bad configuration."""
 
     async def close(self) -> None:
         """Releases connections. Called once by :meth:`Scheduler.close`, after in-flight calls finished."""
@@ -302,6 +321,7 @@ class Scheduler:
         self._events: dict[str, ContractIdentity] = {}
         self._commands: dict[str, ContractIdentity] = {}
         self._contracts: dict[ContractIdentity, Contract] = {}
+        self._validate: dict[ContractIdentity, bool] = {}
         self._state = "new"            # new -> started -> closed
         self._inflight = 0
         self._idle = asyncio.Event()
@@ -309,15 +329,16 @@ class Scheduler:
         self._closing: asyncio.Future[None] | None = None
 
     # -- declaration -----------------------------------------------------------------------------------------
-    def events(self, contract: str) -> None:
-        """Declare an event contract (``name:version``) this application schedules."""
-        self._declare(self._events, contract)
+    def events(self, contract: str, *, validate: bool = True) -> None:
+        """Declare an event contract (``name:version``) this application schedules. ``validate=False`` skips the local schema check and needs no registry:
+        use it only when the backend validates (the scheduling gateway always does)."""
+        self._declare(self._events, contract, validate)
 
-    def commands(self, contract: str) -> None:
-        """Declare a command contract (``name:version``) this application schedules to a named endpoint."""
-        self._declare(self._commands, contract)
+    def commands(self, contract: str, *, validate: bool = True) -> None:
+        """Declare a command contract (``name:version``) this application schedules to a named endpoint. See :meth:`events` for ``validate``."""
+        self._declare(self._commands, contract, validate)
 
-    def _declare(self, target: dict[str, ContractIdentity], contract: str) -> None:
+    def _declare(self, target: dict[str, ContractIdentity], contract: str, validate: bool = True) -> None:
         if self._state != "new":
             raise SchedulingError("Contracts are declared before start().")
         identity = ContractIdentity.parse(contract)
@@ -325,6 +346,8 @@ class Scheduler:
         if existing and existing != identity:
             raise ValueError(f"{identity.name} is already declared as version {existing.version}.")
         target[identity.name] = identity
+        if self._validate.setdefault(identity, validate) != validate:
+            raise ValueError(f"{identity} is declared both with and without local validation; declare it the same way everywhere.")
 
     # -- lifecycle -------------------------------------------------------------------------------------------
     @property
@@ -337,12 +360,23 @@ class Scheduler:
             raise SchedulerClosedError("This scheduler was closed; create a new one.")
         if self._state == "started":
             return
+        try:
+            await self._start()
+        except BaseException:
+            self._state = "closed"      # a failed start is final: release the provider's connections; build a new Scheduler to retry
+            await self._provider.close()
+            raise
+
+    async def _start(self) -> None:
         wanted = [*self._events.values(), *self._commands.values()]
         problems: list[str] = []
         registry = RegistryClient(self._registry_url, token=self._registry_token) if self._registry_url else None
         try:
             for identity in wanted:
                 if identity in self._contracts:
+                    continue
+                if not self._validate.get(identity, True):
+                    self._contracts[identity] = Contract(identity, "", SchemaValidator({}))   # the backend validates
                     continue
                 try:
                     if str(identity) in self._schemas:
@@ -361,6 +395,7 @@ class Scheduler:
                 await registry.aclose()
         if problems:
             raise StartupError("Scheduler startup failed:\n  - " + "\n  - ".join(problems))
+        await self._provider.open()
         self._state = "started"
 
     async def close(self) -> None:
