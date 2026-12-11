@@ -9,7 +9,9 @@ using PolyTransit.RabbitMQ.Configuration;
 using PolyTransit.Scheduling;
 using PolyTransit.Scheduling.Hangfire;
 using PolyTransit.Scheduling.Postgres;
+using PolyTransit.Scheduling.Quartz;
 using PolyTransit.Transport;
+using Quartz;
 using Sample.Contracts;
 
 // Tracing (docs/observability.md). A real service would register OpenTelemetry (`AddSource("PolyTransit.Client")`); this sample
@@ -46,7 +48,7 @@ builder.Services.AddMessaging(builder.Configuration.GetSection("Messaging"), opt
 
 // Optional scheduling (docs/adr/009-native-postgres-scheduler.md): set Scheduling:ConnectionString to a PostgreSQL database. This service only
 // stores schedules (no worker); run Scheduler.Worker against the same database to dispatch them. Unset, the scheduling endpoints do not exist.
-// Scheduling:Provider picks the engine: "postgres" (default, the native scheduler) or "hangfire" (run Scheduler.HangfireWorker). The endpoints do not change.
+// Scheduling:Provider picks the engine: "postgres" (default, the native scheduler), "hangfire" (run Scheduler.HangfireWorker) or "quartz" (run Scheduler.QuartzWorker). The endpoints do not change.
 var schedulingConnection = builder.Configuration["Scheduling:ConnectionString"];
 if (!string.IsNullOrWhiteSpace(schedulingConnection))
 {
@@ -55,6 +57,23 @@ if (!string.IsNullOrWhiteSpace(schedulingConnection))
         // Hangfire storage only: no AddHangfireServer here, so this service dispatches nothing.
         builder.Services.AddHangfire(config => config.UsePostgreSqlStorage(storage => storage.UseNpgsqlConnection(schedulingConnection)));
         builder.Services.AddHangfireScheduling(configureScheduling: o => o.Owner = "sample-producer");
+    }
+    else if (string.Equals(builder.Configuration["Scheduling:Provider"], "quartz", StringComparison.OrdinalIgnoreCase))
+    {
+        // Quartz job store only: no AddQuartzHostedService here, so this service dispatches nothing (run Scheduler.QuartzWorker).
+        builder.Services.AddQuartz(q =>
+        {
+            q.ConfigureScheduler(o => { o.InstanceName = "polytransit"; o.GenerateInstanceId = true; });
+            q.UsePersistentStore(store =>
+            {
+                store.ConfigureStore(o => o.StoreJobDataAsStrings = true);
+                store.UsePostgres(schedulingConnection);
+                store.UseSystemTextJsonSerializer();
+                store.UseClustering();
+                store.ProvisionSchema();
+            });
+        });
+        builder.Services.AddQuartzScheduling(configureScheduling: o => o.Owner = "sample-producer");
     }
     else
         builder.Services.AddPostgresScheduling(schedulingConnection, configureScheduling: o => o.Owner = "sample-producer", runWorker: false);

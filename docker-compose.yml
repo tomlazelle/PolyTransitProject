@@ -27,7 +27,7 @@ services:
 
   # Only needed by the inbox (idempotency) tests and examples (docker compose --profile inbox up -d postgres) and the native scheduler (profile scheduler)
   postgres:
-    profiles: [inbox, scheduler, hangfire]
+    profiles: [inbox, scheduler, hangfire, quartz]
     image: postgres:17-alpine
     environment:
       POSTGRES_USER: polytransit
@@ -81,7 +81,7 @@ services:
       Messaging__RabbitMq__Host: rabbitmq
       # Scheduling endpoints (POST /schedule/...) exist only when this is set; see the scheduler profile below and the wiki page Scheduling.
       Scheduling__ConnectionString: ${POLYTRANSIT_SCHEDULING_CONNECTION:-}
-      Scheduling__Provider: ${POLYTRANSIT_SCHEDULING_PROVIDER:-postgres}   # postgres (native scheduler) or hangfire
+      Scheduling__Provider: ${POLYTRANSIT_SCHEDULING_PROVIDER:-postgres}   # postgres (native scheduler), hangfire or quartz
     depends_on:
       rabbitmq: { condition: service_healthy }
       contract-registry: { condition: service_healthy }
@@ -128,6 +128,29 @@ services:
         ASSEMBLY: Scheduler.HangfireWorker.dll
     environment:
       Messaging__ApplicationName: hangfire-worker
+      Messaging__ContractRegistry__BaseUrl: http://contract-registry:8080
+      Messaging__RabbitMq__Host: rabbitmq
+      Scheduling__ConnectionString: Host=postgres;Username=polytransit;Password=polytransit;Database=polytransit
+    depends_on:
+      rabbitmq: { condition: service_healthy }
+      contract-registry: { condition: service_healthy }
+      postgres: { condition: service_healthy }
+
+  # ---- Quartz.NET provider (docker compose --profile quartz up -d --build --wait) ----------------------------------------------
+  # A clustered Quartz scheduler node on PostgreSQL that dispatches the schedules sample-producer stores:
+  #   POLYTRANSIT_SCHEDULING_PROVIDER=quartz \
+  #   POLYTRANSIT_SCHEDULING_CONNECTION="Host=postgres;Username=polytransit;Password=polytransit;Database=polytransit" \
+  #     docker compose --profile quartz up -d --build --wait
+  # Run several nodes with --scale quartz-worker=3. Use one provider at a time (each keeps its own tables).
+  quartz-worker:
+    profiles: [quartz]
+    build:
+      context: .
+      args:
+        PROJECT: samples/Scheduler.QuartzWorker
+        ASSEMBLY: Scheduler.QuartzWorker.dll
+    environment:
+      Messaging__ApplicationName: quartz-worker
       Messaging__ContractRegistry__BaseUrl: http://contract-registry:8080
       Messaging__RabbitMq__Host: rabbitmq
       Scheduling__ConnectionString: Host=postgres;Username=polytransit;Password=polytransit;Database=polytransit
