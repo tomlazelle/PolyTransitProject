@@ -1,10 +1,13 @@
 using System.Diagnostics;
 using System.Text.Json;
+using Hangfire;
+using Hangfire.PostgreSql;
 using PolyTransit.Client.Hosting;
 using PolyTransit.Contracts;
 using PolyTransit.Publishing;
 using PolyTransit.RabbitMQ.Configuration;
 using PolyTransit.Scheduling;
+using PolyTransit.Scheduling.Hangfire;
 using PolyTransit.Scheduling.Postgres;
 using PolyTransit.Transport;
 using Sample.Contracts;
@@ -43,9 +46,19 @@ builder.Services.AddMessaging(builder.Configuration.GetSection("Messaging"), opt
 
 // Optional scheduling (docs/adr/009-native-postgres-scheduler.md): set Scheduling:ConnectionString to a PostgreSQL database. This service only
 // stores schedules (no worker); run Scheduler.Worker against the same database to dispatch them. Unset, the scheduling endpoints do not exist.
+// Scheduling:Provider picks the engine: "postgres" (default, the native scheduler) or "hangfire" (run Scheduler.HangfireWorker). The endpoints do not change.
 var schedulingConnection = builder.Configuration["Scheduling:ConnectionString"];
 if (!string.IsNullOrWhiteSpace(schedulingConnection))
-    builder.Services.AddPostgresScheduling(schedulingConnection, configureScheduling: o => o.Owner = "sample-producer", runWorker: false);
+{
+    if (string.Equals(builder.Configuration["Scheduling:Provider"], "hangfire", StringComparison.OrdinalIgnoreCase))
+    {
+        // Hangfire storage only: no AddHangfireServer here, so this service dispatches nothing.
+        builder.Services.AddHangfire(config => config.UsePostgreSqlStorage(storage => storage.UseNpgsqlConnection(schedulingConnection)));
+        builder.Services.AddHangfireScheduling(configureScheduling: o => o.Owner = "sample-producer");
+    }
+    else
+        builder.Services.AddPostgresScheduling(schedulingConnection, configureScheduling: o => o.Owner = "sample-producer", runWorker: false);
+}
 
 builder.Services.AddHealthChecks().AddMessaging();
 

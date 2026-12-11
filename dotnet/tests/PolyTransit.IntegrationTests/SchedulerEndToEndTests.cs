@@ -12,8 +12,8 @@ namespace PolyTransit.IntegrationTests;
 /// The native scheduler over real PostgreSQL and RabbitMQ (ADR 009): a service that only schedules, a separate worker process that dispatches,
 /// and consumers on the other side of the broker.
 /// </summary>
-public class SchedulerEndToEndTests(TestRegistry registry, RabbitMqFixture rabbit, PostgresFixture pg)
-    : IClassFixture<TestRegistry>, IClassFixture<RabbitMqFixture>, IClassFixture<PostgresFixture>
+[Collection("rabbit")]   // serialized with the other broker tests: they share one broker and process-wide trace listeners
+public class SchedulerEndToEndTests(TestRegistry registry, RabbitMqFixture rabbit, PostgresFixture pg) : IClassFixture<TestRegistry>
 {
     private static readonly Action<NativeSchedulerOptions> FastWorker = x =>
     {

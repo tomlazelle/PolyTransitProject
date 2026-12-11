@@ -10,6 +10,7 @@
     <Project Path="samples/Sample.Producer/Sample.Producer.csproj" />
     <Project Path="samples/Sample.Scheduling/Sample.Scheduling.csproj" />
     <Project Path="samples/Scheduler.Worker/Scheduler.Worker.csproj" />
+    <Project Path="samples/Scheduler.HangfireWorker/Scheduler.HangfireWorker.csproj" />
   </Folder>
   <Folder Name="/src/">
     <Project Path="src/PolyTransit.Abstractions/PolyTransit.Abstractions.csproj" />
@@ -22,6 +23,7 @@
     <Project Path="src/PolyTransit.ContractRegistry.Client/PolyTransit.ContractRegistry.Client.csproj" />
     <Project Path="src/PolyTransit.RabbitMQ/PolyTransit.RabbitMQ.csproj" />
     <Project Path="src/PolyTransit.Scheduling.Postgres/PolyTransit.Scheduling.Postgres.csproj" />
+    <Project Path="src/PolyTransit.Scheduling.Hangfire/PolyTransit.Scheduling.Hangfire.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/PolyTransit.Client.Tests/PolyTransit.Client.Tests.csproj" />
