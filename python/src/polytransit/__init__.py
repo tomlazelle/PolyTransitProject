@@ -18,3 +18,8 @@ __version__ = "0.1.0a1"
 from .inbox import BeginResult, InboxGuard, InboxOptions, InboxStore, InMemoryInboxStore, PostgresInboxStore  # noqa: E402
 from .refresh import RefreshOutcome, RefreshResult  # noqa: E402
 from .telemetry import CurrentMessage, current_message  # noqa: E402
+from .scheduling import (  # noqa: E402
+    CancelOutcome, CreateOutcome, FakeScheduleProvider, RescheduleOutcome, RescheduleResult, ScheduleConflictError, ScheduleId, ScheduleInfo, ScheduleKind,
+    ScheduleProvider, ScheduleRequest, ScheduleResult, ScheduleStatus, Scheduler, SchedulerAuthError, SchedulerCapabilities, SchedulerCapabilityError,
+    SchedulerClosedError, SchedulerNotStartedError, SchedulerUnavailableError, SchedulingError, create_provider, register_provider,
+)
