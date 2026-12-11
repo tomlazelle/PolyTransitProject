@@ -19,6 +19,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Content Include="..\..\..\docs\scheduling-quartz-postgres.sql" Link="scheduling-quartz-postgres.sql" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
     <Using Include="Xunit" />
   </ItemGroup>
 
@@ -33,6 +37,7 @@
     <ProjectReference Include="..\..\src\PolyTransit.Scheduling.Postgres\PolyTransit.Scheduling.Postgres.csproj" />
     <ProjectReference Include="..\..\src\PolyTransit.Scheduling.Hangfire\PolyTransit.Scheduling.Hangfire.csproj" />
     <ProjectReference Include="..\..\samples\Sample.Contracts\Sample.Contracts.csproj" />
+    <ProjectReference Include="..\..\src\PolyTransit.Scheduling.Quartz\PolyTransit.Scheduling.Quartz.csproj" />
   </ItemGroup>
 
 </Project>

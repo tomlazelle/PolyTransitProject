@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <ProjectReference Include="..\PolyTransit.Abstractions\PolyTransit.Abstractions.csproj" />
+    <ProjectReference Include="..\PolyTransit.Client\PolyTransit.Client.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Quartz" Version="4.10.0" />
+  </ItemGroup>
+
+  <PropertyGroup>
+    <IsPackable>true</IsPackable>
+    <Description>Quartz.NET scheduling provider for PolyTransit: schedule events and commands with your existing Quartz scheduler and job store.</Description>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);CS1591</NoWarn>
+  </PropertyGroup>
+
+</Project>

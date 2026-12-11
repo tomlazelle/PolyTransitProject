@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk.Worker">
+
+  <PropertyGroup>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.Hosting" Version="10.0.16" />
+    <PackageReference Include="Npgsql" Version="11.0.0" />   <!-- Quartz loads its database driver by name; add the one for your database -->
+    <PackageReference Include="Quartz" Version="4.10.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\PolyTransit.Client\PolyTransit.Client.csproj" />
+    <ProjectReference Include="..\..\src\PolyTransit.RabbitMQ\PolyTransit.RabbitMQ.csproj" />
+    <ProjectReference Include="..\..\src\PolyTransit.Scheduling.Quartz\PolyTransit.Scheduling.Quartz.csproj" />
+  </ItemGroup>
+</Project>
