@@ -34,6 +34,8 @@ Payloads are validated locally against the contract (JSON Schema 2020-12, `forma
 inbound messages are validated before your handler runs. Invalid messages go to `<queue>._invalid`; a handler that keeps
 raising is retried after a delay (`retry_initial_delay`, `retry_max_delay`, `retry_backoff_factor`, `retry_jitter`; `x-retry-count`) up to `max_consumer_attempts`, then moved to `<queue>._error`.
 
+**Scheduling (PT-620).** `Scheduler` delivers an event or command later, at a UTC instant, through a pluggable `ScheduleProvider` (idempotent create, status, cancel, reschedule, explicit `tooLate` races; naive datetimes are refused). `FakeScheduleProvider` is the in-memory test double; real backends arrive with PT-621..623. See [`examples/scheduling_fake.py`](examples/scheduling_fake.py) and the [Scheduling wiki](https://github.com/tomlazelle/PolyTransitProject/wiki/Scheduling).
+
 Publishing is at-least-once: a returned `publish()` means the broker confirmed it. Failures are typed (`TransportUnavailableError` = not sent, `PublishRejectedError`, `UnroutableMessageError` with `fail_on_unroutable=True`, `PublishOutcomeUnknownError` = sent but unconfirmed, retrying may duplicate). See [`docs/delivery-semantics.md`](../docs/delivery-semantics.md).
 
 Inside a handler, `publish()` fills `correlation_id` / `causation_id` from the message being handled (override them explicitly if you like), and
