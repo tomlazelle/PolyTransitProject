@@ -14,6 +14,7 @@
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.2" />
     <PackageReference Include="Testcontainers.PostgreSql" Version="4.17.0" />
     <PackageReference Include="Testcontainers.MsSql" Version="4.17.0" />
+    <PackageReference Include="Testcontainers.MongoDb" Version="4.17.0" />
     <PackageReference Include="Testcontainers.RabbitMq" Version="4.17.0" />
     <PackageReference Include="xunit" Version="2.9.3" />
     <PackageReference Include="xunit.runner.visualstudio" Version="4.0.2" />
@@ -37,6 +38,7 @@
     <ProjectReference Include="..\..\src\PolyTransit.Inbox.Postgres\PolyTransit.Inbox.Postgres.csproj" />
     <ProjectReference Include="..\..\src\PolyTransit.Outbox.Postgres\PolyTransit.Outbox.Postgres.csproj" />
     <ProjectReference Include="..\..\src\PolyTransit.Outbox.SqlServer\PolyTransit.Outbox.SqlServer.csproj" />
+    <ProjectReference Include="..\..\src\PolyTransit.Outbox.MongoDb\PolyTransit.Outbox.MongoDb.csproj" />
     <ProjectReference Include="..\..\src\PolyTransit.Scheduling.Postgres\PolyTransit.Scheduling.Postgres.csproj" />
     <ProjectReference Include="..\..\src\PolyTransit.Scheduling.Hangfire\PolyTransit.Scheduling.Hangfire.csproj" />
     <ProjectReference Include="..\..\samples\Sample.Contracts\Sample.Contracts.csproj" />

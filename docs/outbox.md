@@ -1,4 +1,4 @@
-# Transactional outbox (.NET: PostgreSQL, SQL Server)
+# Transactional outbox (.NET: PostgreSQL, SQL Server, MongoDB)
 
 A service that changes its database and then publishes can crash between the two, or find the broker down: the change committed and the
 message is lost. The outbox stores the message **in the same local transaction as the change**; a background dispatcher publishes
@@ -181,6 +181,29 @@ Pass the `SqlTransaction` of the connection that holds your business writes. The
 * **EF Core:** `await db.Database.BeginTransactionAsync()` then pass `(SqlTransaction)efTx.GetDbTransaction()`; the same rules as for PostgreSQL apply (same database, execution strategy if retries are enabled).
 * **Credentials:** the application needs `INSERT` on `dbo.polytransit_outbox`; a dispatcher worker needs `SELECT, UPDATE, DELETE`.
 * **Limits:** contract, endpoint and ordering key are limited to 400 characters and the scope to 200; longer values are **rejected** with `ArgumentException` (never silently cut). Leases and retry delays are clamped to about 24 days. Claims use `OUTPUT ... INTO`, so triggers on the table are tolerated.
+
+## MongoDB provider (PT-714)
+
+```csharp
+o.UseOutbox(b => b.UseMongoDb(connectionString, "orders", scope: "orders"));       // package PolyTransit.Outbox.MongoDb; or UseMongoDb(existingClient, "orders")
+using var session = await client.StartSessionAsync();
+await session.WithTransactionAsync(async (s, ct) =>
+{
+    await orders.InsertOneAsync(s, order, cancellationToken: ct);                    // your business write
+    await outbox.EnqueueAsync(s, new OrderSubmitted(order.Id, order.Total, now));    // the same IMessageOutbox; the session is the transaction
+    return 0;
+});
+```
+
+* **Prerequisites (verified, never downgraded).** The deployment must be a **replica set or a sharded cluster**: multi-document transactions do not exist on a standalone `mongod`. The host **fails to start** with an actionable message otherwise (for development, a single-node replica set is enough: `mongod --replSet rs0`, then `rs.initiate()`). An enqueue with a session that has **no active transaction** throws, and a session from a client for a different deployment is refused (`OutboxTransactionMismatchException`); the message is never silently written outside your transaction. Use a majority write concern for your transactions (the MongoDB default for transactions) so a failover cannot lose a committed message.
+* **All times are UTC** and come from the server clock (`$$NOW`) for leases, retry times and retention.
+* **Claims** are one atomic `findOneAndUpdate` per row, so any number of dispatchers is safe; the lease is fenced with the claim token.
+* **Ordering keys.** Each key has a small state document (`polytransit_outbox_keys`). Enqueueing with a key increments it **inside your transaction**, so two transactions that enqueue the same key conflict (`WriteConflict`, a `TransientTransactionError`) instead of waiting: use `WithTransactionAsync`, which retries, as MongoDB recommends. Commit order therefore equals key order. Only the first non-sent row of a key (the *head*) can be claimed; marking it sent (or discarding a poison head) promotes the next one in a dispatcher transaction. Throughput of one key is limited to the commit rate of that document; keys do not interact.
+* **Schema:** [outbox-mongodb.js](outbox-mongodb.js) creates the collections and indexes (idempotent; otherwise the library does at start). Collections must exist before a transaction uses them, which is why they are created at start.
+* **Sequence field:** claims are oldest-first by creation time (the writer's UTC clock; within a key, order is the key sequence). Unkeyed messages have no ordering guarantee anyway.
+* **Key state cleanup:** a key's state document is deleted when its last non-sent row is marked sent or discarded, so the keys collection stays small.
+* **Claim cost:** the due check uses the server clock inside the claim filter, so a very large backlog of rows that are all in retry back-off is scanned in creation order; keep retention and poison handling tidy.
+* **Credentials:** both roles need `find`, `insert`, `update`, `remove` (`findAndModify`) on `polytransit_outbox` and `polytransit_outbox_keys`; the dispatcher also needs `createIndex`/`createCollection` unless you ran the script and set `createSchema: false`.
 
 ## Not included
 

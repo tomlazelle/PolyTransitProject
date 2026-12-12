@@ -37,7 +37,7 @@ Dispatch in these tests uses the real `OutboxBatchPublisher` with a stand-in tra
    | dispose | drop what the harness created |
 
 3. Override `ShortLease` / `LeaseGrace` if the database clock is coarse.
-4. Run it in CI: `dotnet test dotnet/PolyTransit.slnx` already includes it (the runs are `PostgresOutboxConformanceTests` and `SqlServerOutboxConformanceTests`).
+4. Run it in CI: `dotnet test dotnet/PolyTransit.slnx` already includes it (the runs are `PostgresOutboxConformanceTests`, `SqlServerOutboxConformanceTests` and `MongoDbOutboxConformanceTests`).
 
 Documented **capability exceptions** are the only allowed gaps: no ordering keys (rejected, not ignored) and no second resource to test (`OtherResourceUnsupported`). A waived test returns early and is reported as passed, so each waiver must be visible in the provider's docs and reviewed.
 Anything weaker than the guarantees in ADR 014 is a failure, not an exception.
