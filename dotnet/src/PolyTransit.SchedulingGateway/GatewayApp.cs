@@ -3,6 +3,7 @@ using Hangfire.PostgreSql;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.Extensions.Options;
 using PolyTransit.Client.Hosting;
+using PolyTransit.Client.Scheduling;
 using PolyTransit.RabbitMQ.Configuration;
 using PolyTransit.Scheduling;
 using PolyTransit.Scheduling.Hangfire;
@@ -31,7 +32,7 @@ public static class GatewayApp
         foreach (var contract in gateway.Contracts) options.AddDynamicContract(contract.Name, contract.Version);
     });
 
-        var configureScheduling = BodyStorage.Configure(builder.Services, builder.Configuration);
+        var (configureScheduling, hasBodyStore) = BodyStorage.Configure(builder.Services, builder.Configuration);
 
         switch (gateway.Backend)
         {
@@ -64,7 +65,8 @@ public static class GatewayApp
         builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJwtBearer();
         builder.Services.AddOptions<JwtBearerOptions>(JwtBearerDefaults.AuthenticationScheme).Configure<GatewayAuthOptions>((o, a) => a.Configure(o));
         builder.Services.AddAuthorization();
-        builder.Services.AddHealthChecks().AddMessaging();
+        var health = builder.Services.AddHealthChecks().AddMessaging();
+        if (hasBodyStore) health.AddScheduledBodyStoreCheck();   // a configured body store is part of readiness
     }
 
     /// <summary>Adds authentication, the health checks and the v1 endpoints.</summary>

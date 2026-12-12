@@ -26,6 +26,53 @@ writable layer is lost on restart, and a schedule whose body is gone fails at it
 The gateway reads the same settings from configuration, for example `Scheduling__BodyStore__Type=server-storage`, `Scheduling__BodyStore__Path=/data/bodies`
 and a volume mounted at `/data/bodies`. Each gateway request is also limited by `Gateway__MaxBodyBytes` (1 MiB by default): raise it if requests may be larger.
 
+## Deploying the directory store
+
+The directory must be **durable** and **the same directory for every process that schedules or dispatches** (your services, `Scheduler.Worker`, Hangfire servers, Quartz nodes, the gateway). Each process needs read, write and delete rights on it; nothing else may write into it.
+
+- **Linux:** a dedicated directory such as `/var/lib/polytransit/bodies`, owned by the service account (`install -d -o polytransit -g polytransit -m 750 /var/lib/polytransit/bodies`). Several hosts need a shared filesystem (NFS, CephFS, EFS); local disks are only right for a single host. Use a filesystem with atomic rename (every common one).
+- **Windows:** a directory such as `D:\PolyTransit\Bodies` (or a UNC share for several hosts), with *Modify* granted to the service account (`icacls D:\PolyTransit\Bodies /grant "DOMAIN\svc-polytransit:(OI)(CI)M"`). Keep it out of folders that a sync or backup agent holds open. Set `Scheduling__BodyStore__Path` / `o.Path` with the full path.
+- **Docker:** mount a named volume or bind mount, and point `Scheduling__BodyStore__Path` at the mount. `docker compose --profile bodystore up -d --build --wait` starts the gateway with the `schedule-bodies` volume (set `POLYTRANSIT_BODY_INLINE_MAX_BYTES=16` to see even small messages stored). A container's own filesystem is lost with the container: always mount a volume.
+- **Kubernetes:** a `ReadWriteMany` persistent volume claim when more than one pod schedules or dispatches (a `ReadWriteOnce` claim only works for a single pod):
+
+```yaml
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: { name: polytransit-schedule-bodies }
+spec:
+  accessModes: [ReadWriteMany]
+  resources: { requests: { storage: 5Gi } }
+---
+# in each Deployment that schedules or dispatches
+spec:
+  template:
+    spec:
+      securityContext: { fsGroup: 10001 }          # so a non-root user can write the volume
+      containers:
+        - name: gateway
+          env:
+            - { name: Scheduling__BodyStore__Type, value: server-storage }
+            - { name: Scheduling__BodyStore__Path, value: /data/bodies }
+          volumeMounts: [{ name: bodies, mountPath: /data/bodies }]
+      volumes:
+        - { name: bodies, persistentVolumeClaim: { claimName: polytransit-schedule-bodies } }
+```
+
+Back the directory up with the scheduling database: a restored database whose bodies are missing fails those schedules at their due time.
+
+## Health and metrics
+
+A configured body store is part of the gateway's `/health/ready` (it writes, reads back and deletes a tiny probe body; the result is cached for 30 seconds and the probe times out after 10, so frequent probes do not become frequent storage calls, and the probe is not counted in the metrics). In your own service add it with `services.AddHealthChecks().AddScheduledBodyStoreCheck()`.
+
+Metrics are on the meter `PolyTransit.Scheduling` (`AddMeter("PolyTransit.Scheduling")` with OpenTelemetry), recorded for every store type, never with keys or contents:
+
+| Metric | Tags | Meaning |
+| --- | --- | --- |
+| `polytransit.scheduling.body_store.operations` | `store`, `operation` (write/read/delete/list), `outcome` (ok/missing/error/incomplete) | Operations. A rising `read`/`missing` or `error` means schedules are failing to dispatch. |
+| `polytransit.scheduling.body_store.duration` (s) | same | Operation latency. |
+| `polytransit.scheduling.body_store.bytes` | `store`, `direction` (written/read) | Body bytes moved. |
+| `polytransit.scheduling.body_store.swept` | `store` | Bodies the sweeper removed. |
+
 ## Azure Blob Storage
 
 ```csharp

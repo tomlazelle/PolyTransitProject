@@ -26,7 +26,7 @@ transactional, but a large body bloats the engine's tables, its job-data limits 
    dispatch: a crash after the broker confirm redelivers (at-least-once) and needs the body again.
 6. **Every process that dispatches needs the same store**, as well as every process that schedules (scheduler worker, Hangfire server, Quartz node, gateway).
 7. **Stores.** This step ships `server-storage` (`PolyTransit.Scheduling.BodyStore.FileSystem`: a directory or mounted volume, temp-file + flush + atomic rename,
-   keys escaped so none can leave the directory). Azure Blob and AWS S3 (below), health checks and metrics follow as separate steps of PT-650.
+   keys escaped so none can leave the directory). Azure Blob and AWS S3 (below), health checks and metrics (step 5, below) complete PT-650.
 
 ## Cleanup (step 2)
 
@@ -47,6 +47,13 @@ transactional, but a large body bloats the engine's tables, its job-data limits 
 11. **`aws-s3`** (`PolyTransit.Scheduling.BodyStore.Aws`): one object per body, optional key prefix, standard AWS credential chain, `ServiceUrl`/`ForcePathStyle` for S3-compatible servers. The same
     contract test suite runs against a real S3-compatible server (Scality CloudServer in a container). With a custom endpoint the SDK's default checksum trailers are limited to "when required", because
     many compatible servers reject them.
+
+## Health, metrics and deployment (step 5)
+
+12. **Readiness includes the store.** `ScheduledBodyStoreHealthCheck` writes, reads back and deletes a probe body; the gateway adds it whenever a store is configured, so an unwritable volume
+    takes the gateway out of rotation instead of failing schedules one by one. Failure details are logged by the health system, not returned in the description.
+13. **Metrics for every store** come from one decorator applied by `AddScheduledBodyStore` (meter `PolyTransit.Scheduling`), so stores cannot forget them. Keys and contents are never tags.
+14. **Directory deployment** (Windows, Linux, Docker, Kubernetes) is documented in the guide, with a `bodystore` compose profile that is exercised in CI-less local runs.
 
 ## Consequences
 

@@ -69,7 +69,7 @@ public sealed class ScheduledBodySweeper(
             catch (Exception ex) when (ex is not OperationCanceledException) { logger.LogWarning(ex, "Could not look up schedule {ScheduleId}; its body is kept for now", id); kept++; continue; }
             var unneeded = info is null ? body.WrittenAtUtc <= unknownCutoff : info.Status is ScheduleStatus.Dispatched or ScheduleStatus.Cancelled;
             if (!unneeded) { kept++; continue; }
-            try { await store.DeleteAsync(body.Key, cancellationToken); removed++; }
+            try { await store.DeleteAsync(body.Key, cancellationToken); removed++; ScheduledBodyStoreTelemetry.Swept.Add(1, new KeyValuePair<string, object?>("store", store.Type)); }
             catch (Exception ex) when (ex is not OperationCanceledException) { logger.LogWarning(ex, "Could not remove the stored body {Key}; the next sweep retries", body.Key); kept++; }
         }
         if (removed > 0) logger.LogInformation("Removed {Removed} scheduled bodies that are no longer needed ({Kept} kept)", removed, kept);

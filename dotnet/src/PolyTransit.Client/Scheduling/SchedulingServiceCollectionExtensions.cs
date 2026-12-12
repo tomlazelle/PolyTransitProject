@@ -36,7 +36,7 @@ public static class SchedulingServiceCollectionExtensions
     {
         ArgumentNullException.ThrowIfNull(storeFactory);
         services.RemoveAll<IScheduledBodyStore>();
-        services.AddSingleton(storeFactory);
+        services.AddSingleton<IScheduledBodyStore>(sp => new MeteredBodyStore(storeFactory(sp)));   // metrics on every store
         return services;
     }
 

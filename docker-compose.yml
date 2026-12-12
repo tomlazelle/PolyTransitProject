@@ -27,7 +27,7 @@ services:
 
   # Only needed by the inbox (idempotency) tests and examples (docker compose --profile inbox up -d postgres) and the native scheduler (profile scheduler)
   postgres:
-    profiles: [inbox, scheduler, hangfire, quartz, gateway]
+    profiles: [inbox, scheduler, hangfire, quartz, gateway, bodystore]
     image: postgres:17-alpine
     environment:
       POSTGRES_USER: polytransit
@@ -191,6 +191,44 @@ services:
       <<: *tcp-health
       test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/8080 && printf \"GET /health/ready HTTP/1.0\\r\\n\\r\\n\" >&3 && head -n1 <&3 | grep -q 200'"]
 
+  # ---- Scheduling gateway with a server-storage body store (docker compose --profile bodystore up -d --build --wait) ------------
+  # The same gateway as above, but messages over Scheduling__BodyStore__InlineMaxBytes are kept in the `schedule-bodies` volume instead of the engine's
+  # tables (docs/scheduling-body-storage.md). Use it instead of the `gateway` profile (both listen on 5052). Dispatch=true, so this one container also
+  # reads the bodies back; if you run workers separately they must mount the same volume and set the same Scheduling__BodyStore__* settings.
+  scheduling-gateway-bodystore:
+    profiles: [bodystore]
+    build:
+      context: .
+      args:
+        PROJECT: src/PolyTransit.SchedulingGateway
+        ASSEMBLY: PolyTransit.SchedulingGateway.dll
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      Auth__Mode: Disabled
+      Gateway__Backend: ${POLYTRANSIT_GATEWAY_BACKEND:-quartz}
+      Gateway__ConnectionString: Host=postgres;Username=polytransit;Password=polytransit;Database=polytransit
+      Gateway__Contracts__0: orders.order-submitted:1.0
+      Gateway__Contracts__1: orders.order-cancelled:1.0
+      Gateway__Dispatch: "true"
+      Scheduling__BodyStore__Type: server-storage
+      Scheduling__BodyStore__Path: /data/bodies
+      Scheduling__BodyStore__InlineMaxBytes: ${POLYTRANSIT_BODY_INLINE_MAX_BYTES:-262144}
+      Scheduling__BodyStore__Sweeper__Enabled: "true"
+      Messaging__ApplicationName: scheduling-gateway
+      Messaging__ContractRegistry__BaseUrl: http://contract-registry:8080
+      Messaging__RabbitMq__Host: rabbitmq
+    volumes:
+      - schedule-bodies:/data/bodies
+    depends_on:
+      rabbitmq: { condition: service_healthy }
+      contract-registry: { condition: service_healthy }
+      postgres: { condition: service_healthy }
+    ports:
+      - "127.0.0.1:5052:8080"
+    healthcheck:
+      <<: *tcp-health
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/8080 && printf \"GET /health/ready HTTP/1.0\\r\\n\\r\\n\" >&3 && head -n1 <&3 | grep -q 200'"]
+
   sample-consumer:
     build:
       context: .
@@ -279,3 +317,4 @@ services:
 
 volumes:
   registry-data:
+  schedule-bodies:

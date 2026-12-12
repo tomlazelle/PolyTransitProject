@@ -1,4 +1,7 @@
 using System.Collections.Concurrent;
+using System.Diagnostics.Metrics;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Diagnostics.HealthChecks;
 using System.Text;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
@@ -21,7 +24,8 @@ public class SchedulingBodyStoreTests : IDisposable
     private sealed class MemoryStore : IScheduledBodyStore
     {
         public ConcurrentDictionary<string, byte[]> Bodies { get; } = new();
-        public string Type => "memory";
+        public MemoryStore(string type = "memory") => Type = type;
+        public string Type { get; }
         public Task WriteAsync(string key, ReadOnlyMemory<byte> body, CancellationToken ct) { Bodies[key] = body.ToArray(); WrittenAt[key] = DateTimeOffset.UtcNow; return Task.CompletedTask; }
         public Task<byte[]?> ReadAsync(string key, CancellationToken ct) => Task.FromResult(Bodies.TryGetValue(key, out var b) ? b : null);
         public Task DeleteAsync(string key, CancellationToken ct) { Bodies.TryRemove(key, out _); return Task.CompletedTask; }
@@ -306,6 +310,148 @@ public class SchedulingBodyStoreTests : IDisposable
         Assert.Contains("not-ours", f.Store.Bodies.Keys);                                  // never deletes what it did not write
         Assert.Contains(fresh, f.Store.Bodies.Keys);
         Assert.Contains(recentOrphan, f.Store.Bodies.Keys);
+    }
+
+    private sealed class FailingStore : IScheduledBodyStore
+    {
+        public string Type => "failing-metrics-test";
+        public Task WriteAsync(string key, ReadOnlyMemory<byte> body, CancellationToken ct) => throw new IOException("disk gone");
+        public Task<byte[]?> ReadAsync(string key, CancellationToken ct) => throw new IOException("disk gone");
+        public Task DeleteAsync(string key, CancellationToken ct) => throw new IOException("disk gone");
+        public IAsyncEnumerable<StoredBodyInfo> ListAsync(CancellationToken ct) => throw new IOException("disk gone");
+    }
+
+    [Fact]
+    public async Task The_health_check_is_healthy_for_a_working_store_and_leaves_nothing_behind()
+    {
+        var store = new MemoryStore();
+        var result = await new ScheduledBodyStoreHealthCheck(store).CheckHealthAsync(new HealthCheckContext());
+
+        Assert.Equal(HealthStatus.Healthy, result.Status);
+        Assert.Empty(store.Bodies);
+
+        // The probe is not store traffic: nothing is recorded for it.
+        var metered = new ServiceCollection().AddScheduledBodyStore(_ => new MemoryStore("probe-test")).BuildServiceProvider().GetRequiredService<IScheduledBodyStore>();
+        var seen = 0;
+        using var listener = new MeterListener();
+        listener.InstrumentPublished = (i, l) => { if (i.Meter.Name == ScheduledBodyStoreTelemetry.MeterName) l.EnableMeasurementEvents(i); };
+        listener.SetMeasurementEventCallback<long>((i, v, tags, _) => { foreach (var t in tags) if (t.Key == "store" && t.Value as string == "probe-test") Interlocked.Increment(ref seen); });
+        listener.Start();
+        await new ScheduledBodyStoreHealthCheck(metered).CheckHealthAsync(new HealthCheckContext());
+        Assert.Equal(0, seen);
+    }
+
+    [Fact]
+    public async Task The_health_check_is_unhealthy_when_the_store_fails_without_leaking_its_message()
+    {
+        var result = await new ScheduledBodyStoreHealthCheck(new FailingStore()).CheckHealthAsync(new HealthCheckContext());
+
+        Assert.Equal(HealthStatus.Unhealthy, result.Status);
+        Assert.DoesNotContain("disk gone", result.Description);
+        Assert.IsType<IOException>(result.Exception);
+    }
+
+    private sealed class CountingStore : IScheduledBodyStore
+    {
+        public int Writes;
+        public string Type => "counting";
+        public Task WriteAsync(string key, ReadOnlyMemory<byte> body, CancellationToken ct) { Interlocked.Increment(ref Writes); return Task.CompletedTask; }
+        public Task<byte[]?> ReadAsync(string key, CancellationToken ct) => Task.FromResult<byte[]?>(new byte[] { 0x50, 0x54 });
+        public Task DeleteAsync(string key, CancellationToken ct) => Task.CompletedTask;
+        public IAsyncEnumerable<StoredBodyInfo> ListAsync(CancellationToken ct) => throw new NotSupportedException();
+    }
+
+    private sealed class HangingStore : IScheduledBodyStore
+    {
+        public string Type => "hanging";
+        public async Task WriteAsync(string key, ReadOnlyMemory<byte> body, CancellationToken ct) => await Task.Delay(Timeout.Infinite, ct);
+        public Task<byte[]?> ReadAsync(string key, CancellationToken ct) => Task.FromResult<byte[]?>(null);
+        public Task DeleteAsync(string key, CancellationToken ct) => Task.CompletedTask;
+        public IAsyncEnumerable<StoredBodyInfo> ListAsync(CancellationToken ct) => throw new NotSupportedException();
+    }
+
+    [Fact]
+    public async Task The_health_check_reuses_a_recent_result_and_gives_up_on_a_store_that_hangs()
+    {
+        var counting = new CountingStore();
+        var time = new FakeTimeProvider(DateTimeOffset.Parse("2030-01-01T00:00:00Z"));
+        var check = new ScheduledBodyStoreHealthCheck(counting, time) { CacheDuration = TimeSpan.FromSeconds(30) };
+        for (var i = 0; i < 5; i++) Assert.Equal(HealthStatus.Healthy, (await check.CheckHealthAsync(new HealthCheckContext())).Status);
+        Assert.Equal(1, counting.Writes);                                  // five probes, one storage round trip
+        time.Advance(TimeSpan.FromSeconds(31));
+        await check.CheckHealthAsync(new HealthCheckContext());
+        Assert.Equal(2, counting.Writes);
+
+        var hung = await new ScheduledBodyStoreHealthCheck(new HangingStore()) { Timeout = TimeSpan.FromMilliseconds(100) }.CheckHealthAsync(new HealthCheckContext());
+        Assert.Equal(HealthStatus.Unhealthy, hung.Status);
+        Assert.Contains("did not answer", hung.Description);
+    }
+
+    [Fact]
+    public async Task The_health_check_registers_against_the_configured_store()
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddScheduledBodyStore(_ => new MemoryStore());
+        services.AddHealthChecks().AddScheduledBodyStoreCheck();
+        await using var provider = services.BuildServiceProvider();
+
+        var report = await provider.GetRequiredService<HealthCheckService>().CheckHealthAsync();
+        Assert.Equal(HealthStatus.Healthy, report.Status);
+        Assert.Contains("scheduled-body-store", report.Entries.Keys);
+    }
+
+    [Fact]
+    public async Task Store_operations_are_counted_and_timed_by_outcome_and_the_sweeper_counts_removals()
+    {
+        var counts = new ConcurrentBag<(string Op, string Outcome, long Value)>();
+        long written = 0, read = 0, swept = 0;
+        using var listener = new MeterListener();
+        listener.InstrumentPublished = (i, l) => { if (i.Meter.Name == ScheduledBodyStoreTelemetry.MeterName) l.EnableMeasurementEvents(i); };
+        listener.SetMeasurementEventCallback<long>((i, v, tags, _) =>
+        {
+            string? operation = null, outcome = null, direction = null, store = null;
+            foreach (var t in tags)
+            {
+                if (t.Key == "store") store = t.Value?.ToString();
+                if (t.Key == "operation") operation = t.Value?.ToString();
+                else if (t.Key == "outcome") outcome = t.Value?.ToString();
+                else if (t.Key == "direction") direction = t.Value?.ToString();
+            }
+            if (store is not ("metrics-test" or "failing-metrics-test")) return;   // other tests share the process-wide instruments
+            if (i.Name.EndsWith("operations")) counts.Add((operation!, outcome!, v));
+            else if (i.Name.EndsWith("bytes")) { if (direction == "written") Interlocked.Add(ref written, v); else Interlocked.Add(ref read, v); }
+            else if (i.Name.EndsWith("swept")) Interlocked.Add(ref swept, v);
+        });
+        listener.Start();
+
+        var services = new ServiceCollection();
+        services.AddScheduledBodyStore(_ => new MemoryStore("metrics-test"));
+        await using var provider = services.BuildServiceProvider();
+        var store = provider.GetRequiredService<IScheduledBodyStore>();
+        await store.WriteAsync("k", new byte[10], default);
+        await store.ReadAsync("k", default);
+        await store.ReadAsync("missing", default);
+        await store.DeleteAsync("k", default);
+        await foreach (var _ in store.ListAsync(default)) { }
+        await Assert.ThrowsAsync<IOException>(() => new ServiceCollection().AddScheduledBodyStore(_ => new FailingStore()).BuildServiceProvider()
+            .GetRequiredService<IScheduledBodyStore>().WriteAsync("k", new byte[1], default));
+
+        Assert.Contains(("write", "ok", 1L), counts);
+        Assert.Contains(("read", "ok", 1L), counts);
+        Assert.Contains(("read", "missing", 1L), counts);
+        Assert.Contains(("delete", "ok", 1L), counts);
+        Assert.Contains(("list", "ok", 1L), counts);
+        Assert.Contains(("write", "error", 1L), counts);
+        Assert.Equal(10, written);
+        Assert.Equal(10, read);
+
+        var f = await CreateAsync(store: new MemoryStore("metrics-test"));
+        f.Store.Bodies[ScheduledBodyKey.Create(null, ScheduleId.New())] = new byte[] { 1 };
+        foreach (var key in f.Store.Bodies.Keys) f.Store.WrittenAt[key] = DateTimeOffset.MinValue;
+        var sweeper = new ScheduledBodySweeper(f.Store, f.Provider, new BodySweeperOptions { MinAge = TimeSpan.Zero, UnknownMinAge = TimeSpan.Zero }, NullLogger<ScheduledBodySweeper>.Instance, f.Time);
+        await sweeper.SweepOnceAsync(default);
+        Assert.Equal(1, swept);
     }
 
     [Fact]
