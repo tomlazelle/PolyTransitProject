@@ -213,7 +213,7 @@ describe("gateway provider", () => {
   });
 
   it("the registry creates the provider by name", () => {
-    for (const name of ["gateway", "native", "hangfire"]) expect(createProvider(name, { baseUrl: "http://x" })).toBeInstanceOf(GatewayScheduleProvider);
+    for (const name of ["gateway", "native", "hangfire", "quartz"]) expect(createProvider(name, { baseUrl: "http://x" })).toBeInstanceOf(GatewayScheduleProvider);
   });
 
   it("a failed start closes nothing it does not own, and reports the gateway error", async () => {

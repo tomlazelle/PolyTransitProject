@@ -221,5 +221,6 @@ function validationErrors(data: unknown): ValidationError[] {
 
 const factory = (settings: Record<string, unknown>) => new GatewayScheduleProvider(settings as unknown as GatewayScheduleProviderOptions);
 registerProvider("gateway", factory);
+registerProvider("quartz", factory); // PT-633: the gateway with Gateway:Backend=quartz
 registerProvider("hangfire", factory); // PT-632: the gateway with Gateway:Backend=hangfire
 registerProvider("native", factory); // PT-631: the gateway with Gateway:Backend=postgres; same client, named for configuration
