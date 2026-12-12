@@ -9,7 +9,7 @@ namespace PolyTransit.Outbox.Postgres;
 /// The outbox table in PostgreSQL (schema: docs/outbox-postgres.sql). The database clock decides leases and due times, so dispatcher hosts need no
 /// synchronized clocks. Rows are claimed with <c>FOR UPDATE SKIP LOCKED</c>, so any number of dispatchers can run.
 /// </summary>
-public sealed class PostgresOutboxStore(NpgsqlDataSource dataSource, bool createSchema = true, string scope = OutboxScopes.Default) : IOutboxStore
+public sealed class PostgresOutboxStore(NpgsqlDataSource dataSource, bool createSchema = true, string scope = OutboxScopes.Default, bool verifyDatabase = true) : IOutboxStore
 {
     public string Scope { get; } = scope ?? throw new ArgumentNullException(nameof(scope));
 
@@ -47,6 +47,23 @@ public sealed class PostgresOutboxStore(NpgsqlDataSource dataSource, bool create
 
     private readonly SemaphoreSlim _schemaLock = new(1, 1);
     private volatile bool _schemaReady = !createSchema;
+
+    private readonly string? _database = DatabaseOf(dataSource, verifyDatabase);
+
+    private static string? DatabaseOf(NpgsqlDataSource source, bool verify)
+    {
+        if (!verify) return null;
+        var b = new NpgsqlConnectionStringBuilder(source.ConnectionString);
+        return string.IsNullOrEmpty(b.Database) ? b.Username : b.Database;   // Npgsql defaults the database to the user name
+    }
+
+    /// <summary>
+    /// False when <paramref name="connection"/> is to a database with a different <b>name</b> than this store's, so the row would land where no dispatcher of this
+    /// store looks. A best-effort guard: host and port are not compared (poolers, proxies and aliases legitimately differ), so the same name on another server
+    /// is not caught. Turn it off with <c>verifyDatabase: false</c> when the application reaches the database under a different name (for example a pooler alias).
+    /// </summary>
+    internal bool IsSameDatabase(NpgsqlConnection connection) =>
+        _database is null || string.Equals(connection.Database, _database, StringComparison.Ordinal);
 
     public async Task EnsureSchemaAsync(CancellationToken cancellationToken = default)
     {
@@ -131,22 +148,22 @@ public sealed class PostgresOutboxStore(NpgsqlDataSource dataSource, bool create
 
     public Task<bool> MarkSentAsync(OutboxEntry entry, CancellationToken cancellationToken) => ExecuteAsync("""
         UPDATE polytransit_outbox SET state = 'sent', sent_at = now(), lease_until = NULL, claim_token = NULL, last_error = NULL
-         WHERE seq = $1 AND claim_token = $2
+         WHERE seq = $1 AND claim_token = $2 AND owner = $3
         """, entry, cancellationToken);
 
     public Task<bool> MarkRetryAsync(OutboxEntry entry, TimeSpan delay, string error, CancellationToken cancellationToken) => ExecuteAsync("""
         UPDATE polytransit_outbox SET next_attempt_at = now() + $3, lease_until = NULL, claim_token = NULL, last_error = $4
-         WHERE seq = $1 AND claim_token = $2
+         WHERE seq = $1 AND claim_token = $2 AND owner = $5
         """, entry, cancellationToken, delay, Truncate(error));
 
     public Task<bool> MarkFailedAsync(OutboxEntry entry, string error, CancellationToken cancellationToken) => ExecuteAsync("""
         UPDATE polytransit_outbox SET state = 'failed', failed_at = now(), lease_until = NULL, claim_token = NULL, last_error = $3
-         WHERE seq = $1 AND claim_token = $2
+         WHERE seq = $1 AND claim_token = $2 AND owner = $4
         """, entry, cancellationToken, Truncate(error));
 
     public Task<bool> ReleaseAsync(OutboxEntry entry, bool attempted, CancellationToken cancellationToken) => ExecuteAsync("""
         UPDATE polytransit_outbox SET lease_until = NULL, claim_token = NULL, attempts = GREATEST(attempts - $3, 0)
-         WHERE seq = $1 AND claim_token = $2
+         WHERE seq = $1 AND claim_token = $2 AND owner = $4
         """, entry, cancellationToken, attempted ? 0 : 1);
 
     public async Task<int> PurgeSentAsync(TimeSpan retention, CancellationToken cancellationToken)
@@ -185,6 +202,7 @@ public sealed class PostgresOutboxStore(NpgsqlDataSource dataSource, bool create
         cmd.Parameters.AddWithValue(entry.Seq);
         cmd.Parameters.AddWithValue(entry.ClaimToken);
         foreach (var value in extra) cmd.Parameters.AddWithValue(value);
+        cmd.Parameters.AddWithValue(Scope);   // a claim can only be resolved by the scope that made it
         return await cmd.ExecuteNonQueryAsync(cancellationToken) > 0;
     }
 
