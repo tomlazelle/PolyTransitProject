@@ -18,3 +18,4 @@ export {
   type ScheduleRequest, type ScheduleResult, type RescheduleResult, type ScheduleInfo, type SchedulerCapabilities, type SchedulerOptions,
   type ScheduleOptions, type CallOptions, type ProviderFactory,
 } from "./scheduling.js";
+export { GatewayScheduleProvider, type GatewayScheduleProviderOptions } from "./scheduling-gateway.js";
