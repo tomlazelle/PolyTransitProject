@@ -27,6 +27,7 @@
     <Project Path="src/PolyTransit.Scheduling.Hangfire/PolyTransit.Scheduling.Hangfire.csproj" />
     <Project Path="src/PolyTransit.Scheduling.Quartz/PolyTransit.Scheduling.Quartz.csproj" />
     <Project Path="src/PolyTransit.Scheduling.BodyStore.FileSystem/PolyTransit.Scheduling.BodyStore.FileSystem.csproj" />
+    <Project Path="src/PolyTransit.Scheduling.BodyStore.Azure/PolyTransit.Scheduling.BodyStore.Azure.csproj" />
     <Project Path="src/PolyTransit.SchedulingGateway/PolyTransit.SchedulingGateway.csproj" />
   </Folder>
   <Folder Name="/tests/">

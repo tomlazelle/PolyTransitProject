@@ -39,6 +39,7 @@
     <ProjectReference Include="..\..\samples\Sample.Contracts\Sample.Contracts.csproj" />
     <ProjectReference Include="..\..\src\PolyTransit.Scheduling.Quartz\PolyTransit.Scheduling.Quartz.csproj" />
     <ProjectReference Include="..\..\src\PolyTransit.SchedulingGateway\PolyTransit.SchedulingGateway.csproj" />
+    <ProjectReference Include="..\..\src\PolyTransit.Scheduling.BodyStore.Azure\PolyTransit.Scheduling.BodyStore.Azure.csproj" />
   </ItemGroup>
 
 </Project>
