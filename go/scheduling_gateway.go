@@ -489,5 +489,6 @@ func init() {
 		return NewGatewayScheduleProvider(cfg)
 	}
 	RegisterProvider("gateway", factory)
-	RegisterProvider("native", factory) // PT-641: the gateway with Gateway:Backend=postgres; same client, named for configuration
+	RegisterProvider("hangfire", factory) // PT-642: the gateway with Gateway:Backend=hangfire
+	RegisterProvider("native", factory)   // PT-641: the gateway with Gateway:Backend=postgres; same client, named for configuration
 }
