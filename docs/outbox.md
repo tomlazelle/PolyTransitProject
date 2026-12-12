@@ -1,4 +1,4 @@
-# Transactional outbox (.NET, PostgreSQL)
+# Transactional outbox (.NET: PostgreSQL, SQL Server)
 
 A service that changes its database and then publishes can crash between the two, or find the broker down: the change committed and the
 message is lost. The outbox stores the message **in the same local transaction as the change**; a background dispatcher publishes
@@ -164,6 +164,23 @@ publisher confirms are the core dispatcher's, unchanged. There is deliberately *
 * **Metrics** (meter `PolyTransit.Outbox`, tag `scope`): `polytransit.outbox.published`, `.retried`, `.poisoned`, `.claims_lost`, `.round_errors`. Backlog is a query (`SELECT count(*), min(created_at) FROM polytransit_outbox WHERE owner = '<scope>' AND state = 'pending'`); alert on a growing backlog, a rising `.poisoned`, and `.round_errors`.
 * **Credentials:** use separate ones. The application's database role needs `INSERT` on the outbox table (plus its business tables); the worker's needs `SELECT, UPDATE, DELETE` on it and **no DDL** (run `outbox-postgres.sql` as a migration and use `createSchema: false`). The worker holds the broker credential for publishing. A `WriterOnly` application still starts the messaging runtime (it validates messages against their contracts and the sample configures a transport), so it needs the contract registry settings, but it never publishes through the broker.
 * **Failure behaviour:** a broker outage does not touch the application's transactions; rows wait and are published when it returns. A worker restart or absence only delays delivery. Rolled-back transactions leave no row, so nothing is ever published for them.
+
+## SQL Server provider (PT-713)
+
+```csharp
+o.UseOutbox(b => b.UseSqlServer(connectionString, createSchema: false, scope: "orders"));   // package PolyTransit.Outbox.SqlServer
+await outbox.EnqueueAsync(sqlTransaction, new OrderSubmitted(orderId, total, now));         // the same IMessageOutbox as with PostgreSQL
+```
+
+Pass the `SqlTransaction` of the connection that holds your business writes. The row is written on that connection, so it commits or rolls back with them. A transaction on a database with a different name is refused (`verifyDatabase: false` to opt out, for example behind an alias); server names are not compared, and the check needs `Initial Catalog` in the outbox connection string.
+
+* **Time is UTC.** Leases, retry times, retention and the `created_at`/`sent_at`/`failed_at` columns are all `SYSUTCDATETIME()` (`datetime2(7)`), never local time and never an application clock.
+* **Schema:** [outbox-sqlserver.sql](outbox-sqlserver.sql) is idempotent; run it as a migration and use `createSchema: false` in production (the application role then needs no DDL rights). The table is `dbo.polytransit_outbox` with an `owner` column for the scope.
+* **Claiming:** one `UPDATE ... OUTPUT` over `TOP (n) ... WITH (UPDLOCK, READPAST, ROWLOCK)` ordered by `seq`, so concurrent dispatchers skip rows another holds. Lease fencing uses the claim token, as with PostgreSQL.
+* **Ordering keys:** writers of one key serialize with a transaction-owned `sp_getapplock` (30 s timeout), so commit order equals sequence order. **Limitation:** a dispatcher round waits up to 1 second for a writer's *open* transaction that holds an earlier row of the same key, then returns nothing for that round (it retries on the next poll). Keep transactions that write ordered messages short.
+* **EF Core:** `await db.Database.BeginTransactionAsync()` then pass `(SqlTransaction)efTx.GetDbTransaction()`; the same rules as for PostgreSQL apply (same database, execution strategy if retries are enabled).
+* **Credentials:** the application needs `INSERT` on `dbo.polytransit_outbox`; a dispatcher worker needs `SELECT, UPDATE, DELETE`.
+* **Limits:** contract, endpoint and ordering key are limited to 400 characters and the scope to 200; longer values are **rejected** with `ArgumentException` (never silently cut). Leases and retry delays are clamped to about 24 days. Claims use `OUTPUT ... INTO`, so triggers on the table are tolerated.
 
 ## Not included
 
