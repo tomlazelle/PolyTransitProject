@@ -9,7 +9,7 @@ a directory or volume instead, and the engine keeps a small reference. Design: [
 | --- | --- | --- |
 | `SchedulingOptions.InlineMaxBytes` / `Scheduling:BodyStore:InlineMaxBytes` | 262144 | Envelopes larger than this go to the body store (ignored without a store). |
 | `SchedulingOptions.MaxBodyBytes` / `Scheduling:BodyStore:MaxBodyBytes` | unlimited | Largest message accepted at all, store or no store. Larger: `ScheduleBodyTooLargeException`, HTTP `413 body_too_large`. |
-| `Scheduling:BodyStore:Type` (gateway) | `inline` | `inline`, `server-storage` or `azure-blob`. |
+| `Scheduling:BodyStore:Type` (gateway) | `inline` | `inline`, `server-storage`, `azure-blob` or `aws-s3`. |
 | `Scheduling:BodyStore:Path` (gateway) | none | Directory for `server-storage`. Required for that type. |
 
 ## Server storage (a directory)
@@ -50,6 +50,31 @@ Scheduling__BodyStore__Azure__Container=polytransit-schedule-bodies
 ```
 
 Do not put an account key in a file you commit; pass the connection string as a secret, or better use the managed identity.
+
+## AWS S3 (and S3-compatible)
+
+```csharp
+services.AddAwsS3BodyStore(o =>
+{
+    o.Bucket = "my-polytransit-bodies";   // must already exist
+    o.Region = "eu-west-1";
+    o.Prefix = "polytransit/bodies/";     // optional: share a bucket
+});
+```
+
+Package `PolyTransit.Scheduling.BodyStore.Aws`. Credentials come from the standard AWS chain (environment, shared profile, IAM role, EKS IRSA / pod identity); give a key pair only for S3-compatible services. The identity needs
+`s3:PutObject`, `s3:GetObject`, `s3:DeleteObject` and `s3:ListBucket` on the bucket (and prefix). Without `s3:ListBucket` a missing object reads as 403 instead of 404, and the sweeper cannot list.
+S3 writes are atomic and reads-after-writes are strongly consistent. For an S3-compatible server (MinIO, Ceph, Cloudflare R2, ...) set `ServiceUrl` (and usually `ForcePathStyle`); then `Region` is used only as the signing region.
+With a `Prefix`, only keys under it are listed, read or removed.
+
+Gateway configuration:
+
+```
+Scheduling__BodyStore__Type=aws-s3
+Scheduling__BodyStore__Aws__Bucket=my-polytransit-bodies
+Scheduling__BodyStore__Aws__Region=eu-west-1
+# optional: Aws__Prefix, Aws__ServiceUrl, Aws__ForcePathStyle=true, Aws__AccessKey / Aws__SecretKey (pass as secrets)
+```
 
 ## Cleanup sweeper
 

@@ -1,12 +1,15 @@
 using PolyTransit.Client.Scheduling;
+using PolyTransit.Scheduling.BodyStore.Aws;
 using PolyTransit.Scheduling.BodyStore.Azure;
 using PolyTransit.Scheduling.BodyStore.FileSystem;
 
 namespace PolyTransit.SchedulingGateway;
 
 /// <summary>
-/// The <c>Scheduling:BodyStore</c> configuration (docs/scheduling-body-storage.md): <c>Type</c> is <c>inline</c> (the default: bodies stay in the scheduling
-/// engine) or <c>server-storage</c> (a directory at <c>Path</c>), or <c>azure-blob</c> (<c>Azure:ConnectionString</c> or <c>Azure:ServiceUri</c>, <c>Azure:Container</c>); <c>InlineMaxBytes</c> and <c>MaxBodyBytes</c> tune the thresholds; <c>Sweeper:Enabled</c> (with optional <c>Interval</c> and <c>MinAge</c>) runs the cleanup sweeper in the gateway.
+/// The <c>Scheduling:BodyStore</c> configuration (docs/scheduling-body-storage.md). <c>Type</c> is <c>inline</c> (the default: bodies stay in the scheduling
+/// engine), <c>server-storage</c> (<c>Path</c>), <c>azure-blob</c> (<c>Azure:ConnectionString</c> or <c>Azure:ServiceUri</c>, <c>Azure:Container</c>) or
+/// <c>aws-s3</c> (<c>Aws:Bucket</c>, <c>Aws:Region</c>, <c>Aws:Prefix</c>, ...). <c>InlineMaxBytes</c> and <c>MaxBodyBytes</c> tune the thresholds;
+/// <c>Sweeper:Enabled</c> (with optional <c>Interval</c>, <c>MinAge</c>, <c>UnknownMinAge</c>) runs the cleanup sweeper in the gateway.
 /// </summary>
 internal static class BodyStorage
 {
@@ -35,8 +38,23 @@ internal static class BodyStorage
                     if (bool.TryParse(section["Azure:CreateContainerIfMissing"], out var create)) o.CreateContainerIfMissing = create;
                 });
                 break;
+            case AwsS3BodyStore.TypeName:
+                if (string.IsNullOrWhiteSpace(section["Aws:Bucket"])) throw new InvalidOperationException("Scheduling:BodyStore:Aws:Bucket is not set.");
+                if (!string.IsNullOrWhiteSpace(section["Aws:ServiceUrl"]) && !(Uri.TryCreate(section["Aws:ServiceUrl"], UriKind.Absolute, out var s3Uri) && s3Uri.Scheme is "http" or "https"))
+                    throw new InvalidOperationException("Scheduling:BodyStore:Aws:ServiceUrl must be an absolute http(s) URL.");
+                services.AddAwsS3BodyStore(o =>
+                {
+                    o.Bucket = section["Aws:Bucket"]!;
+                    o.Prefix = section["Aws:Prefix"] ?? "";
+                    o.Region = section["Aws:Region"];
+                    if (!string.IsNullOrWhiteSpace(section["Aws:ServiceUrl"])) o.ServiceUrl = new Uri(section["Aws:ServiceUrl"]!);
+                    o.ForcePathStyle = bool.TryParse(section["Aws:ForcePathStyle"], out var path) && path;
+                    o.AccessKey = section["Aws:AccessKey"];
+                    o.SecretKey = section["Aws:SecretKey"];
+                });
+                break;
             default:
-                throw new InvalidOperationException($"Scheduling:BodyStore:Type is '{section["Type"]}'. Use 'inline', 'server-storage' or 'azure-blob' ('aws-s3' is not available yet).");
+                throw new InvalidOperationException($"Scheduling:BodyStore:Type is '{section["Type"]}'. Use 'inline', 'server-storage', 'azure-blob' or 'aws-s3'.");
         }
         var sweepRaw = section["Sweeper:Enabled"];
         if (!string.IsNullOrWhiteSpace(sweepRaw) && !bool.TryParse(sweepRaw, out _))
