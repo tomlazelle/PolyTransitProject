@@ -277,6 +277,14 @@ public class SchedulingGatewayAuthTests(TestRegistry registry, RabbitMqFixture r
         Assert.Contains("Scheduling:BodyStore:Path", noPath.Message);
         var unknown = await Assert.ThrowsAsync<InvalidOperationException>(() => GatewayInstance.StartAsync("postgres", connection, registry, rabbit, extra: new() { ["Scheduling:BodyStore:Type"] = "carrier-pigeon" }));
         Assert.Contains("Scheduling:BodyStore:Type", unknown.Message);
+        var noCredentials = await Assert.ThrowsAsync<InvalidOperationException>(() => GatewayInstance.StartAsync("postgres", connection, registry, rabbit, extra: new() { ["Scheduling:BodyStore:Type"] = "azure-blob" }));
+        Assert.Contains("ConnectionString or ServiceUri", noCredentials.Message);
+        var both = await Assert.ThrowsAsync<InvalidOperationException>(() => GatewayInstance.StartAsync("postgres", connection, registry, rabbit, extra: new()
+            { ["Scheduling:BodyStore:Type"] = "azure-blob", ["Scheduling:BodyStore:Azure:ConnectionString"] = "UseDevelopmentStorage=true", ["Scheduling:BodyStore:Azure:ServiceUri"] = "https://a.blob.core.windows.net" }));
+        Assert.Contains("exactly one", both.Message);
+        var plainHttp = await Assert.ThrowsAsync<InvalidOperationException>(() => GatewayInstance.StartAsync("postgres", connection, registry, rabbit, extra: new()
+            { ["Scheduling:BodyStore:Type"] = "azure-blob", ["Scheduling:BodyStore:Azure:ServiceUri"] = "http://a.blob.core.windows.net" }));
+        Assert.Contains("https", plainHttp.Message);
     }
 
     [Fact]

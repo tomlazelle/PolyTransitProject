@@ -1,11 +1,12 @@
 using PolyTransit.Client.Scheduling;
+using PolyTransit.Scheduling.BodyStore.Azure;
 using PolyTransit.Scheduling.BodyStore.FileSystem;
 
 namespace PolyTransit.SchedulingGateway;
 
 /// <summary>
 /// The <c>Scheduling:BodyStore</c> configuration (docs/scheduling-body-storage.md): <c>Type</c> is <c>inline</c> (the default: bodies stay in the scheduling
-/// engine) or <c>server-storage</c> (a directory at <c>Path</c>); <c>InlineMaxBytes</c> and <c>MaxBodyBytes</c> tune the thresholds; <c>Sweeper:Enabled</c> (with optional <c>Interval</c> and <c>MinAge</c>) runs the cleanup sweeper in the gateway.
+/// engine) or <c>server-storage</c> (a directory at <c>Path</c>), or <c>azure-blob</c> (<c>Azure:ConnectionString</c> or <c>Azure:ServiceUri</c>, <c>Azure:Container</c>); <c>InlineMaxBytes</c> and <c>MaxBodyBytes</c> tune the thresholds; <c>Sweeper:Enabled</c> (with optional <c>Interval</c> and <c>MinAge</c>) runs the cleanup sweeper in the gateway.
 /// </summary>
 internal static class BodyStorage
 {
@@ -19,8 +20,23 @@ internal static class BodyStorage
             case FileSystemBodyStore.TypeName:
                 services.AddFileSystemBodyStore(o => o.Path = section["Path"] ?? "");
                 break;
+            case AzureBlobBodyStore.TypeName:
+                var azureConnection = section["Azure:ConnectionString"];
+                var azureUri = section["Azure:ServiceUri"];
+                if (string.IsNullOrWhiteSpace(azureConnection) == string.IsNullOrWhiteSpace(azureUri))
+                    throw new InvalidOperationException("Scheduling:BodyStore:Azure needs exactly one of ConnectionString or ServiceUri.");
+                services.AddAzureBlobBodyStore(o =>
+                {
+                    o.ConnectionString = section["Azure:ConnectionString"];
+                    if (!string.IsNullOrWhiteSpace(section["Azure:ServiceUri"]))
+                        o.ServiceUri = Uri.TryCreate(section["Azure:ServiceUri"], UriKind.Absolute, out var uri) && uri.Scheme == Uri.UriSchemeHttps
+                            ? uri : throw new InvalidOperationException("Scheduling:BodyStore:Azure:ServiceUri must be an absolute https URL.");
+                    if (!string.IsNullOrWhiteSpace(section["Azure:Container"])) o.Container = section["Azure:Container"]!;
+                    if (bool.TryParse(section["Azure:CreateContainerIfMissing"], out var create)) o.CreateContainerIfMissing = create;
+                });
+                break;
             default:
-                throw new InvalidOperationException($"Scheduling:BodyStore:Type is '{section["Type"]}'. Use 'inline' or 'server-storage' (other stores are not available in this build).");
+                throw new InvalidOperationException($"Scheduling:BodyStore:Type is '{section["Type"]}'. Use 'inline', 'server-storage' or 'azure-blob' ('aws-s3' is not available yet).");
         }
         var sweepRaw = section["Sweeper:Enabled"];
         if (!string.IsNullOrWhiteSpace(sweepRaw) && !bool.TryParse(sweepRaw, out _))

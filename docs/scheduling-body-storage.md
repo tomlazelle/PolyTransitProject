@@ -9,7 +9,7 @@ a directory or volume instead, and the engine keeps a small reference. Design: [
 | --- | --- | --- |
 | `SchedulingOptions.InlineMaxBytes` / `Scheduling:BodyStore:InlineMaxBytes` | 262144 | Envelopes larger than this go to the body store (ignored without a store). |
 | `SchedulingOptions.MaxBodyBytes` / `Scheduling:BodyStore:MaxBodyBytes` | unlimited | Largest message accepted at all, store or no store. Larger: `ScheduleBodyTooLargeException`, HTTP `413 body_too_large`. |
-| `Scheduling:BodyStore:Type` (gateway) | `inline` | `inline` or `server-storage`. |
+| `Scheduling:BodyStore:Type` (gateway) | `inline` | `inline`, `server-storage` or `azure-blob`. |
 | `Scheduling:BodyStore:Path` (gateway) | none | Directory for `server-storage`. Required for that type. |
 
 ## Server storage (a directory)
@@ -25,6 +25,31 @@ writable layer is lost on restart, and a schedule whose body is gone fails at it
 
 The gateway reads the same settings from configuration, for example `Scheduling__BodyStore__Type=server-storage`, `Scheduling__BodyStore__Path=/data/bodies`
 and a volume mounted at `/data/bodies`. Each gateway request is also limited by `Gateway__MaxBodyBytes` (1 MiB by default): raise it if requests may be larger.
+
+## Azure Blob Storage
+
+```csharp
+services.AddAzureBlobBodyStore(o =>
+{
+    o.ServiceUri = new Uri("https://myaccount.blob.core.windows.net");   // managed identity / workload identity / developer sign-in
+    o.Container = "polytransit-schedule-bodies";
+});
+```
+
+Package `PolyTransit.Scheduling.BodyStore.Azure`. Authenticate with `ServiceUri` (uses `DefaultAzureCredential`, preferred) or a `ConnectionString` (also the Azurite emulator string for local development). The identity needs
+**Storage Blob Data Contributor** on the container (read, write, delete, list). With `CreateContainerIfMissing` (default) the container is created on first write, which also needs permission to create containers;
+set it to `false` when the container is provisioned for you. Blob uploads are atomic, so a reader sees a whole body or none. Use a container only PolyTransit writes to: the sweeper treats keys it did not write as foreign and leaves them alone, but an unrelated container is still not a good home.
+
+Gateway configuration:
+
+```
+Scheduling__BodyStore__Type=azure-blob
+Scheduling__BodyStore__Azure__ServiceUri=https://myaccount.blob.core.windows.net
+Scheduling__BodyStore__Azure__Container=polytransit-schedule-bodies
+# or Scheduling__BodyStore__Azure__ConnectionString=... ; Scheduling__BodyStore__Azure__CreateContainerIfMissing=false
+```
+
+Do not put an account key in a file you commit; pass the connection string as a secret, or better use the managed identity.
 
 ## Cleanup sweeper
 

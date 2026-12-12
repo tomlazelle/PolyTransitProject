@@ -26,7 +26,7 @@ transactional, but a large body bloats the engine's tables, its job-data limits 
    dispatch: a crash after the broker confirm redelivers (at-least-once) and needs the body again.
 6. **Every process that dispatches needs the same store**, as well as every process that schedules (scheduler worker, Hangfire server, Quartz node, gateway).
 7. **Stores.** This step ships `server-storage` (`PolyTransit.Scheduling.BodyStore.FileSystem`: a directory or mounted volume, temp-file + flush + atomic rename,
-   keys escaped so none can leave the directory). Azure Blob, AWS S3, orphan sweeping, health checks and metrics follow as separate steps of PT-650.
+   keys escaped so none can leave the directory). Azure Blob (below), AWS S3, health checks and metrics follow as separate steps of PT-650.
 
 ## Cleanup (step 2)
 
@@ -35,6 +35,12 @@ transactional, but a large body bloats the engine's tables, its job-data limits 
 9. **Cancel deletes at once** (best effort). **The sweeper** (`ScheduledBodySweeper`, opt-in) removes a body when its schedule is dispatched or cancelled, or unknown to the
    engine, and only if the body is older than `MinAge`; it never touches keys it cannot parse, nor bodies of scheduled, dispatching or failed schedules. Dispatch itself
    never deletes, so an at-least-once redelivery can still read the body.
+
+## Azure Blob (step 3)
+
+10. **`azure-blob`** (`PolyTransit.Scheduling.BodyStore.Azure`): one block blob per body in a container, named by the key. Blob upload is atomic and overwriting is safe, deleting a missing blob
+    is a no-op, and a missing container reads as empty (and is created on first write unless disabled). Authentication is `DefaultAzureCredential` on `ServiceUri` or a connection string.
+    All stores share one contract test suite (`BodyStoreContractTests`: round trip, replace, 6 MiB and empty bodies, delete, list, concurrent writes), run against Azurite.
 
 ## Consequences
 
