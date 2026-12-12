@@ -449,7 +449,7 @@ func TestSchedulerOverTheGatewayProviderNeedsNoLocalSchemaWhenUnvalidated(t *tes
 }
 
 func TestGatewayProvidersAreRegisteredByName(t *testing.T) {
-	for _, name := range []string{"gateway", "native", "hangfire"} {
+	for _, name := range []string{"gateway", "native", "hangfire", "quartz"} {
 		p, err := CreateProvider(name, map[string]any{"baseUrl": "http://localhost:1"})
 		if err != nil {
 			t.Fatal(err)
