@@ -90,6 +90,74 @@ public class OutboxTests(PostgresFixture pg)
     }
 
     [Fact]
+    public async Task Stores_with_different_scopes_in_one_database_never_see_each_others_rows()
+    {
+        var a = new PostgresOutboxStore(Source(), scope: "scope-a-" + Guid.NewGuid().ToString("N")[..8]);
+        var b = new PostgresOutboxStore(Source(), scope: "scope-b-" + Guid.NewGuid().ToString("N")[..8]);
+        var ea = Entry(key: "same-key"); var eb = Entry(key: "same-key");
+        await InsertAsync(a, ea);
+        await InsertAsync(b, eb);
+
+        var claimA = Assert.Single(await a.ClaimAsync(10, TimeSpan.FromMinutes(1), default));
+        var claimB = Assert.Single(await b.ClaimAsync(10, TimeSpan.FromMinutes(1), default));   // the same ordering key in another scope does not block it
+        Assert.Equal(ea.MessageId, claimA.MessageId);
+        Assert.Equal(eb.MessageId, claimB.MessageId);
+
+        await a.MarkFailedAsync(claimA, "poison", default);
+        Assert.False(await b.RequeueFailedAsync(ea.MessageId, default));     // another scope cannot requeue or discard it
+        Assert.False(await b.DiscardFailedAsync(ea.MessageId, default));
+        Assert.Equal("failed", await StateAsync(ea.MessageId));
+        Assert.True(await a.RequeueFailedAsync(ea.MessageId, default));
+
+        await b.MarkSentAsync(claimB, default);
+        Assert.Equal(0, await a.PurgeSentAsync(TimeSpan.Zero, default));
+        Assert.Equal(1, await b.PurgeSentAsync(TimeSpan.Zero, default));
+    }
+
+    [Fact]
+    public async Task The_writer_joins_an_npgsql_transaction_and_rejects_anything_else()
+    {
+        var store = NewStore();
+        var writer = new PostgresOutboxWriter(store);
+        Assert.Equal("postgres", writer.Provider);
+        Assert.False(writer.CanJoin("not a transaction"));
+        await Assert.ThrowsAsync<OutboxTransactionMismatchException>(() => writer.WriteAsync(new object(), Entry(), default));
+        var entry = Entry();
+        await using (var conn = await Source().OpenConnectionAsync())
+        {
+            await using var tx = await conn.BeginTransactionAsync();
+            Assert.True(writer.CanJoin(tx));
+            await writer.WriteAsync(tx, entry, default);
+            await tx.RollbackAsync();
+        }
+        Assert.Null(await StateAsync(entry.MessageId));
+    }
+
+    [Fact]
+    public async Task An_outbox_table_from_before_scopes_is_upgraded_and_keeps_its_rows()
+    {
+        var schema = "old_" + Guid.NewGuid().ToString("N")[..8];
+        await using (var setup = Source().CreateCommand($"CREATE SCHEMA {schema}")) await setup.ExecuteNonQueryAsync();
+        await using var source = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(pg.ConnectionString) { SearchPath = schema }.ConnectionString);
+        var id = Guid.NewGuid();
+        await using (var old = source.CreateCommand("""
+            CREATE TABLE polytransit_outbox (seq bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, message_id uuid NOT NULL UNIQUE, contract text NOT NULL, endpoint text,
+              ordering_key text, headers jsonb NOT NULL, body text NOT NULL, state text NOT NULL DEFAULT 'pending' CHECK (state IN ('pending','sent','failed')),
+              attempts integer NOT NULL DEFAULT 0, next_attempt_at timestamptz NOT NULL DEFAULT now(), lease_until timestamptz, claim_token text, last_error text,
+              created_at timestamptz NOT NULL DEFAULT now(), sent_at timestamptz, failed_at timestamptz);
+            CREATE INDEX polytransit_outbox_pending_idx ON polytransit_outbox (next_attempt_at, seq) WHERE state = 'pending';
+            """)) await old.ExecuteNonQueryAsync();
+        await using (var row = source.CreateCommand("INSERT INTO polytransit_outbox (message_id, contract, headers, body) VALUES ($1, 'c', '{}', '{}')")) { row.Parameters.AddWithValue(id); await row.ExecuteNonQueryAsync(); }
+
+        var store = new PostgresOutboxStore(source);
+        await store.EnsureSchemaAsync();
+        await new PostgresOutboxStore(NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(pg.ConnectionString) { SearchPath = schema }.ConnectionString)).EnsureSchemaAsync();   // idempotent
+
+        var claimed = Assert.Single(await store.ClaimAsync(10, TimeSpan.FromMinutes(1), default));   // the old row belongs to the default scope
+        Assert.Equal(id, claimed.MessageId);
+    }
+
+    [Fact]
     public void The_embedded_schema_matches_the_shared_schema_file()
     {
         string Normalize(string s) => string.Join('\n', s.Split('\n').Where(l => !l.TrimStart().StartsWith("--")).Select(l => l.Trim()).Where(l => l.Length > 0));
@@ -427,6 +495,29 @@ public class OutboxEndToEndTests(TestRegistry registry, RabbitMqFixture rabbit, 
         var got = consumer.Received.Messages.Single(m => m.Message.OrderId == committed.OrderId);
         Assert.Equal("order-1", got.CorrelationId);
         Assert.Equal(producer.Name, got.Source);
+    }
+
+    [Fact]
+    public async Task The_storage_neutral_IMessageOutbox_delivers_through_the_postgres_provider_and_rejects_foreign_transactions()
+    {
+        await using var consumer = await TestApp.StartAsync(registry, _rabbit, "consumer", o => o.AddConsumer<OrderSubmitted, RecordingOrderConsumer>());
+        await using var producer = await TestApp.StartAsync(registry, _rabbit, "producer", o =>
+        {
+            o.AddPublisher<OrderSubmitted>();
+            o.UseOutboxPostgres(_pg.ConnectionString, x => x.PollInterval = TimeSpan.FromMilliseconds(100), scope: "neutral-" + Guid.NewGuid().ToString("N")[..8]);
+        });
+        var outbox = producer.Services.GetRequiredService<IMessageOutbox>();
+        var source = NpgsqlDataSource.Create(_pg.ConnectionString);
+        var order = new OrderSubmitted(Guid.NewGuid(), 30m, DateTimeOffset.UtcNow);
+
+        await Assert.ThrowsAsync<OutboxTransactionMismatchException>(() => outbox.EnqueueAsync("not a transaction", order));
+        await using (var conn = await source.OpenConnectionAsync())
+        {
+            await using var tx = await conn.BeginTransactionAsync();
+            await outbox.EnqueueAsync(tx, order);
+            await tx.CommitAsync();
+        }
+        Assert.True(await UntilAsync(() => consumer.Received.Messages.Any(m => m.Message.OrderId == order.OrderId), TimeSpan.FromSeconds(20)));
     }
 
     [Fact]

@@ -75,6 +75,23 @@ due times, so application hosts need no synchronised clocks.
 
 Choose `Lease` well above the broker confirm timeout: a publish that outlives its lease can be published twice. Options are validated at startup (`MaxAttempts` ≥ 1, `Lease` > 0, `BatchSize` ≥ 1). Concurrent first-use schema creation is serialized with an advisory lock; production deployments should still run the SQL as a migration and pass `createSchema: false`. The table grows while the broker is down.
 
+## Storage-neutral API and other databases (PT-710)
+
+Application code can depend on `IMessageOutbox` instead of a database-specific type ([ADR 014](adr/014-outbox-storage-providers.md)):
+
+```csharp
+await outbox.EnqueueAsync(tx, new OrderSubmitted(orderId, total, now));   // tx is the provider's own transaction object
+```
+
+`tx` is whatever the configured provider joins (for PostgreSQL an `NpgsqlTransaction`). Any other object throws `OutboxTransactionMismatchException` before
+anything is written. `IPostgresOutbox` still works and takes an `NpgsqlTransaction` directly; migration is optional.
+
+* **Storage is not transport.** The provider stores prepared messages; the dispatcher publishes them through the messaging transport.
+* **Provider registration:** `UseOutboxPostgres(...)` wraps `UseOutbox(b => b.UseProvider(store, writer))`. One provider per application; a missing or second provider, or a writer and store on different scopes, fails at startup. Without `UseOutbox` no outbox code runs and no database is needed.
+* **Scope:** pass `scope:` to `UseOutboxPostgres` when several applications share one database. Each dispatcher then claims only its own messages and ordering keys do not interact across scopes. The default scope (`""`) is the old behaviour. Upgrading adds an `owner` column to `polytransit_outbox` automatically (or run the `ALTER` in [outbox-postgres.sql](outbox-postgres.sql) as your migration); existing rows belong to the default scope, so keep the default for a database that already holds messages, or move them with `UPDATE polytransit_outbox SET owner = '<scope>'`.
+* **Guarantees and limits** (atomicity only within one local transaction, at-least-once, no distributed transactions, per-provider ordering and locking) are specified in the ADR; providers must document anything weaker.
+* **Writing a provider:** implement `IOutboxWriter` and `IOutboxStore` with the same `Scope`; the unit-test `FakeOutbox` is a reference, and the shared conformance suite arrives with PT-716.
+
 ## Not included
 
 Exactly-once publishing, a global order, LISTEN/NOTIFY wake-ups (the dispatcher polls every `PollInterval`, default 1 s, and runs back-to-back while there is work),

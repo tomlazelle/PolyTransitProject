@@ -9,8 +9,10 @@ namespace PolyTransit.Outbox.Postgres;
 /// The outbox table in PostgreSQL (schema: docs/outbox-postgres.sql). The database clock decides leases and due times, so dispatcher hosts need no
 /// synchronized clocks. Rows are claimed with <c>FOR UPDATE SKIP LOCKED</c>, so any number of dispatchers can run.
 /// </summary>
-public sealed class PostgresOutboxStore(NpgsqlDataSource dataSource, bool createSchema = true) : IOutboxStore
+public sealed class PostgresOutboxStore(NpgsqlDataSource dataSource, bool createSchema = true, string scope = OutboxScopes.Default) : IOutboxStore
 {
+    public string Scope { get; } = scope ?? throw new ArgumentNullException(nameof(scope));
+
     public const string Schema = """
         CREATE TABLE IF NOT EXISTS polytransit_outbox (
             seq             bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -28,10 +30,18 @@ public sealed class PostgresOutboxStore(NpgsqlDataSource dataSource, bool create
             last_error      text,
             created_at      timestamptz NOT NULL DEFAULT now(),
             sent_at         timestamptz,
-            failed_at       timestamptz
+            failed_at       timestamptz,
+            owner           text        NOT NULL DEFAULT ''
         );
-        CREATE INDEX IF NOT EXISTS polytransit_outbox_pending_idx ON polytransit_outbox (next_attempt_at, seq) WHERE state = 'pending';
-        CREATE INDEX IF NOT EXISTS polytransit_outbox_key_idx ON polytransit_outbox (ordering_key, seq) WHERE ordering_key IS NOT NULL AND state <> 'sent';
+        DO $$ BEGIN
+            IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('polytransit_outbox') AND attname = 'owner' AND NOT attisdropped) THEN
+                ALTER TABLE polytransit_outbox ADD COLUMN owner text NOT NULL DEFAULT '';
+                DROP INDEX IF EXISTS polytransit_outbox_pending_idx;
+                DROP INDEX IF EXISTS polytransit_outbox_key_idx;
+            END IF;
+        END $$;
+        CREATE INDEX IF NOT EXISTS polytransit_outbox_pending_owner_idx ON polytransit_outbox (owner, next_attempt_at, seq) WHERE state = 'pending';
+        CREATE INDEX IF NOT EXISTS polytransit_outbox_key_owner_idx ON polytransit_outbox (owner, ordering_key, seq) WHERE ordering_key IS NOT NULL AND state <> 'sent';
         CREATE INDEX IF NOT EXISTS polytransit_outbox_sent_idx ON polytransit_outbox (sent_at) WHERE state = 'sent';
         """;
 
@@ -66,12 +76,12 @@ public sealed class PostgresOutboxStore(NpgsqlDataSource dataSource, bool create
         {
             // seq is assigned at insert, not commit: serialize writers of one key until commit so commit order equals seq order.
             await using var lockCmd = new NpgsqlCommand("SELECT pg_advisory_xact_lock(hashtextextended($1, 1))", transaction.Connection, transaction);
-            lockCmd.Parameters.AddWithValue(entry.OrderingKey);
+            lockCmd.Parameters.AddWithValue(Scope.Length == 0 ? entry.OrderingKey : Scope + "\u0001" + entry.OrderingKey);   // the default scope keeps the pre-scope lock key (rolling upgrades)
             await lockCmd.ExecuteNonQueryAsync(cancellationToken);
         }
         await using var cmd = new NpgsqlCommand("""
-            INSERT INTO polytransit_outbox (message_id, contract, endpoint, ordering_key, headers, body)
-            VALUES ($1, $2, $3, $4, $5, $6)
+            INSERT INTO polytransit_outbox (message_id, contract, endpoint, ordering_key, headers, body, owner)
+            VALUES ($1, $2, $3, $4, $5, $6, $7)
             """, transaction.Connection, transaction);
         cmd.Parameters.AddWithValue(entry.MessageId);
         cmd.Parameters.AddWithValue(entry.Contract);
@@ -79,6 +89,7 @@ public sealed class PostgresOutboxStore(NpgsqlDataSource dataSource, bool create
         cmd.Parameters.Add(new NpgsqlParameter { Value = (object?)entry.OrderingKey ?? DBNull.Value, NpgsqlDbType = NpgsqlDbType.Text });
         cmd.Parameters.Add(new NpgsqlParameter { Value = JsonSerializer.Serialize(entry.Headers), NpgsqlDbType = NpgsqlDbType.Jsonb });
         cmd.Parameters.AddWithValue(entry.Body);
+        cmd.Parameters.AddWithValue(Scope);
         await cmd.ExecuteNonQueryAsync(cancellationToken);
     }
 
@@ -90,10 +101,10 @@ public sealed class PostgresOutboxStore(NpgsqlDataSource dataSource, bool create
         await using var cmd = dataSource.CreateCommand("""
             WITH due AS (
                 SELECT o.seq FROM polytransit_outbox o
-                 WHERE o.state = 'pending' AND o.next_attempt_at <= now() AND (o.lease_until IS NULL OR o.lease_until < now())
+                 WHERE o.owner = $4 AND o.state = 'pending' AND o.next_attempt_at <= now() AND (o.lease_until IS NULL OR o.lease_until < now())
                    AND (o.ordering_key IS NULL OR NOT EXISTS (
                         SELECT 1 FROM polytransit_outbox p
-                         WHERE p.ordering_key = o.ordering_key AND p.seq < o.seq AND p.state <> 'sent'))
+                         WHERE p.owner = o.owner AND p.ordering_key = o.ordering_key AND p.seq < o.seq AND p.state <> 'sent'))
                  ORDER BY o.seq LIMIT $1
                  FOR UPDATE OF o SKIP LOCKED)
             UPDATE polytransit_outbox o
@@ -104,6 +115,7 @@ public sealed class PostgresOutboxStore(NpgsqlDataSource dataSource, bool create
         cmd.Parameters.AddWithValue(batchSize);
         cmd.Parameters.AddWithValue(lease);
         cmd.Parameters.AddWithValue(token);
+        cmd.Parameters.AddWithValue(Scope);
         var rows = new List<OutboxEntry>();
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
@@ -140,8 +152,9 @@ public sealed class PostgresOutboxStore(NpgsqlDataSource dataSource, bool create
     public async Task<int> PurgeSentAsync(TimeSpan retention, CancellationToken cancellationToken)
     {
         await EnsureSchemaAsync(cancellationToken);
-        await using var cmd = dataSource.CreateCommand("DELETE FROM polytransit_outbox WHERE state = 'sent' AND sent_at < now() - $1");
+        await using var cmd = dataSource.CreateCommand("DELETE FROM polytransit_outbox WHERE owner = $2 AND state = 'sent' AND sent_at < now() - $1");
         cmd.Parameters.AddWithValue(retention);
+        cmd.Parameters.AddWithValue(Scope);
         return await cmd.ExecuteNonQueryAsync(cancellationToken);
     }
 
@@ -150,17 +163,19 @@ public sealed class PostgresOutboxStore(NpgsqlDataSource dataSource, bool create
         await EnsureSchemaAsync(cancellationToken);
         await using var cmd = dataSource.CreateCommand("""
             UPDATE polytransit_outbox SET state = 'pending', attempts = 0, next_attempt_at = now(), failed_at = NULL, last_error = NULL
-             WHERE message_id = $1 AND state = 'failed'
+             WHERE owner = $2 AND message_id = $1 AND state = 'failed'
             """);
         cmd.Parameters.AddWithValue(messageId);
+        cmd.Parameters.AddWithValue(Scope);
         return await cmd.ExecuteNonQueryAsync(cancellationToken) > 0;
     }
 
     public async Task<bool> DiscardFailedAsync(Guid messageId, CancellationToken cancellationToken)
     {
         await EnsureSchemaAsync(cancellationToken);
-        await using var cmd = dataSource.CreateCommand("DELETE FROM polytransit_outbox WHERE message_id = $1 AND state = 'failed'");
+        await using var cmd = dataSource.CreateCommand("DELETE FROM polytransit_outbox WHERE owner = $2 AND message_id = $1 AND state = 'failed'");
         cmd.Parameters.AddWithValue(messageId);
+        cmd.Parameters.AddWithValue(Scope);
         return await cmd.ExecuteNonQueryAsync(cancellationToken) > 0;
     }
 

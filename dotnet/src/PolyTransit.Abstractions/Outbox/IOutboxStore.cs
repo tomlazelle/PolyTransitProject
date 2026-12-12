@@ -29,6 +29,12 @@ public sealed record NewOutboxEntry(
 public interface IOutboxStore
 {
     /// <summary>
+    /// The logical outbox this store serves (<see cref="OutboxScopes"/>). Every operation sees only rows written with the same scope, so two applications
+    /// sharing a database never claim, purge, requeue or discard each other's messages. Must equal the paired <see cref="IOutboxWriter.Scope"/>.
+    /// </summary>
+    string Scope => OutboxScopes.Default;
+
+    /// <summary>
     /// Claims up to <paramref name="batchSize"/> due rows for <paramref name="lease"/>, in sequence order, counting an attempt on each. A row whose ordering key
     /// has an earlier row that is still pending or failed is not returned.
     /// </summary>
