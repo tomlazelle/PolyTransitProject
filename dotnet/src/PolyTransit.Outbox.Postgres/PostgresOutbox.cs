@@ -5,17 +5,6 @@ using PolyTransit.Publishing;
 
 namespace PolyTransit.Outbox.Postgres;
 
-/// <summary>Per-message options for writing to the outbox.</summary>
-public sealed class OutboxEnqueueOptions
-{
-    /// <summary>Messages with the same key are published one at a time in the order they were written (docs/outbox.md). Null: no ordering.</summary>
-    public string? OrderingKey { get; init; }
-
-    public string? CorrelationId { get; init; }
-
-    public string? CausationId { get; init; }
-}
-
 /// <summary>
 /// Writes messages to the outbox inside <b>your</b> database transaction (docs/outbox.md). The message is validated against its contract
 /// now, so a bad message fails the business transaction instead of failing later in the background.
