@@ -90,7 +90,7 @@ anything is written. `IPostgresOutbox` still works and takes an `NpgsqlTransacti
 * **Provider registration:** `UsePostgres(...)` (and the older `UseOutboxPostgres(...)`) wraps `UseOutbox(b => b.UseProvider(store, writer))`. One provider per application; a missing or second provider, or a writer and store on different scopes, fails at startup. Without `UseOutbox` no outbox code runs and no database is needed.
 * **Scope:** pass `scope:` to `UsePostgres` (or `UseOutboxPostgres`) when several applications share one database. Each dispatcher then claims only its own messages and ordering keys do not interact across scopes. The default scope (`""`) is the old behaviour. Upgrading adds an `owner` column to `polytransit_outbox` automatically (or run the `ALTER` in [outbox-postgres.sql](outbox-postgres.sql) as your migration); existing rows belong to the default scope, so keep the default for a database that already holds messages, or move them with `UPDATE polytransit_outbox SET owner = '<scope>'`.
 * **Guarantees and limits** (atomicity only within one local transaction, at-least-once, no distributed transactions, per-provider ordering and locking) are specified in the ADR; providers must document anything weaker.
-* **Writing a provider:** implement `IOutboxWriter` and `IOutboxStore` with the same `Scope`; the unit-test `FakeOutbox` is a reference, and the shared conformance suite arrives with PT-716.
+* **Writing a provider:** implement `IOutboxWriter` and `IOutboxStore` with the same `Scope`; the unit-test `FakeOutbox` is a reference, and every provider must pass the shared [conformance suite](outbox-provider-conformance.md).
 
 ## PostgreSQL: registration, schema and migrations (PT-711)
 
@@ -111,7 +111,7 @@ existing applications and there is no removal date.
 
 **Data source.** The outbox keeps its own data source registration, so an `NpgsqlDataSource` the application registered elsewhere is never substituted for the one you pass here.
 
-**Same transaction, same database.** The outbox row is written on the connection of the `NpgsqlTransaction` you pass, so it commits or rolls back with your business rows. Use a data source that points at the business database; a transaction on another database is a different transactional resource and gives no atomicity.
+**Same transaction, same database.** The outbox row is written on the connection of the `NpgsqlTransaction` you pass, so it commits or rolls back with your business rows. Use a data source that points at the business database; a transaction on another database is a different transactional resource and gives no atomicity. As a guard, a transaction whose database **name** differs from the outbox's is refused with `OutboxTransactionMismatchException` (host and port are not compared, so the same name on another server is not caught). If your application legitimately reaches the database under a different name, such as a pooler alias, pass `verifyDatabase: false` to `UsePostgres`.
 
 **Raw Npgsql:**
 

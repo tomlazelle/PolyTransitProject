@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- PT-716: the reusable outbox storage-provider conformance suite. Not a test project itself: a provider's test project references it and subclasses
+       OutboxProviderConformanceTests, supplying a harness for its database. See docs/outbox-provider-conformance.md. -->
+  <PropertyGroup>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>false</IsTestProject>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="xunit" Version="2.9.3" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="Xunit" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\PolyTransit.Client\PolyTransit.Client.csproj" />
+    <ProjectReference Include="..\..\src\PolyTransit.Abstractions\PolyTransit.Abstractions.csproj" />
+  </ItemGroup>
+
+</Project>
