@@ -285,6 +285,8 @@ public class SchedulingGatewayAuthTests(TestRegistry registry, RabbitMqFixture r
         var plainHttp = await Assert.ThrowsAsync<InvalidOperationException>(() => GatewayInstance.StartAsync("postgres", connection, registry, rabbit, extra: new()
             { ["Scheduling:BodyStore:Type"] = "azure-blob", ["Scheduling:BodyStore:Azure:ServiceUri"] = "http://a.blob.core.windows.net" }));
         Assert.Contains("https", plainHttp.Message);
+        var noBucket = await Assert.ThrowsAsync<InvalidOperationException>(() => GatewayInstance.StartAsync("postgres", connection, registry, rabbit, extra: new() { ["Scheduling:BodyStore:Type"] = "aws-s3" }));
+        Assert.Contains("Aws:Bucket", noBucket.Message);
     }
 
     [Fact]

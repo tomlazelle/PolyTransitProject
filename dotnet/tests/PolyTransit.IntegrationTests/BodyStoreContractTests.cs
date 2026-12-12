@@ -1,6 +1,7 @@
 using DotNet.Testcontainers.Builders;
 using DotNet.Testcontainers.Containers;
 using PolyTransit.Scheduling;
+using PolyTransit.Scheduling.BodyStore.Aws;
 using PolyTransit.Scheduling.BodyStore.Azure;
 using PolyTransit.Scheduling.BodyStore.FileSystem;
 
@@ -138,4 +139,90 @@ public sealed class AzureBlobBodyStoreContractTests(AzuriteFixture azurite) : Bo
     [Fact]
     public void Credentials_are_required() =>
         Assert.Throws<InvalidOperationException>(() => new AzureBlobBodyStore(new AzureBlobBodyStoreOptions()));
+}
+
+/// <summary>A Scality CloudServer container (a real S3-compatible server, not a mock) with a fixed key pair.</summary>
+public sealed class S3Fixture : IAsyncLifetime
+{
+    public const string AccessKey = "test-access-key", SecretKey = "test-secret-key";
+    private readonly IContainer _container = new ContainerBuilder("zenko/cloudserver@sha256:b53e57829cf7df357323e60a19c9f98d2218f1b7ccb1d7cea5761a5a227a9ee3")
+        .WithEnvironment("SCALITY_ACCESS_KEY_ID", AccessKey).WithEnvironment("SCALITY_SECRET_ACCESS_KEY", SecretKey)
+        .WithEnvironment("REMOTE_MANAGEMENT_DISABLE", "1")
+        .WithPortBinding(8000, true)
+        .WithWaitStrategy(Wait.ForUnixContainer().UntilHttpRequestIsSucceeded(r => r.ForPort(8000).ForPath("/").ForStatusCodeMatching(c => (int)c < 500)))
+        .Build();
+
+    public Uri ServiceUrl => new($"http://{_container.Hostname}:{_container.GetMappedPublicPort(8000)}");
+
+    public async Task<AwsS3BodyStoreOptions> NewBucketAsync(string prefix = "")
+    {
+        var options = new AwsS3BodyStoreOptions
+        {
+            Bucket = "bodies-" + Guid.NewGuid().ToString("N")[..12], Prefix = prefix, ServiceUrl = ServiceUrl, ForcePathStyle = true,
+            Region = "us-east-1", AccessKey = AccessKey, SecretKey = SecretKey,
+        };
+        using var admin = new Amazon.S3.AmazonS3Client(new Amazon.Runtime.BasicAWSCredentials(AccessKey, SecretKey),
+            new Amazon.S3.AmazonS3Config
+            {
+                ServiceURL = ServiceUrl.ToString(), ForcePathStyle = true,
+                RequestChecksumCalculation = Amazon.Runtime.RequestChecksumCalculation.WHEN_REQUIRED, ResponseChecksumValidation = Amazon.Runtime.ResponseChecksumValidation.WHEN_REQUIRED,
+            });
+        await admin.PutBucketAsync(options.Bucket);
+        return options;
+    }
+
+    public Task InitializeAsync() => _container.StartAsync();
+    public Task DisposeAsync() => _container.DisposeAsync().AsTask();
+}
+
+public sealed class AwsS3BodyStoreContractTests(S3Fixture s3) : BodyStoreContractTests, IClassFixture<S3Fixture>
+{
+    protected override IScheduledBodyStore NewStore() => new AwsS3BodyStore(s3.NewBucketAsync().GetAwaiter().GetResult());
+
+    [Fact]
+    public async Task A_prefix_scopes_the_store_to_its_own_keys()
+    {
+        var options = await s3.NewBucketAsync("polytransit/bodies/");
+        var scoped = new AwsS3BodyStore(options);
+        var whole = new AwsS3BodyStore(new AwsS3BodyStoreOptions
+        {
+            Bucket = options.Bucket, ServiceUrl = options.ServiceUrl, ForcePathStyle = true, Region = "us-east-1", AccessKey = S3Fixture.AccessKey, SecretKey = S3Fixture.SecretKey,
+        });
+        await whole.WriteAsync("foreign-object", new byte[] { 1 }, default);
+        await scoped.WriteAsync("mine", new byte[] { 2 }, default);
+
+        var listed = new List<string>();
+        await foreach (var b in scoped.ListAsync(default)) listed.Add(b.Key);
+        Assert.Equal(new[] { "mine" }, listed);
+        Assert.Equal(new byte[] { 2 }, await whole.ReadAsync("polytransit/bodies/mine", default));
+    }
+
+    [Fact]
+    public async Task A_prefix_without_a_slash_does_not_match_a_sibling_prefix_and_a_missing_bucket_is_an_error()
+    {
+        var options = await s3.NewBucketAsync("app/bodies");
+        var scoped = new AwsS3BodyStore(options);
+        var sibling = new AwsS3BodyStore(await WithPrefix(options, "app/bodies-archive/"));
+        await sibling.WriteAsync("report", new byte[] { 1 }, default);
+        await scoped.WriteAsync("mine", new byte[] { 2 }, default);
+
+        var listed = new List<string>();
+        await foreach (var b in scoped.ListAsync(default)) listed.Add(b.Key);
+        Assert.Equal(new[] { "mine" }, listed);
+
+        var missing = new AwsS3BodyStore(await WithPrefix(options, "", "no-such-bucket-" + Guid.NewGuid().ToString("N")[..8]));
+        await Assert.ThrowsAsync<Amazon.S3.AmazonS3Exception>(() => missing.ReadAsync("k", default));
+    }
+
+    private static Task<AwsS3BodyStoreOptions> WithPrefix(AwsS3BodyStoreOptions o, string prefix, string? bucket = null) => Task.FromResult(new AwsS3BodyStoreOptions
+    {
+        Bucket = bucket ?? o.Bucket, Prefix = prefix, ServiceUrl = o.ServiceUrl, ForcePathStyle = true, Region = o.Region, AccessKey = o.AccessKey, SecretKey = o.SecretKey,
+    });
+
+    [Fact]
+    public void A_bucket_and_a_complete_key_pair_are_required()
+    {
+        Assert.Throws<InvalidOperationException>(() => new AwsS3BodyStore(new AwsS3BodyStoreOptions()));
+        Assert.Throws<InvalidOperationException>(() => new AwsS3BodyStore(new AwsS3BodyStoreOptions { Bucket = "b", AccessKey = "only-one" }));
+    }
 }
