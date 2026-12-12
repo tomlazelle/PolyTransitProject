@@ -43,7 +43,7 @@ public static class MessagingOptionsExtensions
     {
         outbox.Services.TryAddSingleton(sp => new PostgresOutboxStore(sp.GetRequiredKeyedService<NpgsqlDataSource>(DataSourceKey), createSchema, scope, verifyDatabase));
         outbox.UseProvider(sp => sp.GetRequiredService<PostgresOutboxStore>(), sp => new PostgresOutboxWriter(sp.GetRequiredService<PostgresOutboxStore>()));
-        outbox.Services.TryAddSingleton<IPostgresOutbox, PostgresOutbox>();
+        if (outbox.Options.Mode != OutboxMode.DispatcherOnly) outbox.Services.TryAddSingleton<IPostgresOutbox, PostgresOutbox>();   // a worker has no message types to write
         return outbox;
     }
 

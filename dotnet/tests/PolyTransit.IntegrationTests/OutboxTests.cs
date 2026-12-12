@@ -671,4 +671,114 @@ public class OutboxEndToEndTests(TestRegistry registry, RabbitMqFixture rabbit, 
 
         Assert.True(await UntilAsync(() => consumer.Received.Messages.Any(m => m.Message.OrderId == order.OrderId), TimeSpan.FromSeconds(60)));
     }
+
+    // ---- Separate dispatcher worker (PT-712) ----
+
+    private static string NewScope() => "worker-" + Guid.NewGuid().ToString("N")[..8];
+
+    private Task<TestApp> StartWriterAsync(string scope) => TestApp.StartAsync(registry, _rabbit, "writer", o =>
+    {
+        o.AddPublisher<OrderSubmitted>();
+        o.UseOutbox(b => b.UsePostgres(_pg.ConnectionString, scope: scope), x => x.Mode = OutboxMode.WriterOnly);
+    });
+
+    /// <summary>A dispatcher-only worker: it declares no message types and has no access to the application's process, only to its outbox database.</summary>
+    private Task<TestApp> StartWorkerAsync(string scope, string? name = null, Action<OutboxOptions>? tune = null) => TestApp.StartAsync(registry, _rabbit, "worker", o =>
+        o.UseOutbox(b => b.UsePostgres(_pg.ConnectionString, createSchema: false, scope: scope), x =>
+        {
+            x.Mode = OutboxMode.DispatcherOnly;
+            x.PollInterval = TimeSpan.FromMilliseconds(100);
+            x.RetryInitialDelay = TimeSpan.FromMilliseconds(200);
+            x.RetryMaxDelay = TimeSpan.FromSeconds(1);
+            x.MaxAttempts = 100;
+            tune?.Invoke(x);
+        }), name: name);
+
+    private static async Task CommitAsync(TestApp writer, string connectionString, OrderSubmitted order, bool commit = true)
+    {
+        await using var conn = await NpgsqlDataSource.Create(connectionString).OpenConnectionAsync();
+        await using var tx = await conn.BeginTransactionAsync();
+        await writer.Services.GetRequiredService<IMessageOutbox>().EnqueueAsync(tx, order);
+        if (commit) await tx.CommitAsync(); else await tx.RollbackAsync();
+    }
+
+    [Fact]
+    public async Task A_writer_only_application_commits_and_an_independent_worker_delivers_after_commit_and_never_after_a_rollback()
+    {
+        var scope = NewScope();
+        await using var consumer = await TestApp.StartAsync(registry, _rabbit, "consumer", o => o.AddConsumer<OrderSubmitted, RecordingOrderConsumer>());
+        await using var writer = await StartWriterAsync(scope);
+        Assert.DoesNotContain(writer.Services.GetServices<Microsoft.Extensions.Hosting.IHostedService>(), h => h is OutboxDispatcher);   // the application runs no dispatcher
+        var committed = new OrderSubmitted(Guid.NewGuid(), 10m, DateTimeOffset.UtcNow);
+        var rolledBack = new OrderSubmitted(Guid.NewGuid(), 20m, DateTimeOffset.UtcNow);
+        await CommitAsync(writer, _pg.ConnectionString, committed);
+        await CommitAsync(writer, _pg.ConnectionString, rolledBack, commit: false);
+
+        await Task.Delay(1500);
+        Assert.DoesNotContain(consumer.Received.Messages, m => m.Message.OrderId == committed.OrderId);   // nothing publishes without the worker
+
+        await using var worker = await StartWorkerAsync(scope);
+        Assert.Null(worker.Services.GetService<IMessageOutbox>());       // a worker has no write API
+        Assert.True(await UntilAsync(() => consumer.Received.Messages.Any(m => m.Message.OrderId == committed.OrderId), TimeSpan.FromSeconds(30)));
+        await Task.Delay(500);
+        Assert.DoesNotContain(consumer.Received.Messages, m => m.Message.OrderId == rolledBack.OrderId);
+        Assert.Single(consumer.Received.Messages, m => m.Message.OrderId == committed.OrderId);
+    }
+
+    [Fact]
+    public async Task A_worker_that_is_restarted_and_a_broker_outage_lose_no_records()
+    {
+        var scope = NewScope();
+        await using var consumer = await TestApp.StartAsync(registry, _rabbit, "consumer", o => o.AddConsumer<OrderSubmitted, RecordingOrderConsumer>());
+        await using var writer = await StartWriterAsync(scope);
+        var first = new OrderSubmitted(Guid.NewGuid(), 1m, DateTimeOffset.UtcNow);
+        var second = new OrderSubmitted(Guid.NewGuid(), 2m, DateTimeOffset.UtcNow);
+        var third = new OrderSubmitted(Guid.NewGuid(), 3m, DateTimeOffset.UtcNow);
+
+        var worker = await StartWorkerAsync(scope);
+        await CommitAsync(writer, _pg.ConnectionString, first);
+        Assert.True(await UntilAsync(() => consumer.Received.Messages.Any(m => m.Message.OrderId == first.OrderId), TimeSpan.FromSeconds(30)));
+        await worker.DisposeAsync();                                           // the worker goes away; the application keeps committing
+        await CommitAsync(writer, _pg.ConnectionString, second);
+        await Task.Delay(1000);
+        Assert.DoesNotContain(consumer.Received.Messages, m => m.Message.OrderId == second.OrderId);
+
+        await using var restarted = await StartWorkerAsync(scope, tune: x => { });
+        Assert.True(await UntilAsync(() => consumer.Received.Messages.Any(m => m.Message.OrderId == second.OrderId), TimeSpan.FromSeconds(30)));
+
+        await _rabbit.PauseAsync();                                           // broker outage while a record is committed
+        try
+        {
+            await CommitAsync(writer, _pg.ConnectionString, third);
+            await Task.Delay(3000);
+            Assert.DoesNotContain(consumer.Received.Messages, m => m.Message.OrderId == third.OrderId);
+        }
+        finally { await _rabbit.UnpauseAsync(); }
+        Assert.True(await UntilAsync(() => consumer.Received.Messages.Any(m => m.Message.OrderId == third.OrderId), TimeSpan.FromSeconds(60)));
+        Assert.Single(consumer.Received.Messages, m => m.Message.OrderId == first.OrderId);   // and nothing was delivered twice along the way
+    }
+
+    [Fact]
+    public async Task A_worker_delivers_only_its_own_scope_and_two_workers_of_one_scope_deliver_each_message_once()
+    {
+        var scopeA = NewScope();
+        var scopeB = NewScope();
+        await using var consumer = await TestApp.StartAsync(registry, _rabbit, "consumer", o => o.AddConsumer<OrderSubmitted, RecordingOrderConsumer>());
+        await using var writerA = await StartWriterAsync(scopeA);
+        await using var writerB = await StartWriterAsync(scopeB);
+        var orders = Enumerable.Range(0, 20).Select(i => new OrderSubmitted(Guid.NewGuid(), i, DateTimeOffset.UtcNow)).ToArray();
+        var foreign = new OrderSubmitted(Guid.NewGuid(), 99m, DateTimeOffset.UtcNow);
+        foreach (var o in orders) await CommitAsync(writerA, _pg.ConnectionString, o);
+        await CommitAsync(writerB, _pg.ConnectionString, foreign);
+
+        await using var worker1 = await StartWorkerAsync(scopeA);
+        await using var worker2 = await StartWorkerAsync(scopeA);
+        Assert.True(await UntilAsync(() => orders.All(o => consumer.Received.Messages.Any(m => m.Message.OrderId == o.OrderId)), TimeSpan.FromSeconds(60)));
+        await Task.Delay(1500);
+        foreach (var o in orders) Assert.Single(consumer.Received.Messages, m => m.Message.OrderId == o.OrderId);   // claims never overlapped
+        Assert.DoesNotContain(consumer.Received.Messages, m => m.Message.OrderId == foreign.OrderId);               // scope B is untouched
+
+        await using var workerB = await StartWorkerAsync(scopeB);
+        Assert.True(await UntilAsync(() => consumer.Received.Messages.Any(m => m.Message.OrderId == foreign.OrderId), TimeSpan.FromSeconds(30)));
+    }
 }

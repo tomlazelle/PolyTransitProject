@@ -12,6 +12,7 @@ public sealed class OutboxBatchPublisher(
     IOutboxStore store, IMessageTransport transport, OutboxOptions options, ILogger<OutboxBatchPublisher> logger)
 {
     private readonly RetrySchedule _schedule = Build(options);
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> _routes = new();
 
     private static RetrySchedule Build(OutboxOptions options)
     {
@@ -47,7 +48,7 @@ public sealed class OutboxBatchPublisher(
                 {
                     // Claimed too often without ever recording a result: a crash loop. Do not publish it again.
                     var error = $"Claimed {entry.Attempts} times without a recorded result (more than {options.MaxAttempts}).";
-                    Recorded(entry, await store.MarkFailedAsync(entry, error, CancellationToken.None));
+                    if (Recorded(entry, await store.MarkFailedAsync(entry, error, CancellationToken.None))) OutboxTelemetry.Poisoned.Add(1, Scope);
                     logger.LogError("Outbox message {MessageId} ({Contract}) is poison after {Attempts} claims", entry.MessageId, entry.Contract, entry.Attempts);
                     if (entry.OrderingKey is not null) blockedKeys.Add(entry.OrderingKey);
                     continue;
@@ -55,6 +56,12 @@ public sealed class OutboxBatchPublisher(
 
                 try
                 {
+                    // A dispatcher-only worker never declared this event type: make sure its route exists (idempotent), as the scheduler worker does.
+                    if (entry.Endpoint is null && transport is IEventRouteTransport routes && !_routes.ContainsKey(entry.Contract))
+                    {
+                        await routes.EnsureEventRouteAsync(entry.Contract, cancellationToken);
+                        _routes[entry.Contract] = true;   // idempotent on the transport, but not worth its shared publish lock on every row
+                    }
                     var body = System.Text.Encoding.UTF8.GetBytes(entry.Body);
                     await transport.PublishAsync(new OutboundTransportMessage(entry.Contract, body, entry.Headers, entry.Endpoint), cancellationToken);
                 }
@@ -81,6 +88,7 @@ public sealed class OutboxBatchPublisher(
                     next++;   // this row's claim is left to expire; the rest of the batch is released below
                     throw;
                 }
+                OutboxTelemetry.Published.Add(1, Scope);
                 Recorded(entry, recorded);
                 logger.LogInformation("Outbox: published message {MessageId} ({Contract}) on attempt {Attempt}", entry.MessageId, entry.Contract, entry.Attempts);
             }
@@ -94,11 +102,18 @@ public sealed class OutboxBatchPublisher(
         return true;
     }
 
-    private void Recorded(OutboxEntry entry, bool stillHeld)
+    private KeyValuePair<string, object?> Scope => new("scope", store.Scope);
+
+    /// <summary>Logs and counts a lost claim; returns whether this dispatcher still held the row (so its result counts).</summary>
+    private bool Recorded(OutboxEntry entry, bool stillHeld)
     {
         if (!stillHeld)
+        {
+            OutboxTelemetry.ClaimsLost.Add(1, Scope);
             logger.LogWarning("Outbox message {MessageId} ({Contract}): the claim was lost before the result was recorded (the lease expired); another dispatcher may have published it too",
                 entry.MessageId, entry.Contract);
+        }
+        return stillHeld;
     }
 
     private async Task RecordFailureAsync(OutboxEntry entry, Exception ex)
@@ -106,12 +121,12 @@ public sealed class OutboxBatchPublisher(
         var error = $"{ex.GetType().Name}: {ex.Message}";
         if (entry.Attempts >= options.MaxAttempts)
         {
-            Recorded(entry, await store.MarkFailedAsync(entry, error, CancellationToken.None));
+            if (Recorded(entry, await store.MarkFailedAsync(entry, error, CancellationToken.None))) OutboxTelemetry.Poisoned.Add(1, Scope);
             logger.LogError(ex, "Outbox message {MessageId} ({Contract}) is poison after {Attempts} attempts", entry.MessageId, entry.Contract, entry.Attempts);
             return;
         }
         var delay = TimeSpan.FromMilliseconds(_schedule.DelayMs(entry.Attempts));
-        Recorded(entry, await store.MarkRetryAsync(entry, delay, error, CancellationToken.None));
+        if (Recorded(entry, await store.MarkRetryAsync(entry, delay, error, CancellationToken.None))) OutboxTelemetry.Retried.Add(1, Scope);
         logger.LogWarning(ex, "Outbox message {MessageId} ({Contract}) failed on attempt {Attempt} of {Max}; retrying in {Delay}",
             entry.MessageId, entry.Contract, entry.Attempts, options.MaxAttempts, delay);
     }
