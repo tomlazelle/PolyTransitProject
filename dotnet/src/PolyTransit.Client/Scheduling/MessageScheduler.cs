@@ -18,7 +18,8 @@ public sealed class MessageScheduler(
     IScheduleProvider provider,
     SchedulingOptions schedulingOptions,
     ILogger<MessageScheduler> logger,
-    TimeProvider? timeProvider = null) : IMessageScheduler, IRawMessageScheduler
+    TimeProvider? timeProvider = null,
+    IScheduledBodyStore? bodyStore = null) : IMessageScheduler, IRawMessageScheduler
 {
     private readonly TimeProvider _time = timeProvider ?? TimeProvider.System;
 
@@ -107,13 +108,31 @@ public sealed class MessageScheduler(
     private async Task<ScheduleResult> SubmitAsync(
         ScheduleKind kind, PreparedMessage prepared, string? endpoint, DateTimeOffset dueAtUtc, string? key, string? owner, CancellationToken cancellationToken)
     {
+        if (prepared.Body.Length > schedulingOptions.MaxBodyBytes) throw new ScheduleBodyTooLargeException(prepared.Body.Length, schedulingOptions.MaxBodyBytes);
         var (contract, version, fingerprint) = Describe(prepared, kind, dueAtUtc);
+        var id = ScheduleId.New();
+
+        // A large body goes to the body store first and only a reference is scheduled, so a schedule never points at a body that was not written.
+        var stored = bodyStore is not null && prepared.Body.Length > schedulingOptions.InlineMaxBytes;
+        var body = prepared.Body;
+        if (stored)
+        {
+            await bodyStore!.WriteAsync(id.Value, prepared.Body, cancellationToken);
+            body = ScheduledBodyReference.Create(bodyStore.Type, id.Value, prepared.Body);
+        }
 
         var submission = new ScheduleSubmission(
-            ScheduleId.New(), kind, contract, version, endpoint, dueAtUtc, prepared.MessageId, prepared.Body, prepared.Headers,
+            id, kind, contract, version, endpoint, dueAtUtc, prepared.MessageId, body, prepared.Headers,
             _time.GetUtcNow(), key, fingerprint, owner);
 
-        var result = await provider.CreateAsync(submission, cancellationToken);
+        ScheduleResult result;
+        try { result = await provider.CreateAsync(submission, cancellationToken); }
+        catch (Exception ex) when (stored && ex is ScheduleConflictException or SchedulerCapabilityException)
+        {
+            await TryDeleteAsync(id.Value);   // definitely not scheduled; any other failure may have been applied, so the body is kept
+            throw;
+        }
+        if (stored && result.Outcome != CreateOutcome.Created) await TryDeleteAsync(id.Value);   // the existing schedule has its own body
         if (result.Outcome == CreateOutcome.Created)
             logger.LogInformation("Scheduled {Kind} {Contract} as {ScheduleId} for {DueAtUtc:O} (provider {Provider})",
                 kind, contract, result.Id, result.DueAtUtc, Capabilities.Provider);
@@ -121,6 +140,12 @@ public sealed class MessageScheduler(
             logger.LogInformation("Schedule {ScheduleId} already existed for this idempotency key; nothing new was scheduled ({Kind} {Contract}, provider {Provider})",
                 result.Id, kind, contract, Capabilities.Provider);
         return result;
+    }
+
+    private async Task TryDeleteAsync(string key)
+    {
+        try { await bodyStore!.DeleteAsync(key, CancellationToken.None); }
+        catch (Exception ex) { logger.LogWarning(ex, "Could not remove the unused scheduled body {Key} from the body store; it is an orphan", key); }
     }
 
     /// <summary>The fingerprint covers what the caller asked for; message id and timestamp differ per attempt, so they are excluded.</summary>

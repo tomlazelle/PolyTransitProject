@@ -260,6 +260,26 @@ public class SchedulingGatewayAuthTests(TestRegistry registry, RabbitMqFixture r
     }
 
     [Fact]
+    public async Task A_message_over_the_scheduling_body_limit_is_413_and_server_storage_needs_a_path()
+    {
+        var connection = await IsolatedDatabase.CreateConnectionStringAsync(pg.ConnectionString);
+        await using var gateway = await GatewayInstance.StartAsync("postgres", connection, registry, rabbit, dispatch: false, extra: new() { ["Scheduling:BodyStore:MaxBodyBytes"] = "120" });
+        var body = new
+        {
+            kind = "event", contract = "orders.order-submitted", contractVersion = "1.0", dueAtUtc = SchedulingConformance.Instant(DateTimeOffset.UtcNow.AddHours(1)),
+            payload = new { orderId = Guid.NewGuid(), total = 1, submittedAt = "2030-01-01T00:00:00Z" },
+        };
+        using var response = await gateway.Client.SendAsync(gateway.Request(HttpMethod.Post, "/v1/schedules", GatewayInstance.Token(), body));
+        Assert.Equal(HttpStatusCode.RequestEntityTooLarge, response.StatusCode);
+        Assert.Equal("body_too_large", (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("code").GetString());
+
+        var noPath = await Assert.ThrowsAsync<InvalidOperationException>(() => GatewayInstance.StartAsync("postgres", connection, registry, rabbit, extra: new() { ["Scheduling:BodyStore:Type"] = "server-storage" }));
+        Assert.Contains("Scheduling:BodyStore:Path", noPath.Message);
+        var unknown = await Assert.ThrowsAsync<InvalidOperationException>(() => GatewayInstance.StartAsync("postgres", connection, registry, rabbit, extra: new() { ["Scheduling:BodyStore:Type"] = "carrier-pigeon" }));
+        Assert.Contains("Scheduling:BodyStore:Type", unknown.Message);
+    }
+
+    [Fact]
     public async Task The_gateway_refuses_to_start_without_an_explicit_backend_auth_mode_and_contracts()
     {
         var connection = await IsolatedDatabase.CreateConnectionStringAsync(pg.ConnectionString);

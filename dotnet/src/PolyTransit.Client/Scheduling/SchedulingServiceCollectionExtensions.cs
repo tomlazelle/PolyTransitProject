@@ -28,6 +28,18 @@ public static class SchedulingServiceCollectionExtensions
         return services.AddCore(configure);
     }
 
+    /// <summary>
+    /// Keeps large scheduled bodies in <paramref name="storeFactory"/>'s store instead of the scheduling engine (see <see cref="SchedulingOptions.InlineMaxBytes"/>).
+    /// Register it in every process that schedules <i>and</i> every process that dispatches (scheduler worker, Hangfire server, Quartz node).
+    /// </summary>
+    public static IServiceCollection AddScheduledBodyStore(this IServiceCollection services, Func<IServiceProvider, IScheduledBodyStore> storeFactory)
+    {
+        ArgumentNullException.ThrowIfNull(storeFactory);
+        services.RemoveAll<IScheduledBodyStore>();
+        services.AddSingleton(storeFactory);
+        return services;
+    }
+
     private static IServiceCollection AddCore(this IServiceCollection services, Action<SchedulingOptions>? configure)
     {
         var options = new SchedulingOptions();
@@ -39,7 +51,7 @@ public static class SchedulingServiceCollectionExtensions
         services.RemoveAll<IRawMessageScheduler>();
         services.AddSingleton(sp => new MessageScheduler(
             sp.GetRequiredService<MessagePublisher>(), sp.GetRequiredService<IScheduleProvider>(), sp.GetRequiredService<SchedulingOptions>(),
-            sp.GetRequiredService<Microsoft.Extensions.Logging.ILogger<MessageScheduler>>(), sp.GetService<TimeProvider>()));
+            sp.GetRequiredService<Microsoft.Extensions.Logging.ILogger<MessageScheduler>>(), sp.GetService<TimeProvider>(), sp.GetService<IScheduledBodyStore>()));
         services.AddSingleton<IMessageScheduler>(sp => sp.GetRequiredService<MessageScheduler>());
         services.AddSingleton<IRawMessageScheduler>(sp => sp.GetRequiredService<MessageScheduler>());
         return services;

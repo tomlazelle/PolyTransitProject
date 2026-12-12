@@ -1,0 +1,33 @@
+# Scheduled message body storage
+
+By default a scheduled message is stored whole in the scheduling engine (native PostgreSQL, Hangfire or Quartz). With a **body store** a large message is kept in
+a directory or volume instead, and the engine keeps a small reference. Design: [ADR 013](adr/013-scheduled-body-storage.md).
+
+## Settings
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `SchedulingOptions.InlineMaxBytes` / `Scheduling:BodyStore:InlineMaxBytes` | 262144 | Envelopes larger than this go to the body store (ignored without a store). |
+| `SchedulingOptions.MaxBodyBytes` / `Scheduling:BodyStore:MaxBodyBytes` | unlimited | Largest message accepted at all, store or no store. Larger: `ScheduleBodyTooLargeException`, HTTP `413 body_too_large`. |
+| `Scheduling:BodyStore:Type` (gateway) | `inline` | `inline` or `server-storage`. |
+| `Scheduling:BodyStore:Path` (gateway) | none | Directory for `server-storage`. Required for that type. |
+
+## Server storage (a directory)
+
+```csharp
+services.AddFileSystemBodyStore(o => o.Path = "/var/lib/polytransit/bodies");   // package PolyTransit.Scheduling.BodyStore.FileSystem
+services.AddPostgresScheduling(connection, configureScheduling: o => o.InlineMaxBytes = 64 * 1024);
+```
+
+Register the **same store in every process that schedules and every process that dispatches** (your service, `Scheduler.Worker`, the Hangfire server, the Quartz
+node, the gateway). The directory must be durable and shared by all of them: a mounted volume, a network share, or a persistent volume claim. A container's
+writable layer is lost on restart, and a schedule whose body is gone fails at its due time (the dispatch error names the missing body).
+
+The gateway reads the same settings from configuration, for example `Scheduling__BodyStore__Type=server-storage`, `Scheduling__BodyStore__Path=/data/bodies`
+and a volume mounted at `/data/bodies`. Each gateway request is also limited by `Gateway__MaxBodyBytes` (1 MiB by default): raise it if requests may be larger.
+
+## Behaviour to know
+
+- A body is written before its schedule exists. An idempotent replay or a conflict removes the extra body; a creation that failed in an unknown way keeps it (it may have been applied).
+- Bodies are kept after dispatch (a redelivery needs them). Cleanup of finished and orphaned bodies is not yet automatic.
+- Dispatch checks the stored size and SHA-256; a body that was changed or truncated is never published.

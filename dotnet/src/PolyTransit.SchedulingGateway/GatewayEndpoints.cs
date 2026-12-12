@@ -158,6 +158,7 @@ public static partial class GatewayEndpoints
                 errors = ex.Errors.Select(e => new { path = e.Path, message = e.Message }),
             }, Json, statusCode: 422);
         }
+        catch (ScheduleBodyTooLargeException) { return Problem(413, "body_too_large", "The scheduled message is larger than the configured maximum body size."); }
         catch (ScheduleConflictException) { return Problem(409, "idempotency_conflict", "This idempotency key was already used with different content."); }
         catch (SchedulerCapabilityException ex) { return Problem(501, "unsupported", $"The configured scheduler does not support {ex.Capability}."); }
         catch (OperationCanceledException) when (http.RequestAborted.IsCancellationRequested) { return Problem(499, "cancelled", "The request was cancelled."); }

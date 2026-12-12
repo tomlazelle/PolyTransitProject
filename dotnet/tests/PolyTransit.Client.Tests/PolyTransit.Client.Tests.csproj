@@ -29,6 +29,7 @@
     <ProjectReference Include="..\..\src\PolyTransit.Abstractions\PolyTransit.Abstractions.csproj" />
     <ProjectReference Include="..\..\src\PolyTransit.ContractRegistry.Client\PolyTransit.ContractRegistry.Client.csproj" />
     <ProjectReference Include="..\..\src\PolyTransit.RabbitMQ\PolyTransit.RabbitMQ.csproj" />
+    <ProjectReference Include="..\..\src\PolyTransit.Scheduling.BodyStore.FileSystem\PolyTransit.Scheduling.BodyStore.FileSystem.csproj" />
   </ItemGroup>
 
 </Project>
