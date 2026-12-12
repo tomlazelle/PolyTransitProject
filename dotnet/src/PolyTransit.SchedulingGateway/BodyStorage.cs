@@ -13,7 +13,7 @@ namespace PolyTransit.SchedulingGateway;
 /// </summary>
 internal static class BodyStorage
 {
-    public static Action<SchedulingOptions> Configure(IServiceCollection services, IConfiguration configuration)
+    public static (Action<SchedulingOptions> Configure, bool HasStore) Configure(IServiceCollection services, IConfiguration configuration)
     {
         var section = configuration.GetSection("Scheduling:BodyStore");
         var type = (section["Type"] ?? "inline").Trim().ToLowerInvariant();
@@ -74,11 +74,11 @@ internal static class BodyStorage
         }
         var inlineMax = Positive(section, "InlineMaxBytes");
         var max = Positive(section, "MaxBodyBytes");
-        return o =>
+        return (o =>
         {
             if (inlineMax is { } i) o.InlineMaxBytes = (int)Math.Min(i, int.MaxValue);
             if (max is { } m) o.MaxBodyBytes = m;
-        };
+        }, type != "inline");
     }
 
     private static TimeSpan? Span(IConfigurationSection section, string key)

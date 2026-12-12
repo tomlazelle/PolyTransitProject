@@ -290,6 +290,31 @@ public class SchedulingGatewayAuthTests(TestRegistry registry, RabbitMqFixture r
     }
 
     [Fact]
+    public async Task A_configured_body_store_is_part_of_gateway_readiness()
+    {
+        var connection = await IsolatedDatabase.CreateConnectionStringAsync(pg.ConnectionString);
+        var dir = Path.Combine(Path.GetTempPath(), "pt-gw-bodies-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            await using (var healthy = await GatewayInstance.StartAsync("postgres", connection, registry, rabbit, extra: new() { ["Scheduling:BodyStore:Type"] = "server-storage", ["Scheduling:BodyStore:Path"] = dir }))
+            {
+                using var ok = await healthy.Client.GetAsync("/health/ready");
+                Assert.Equal(HttpStatusCode.OK, ok.StatusCode);
+            }
+
+            if (OperatingSystem.IsWindows() || Environment.UserName == "root") return;   // a read-only directory cannot stop root or be set the same way on Windows
+            File.SetUnixFileMode(dir, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+            await using var broken = await GatewayInstance.StartAsync("postgres", connection, registry, rabbit, extra: new() { ["Scheduling:BodyStore:Type"] = "server-storage", ["Scheduling:BodyStore:Path"] = dir });
+            using var down = await broken.Client.GetAsync("/health/ready");
+            Assert.Equal(HttpStatusCode.ServiceUnavailable, down.StatusCode);
+        }
+        finally
+        {
+            if (Directory.Exists(dir)) { if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(dir, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute); Directory.Delete(dir, true); }
+        }
+    }
+
+    [Fact]
     public async Task The_gateway_refuses_to_start_without_an_explicit_backend_auth_mode_and_contracts()
     {
         var connection = await IsolatedDatabase.CreateConnectionStringAsync(pg.ConnectionString);
