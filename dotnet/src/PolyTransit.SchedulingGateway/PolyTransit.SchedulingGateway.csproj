@@ -14,6 +14,7 @@
     <ProjectReference Include="..\PolyTransit.Scheduling.Postgres\PolyTransit.Scheduling.Postgres.csproj" />
     <ProjectReference Include="..\PolyTransit.Scheduling.Hangfire\PolyTransit.Scheduling.Hangfire.csproj" />
     <ProjectReference Include="..\PolyTransit.Scheduling.Quartz\PolyTransit.Scheduling.Quartz.csproj" />
+    <ProjectReference Include="..\PolyTransit.Scheduling.BodyStore.FileSystem\PolyTransit.Scheduling.BodyStore.FileSystem.csproj" />
   </ItemGroup>
 
   <ItemGroup>

@@ -31,15 +31,17 @@ public static class GatewayApp
         foreach (var contract in gateway.Contracts) options.AddDynamicContract(contract.Name, contract.Version);
     });
 
+        var configureScheduling = BodyStorage.Configure(builder.Services, builder.Configuration);
+
         switch (gateway.Backend)
         {
             case GatewayBackend.Postgres:
-                builder.Services.AddPostgresScheduling(gateway.ConnectionString, runWorker: gateway.Dispatch);
+                builder.Services.AddPostgresScheduling(gateway.ConnectionString, configureScheduling: configureScheduling, runWorker: gateway.Dispatch);
                 break;
             case GatewayBackend.Hangfire:
                 builder.Services.AddHangfire(config => config.UsePostgreSqlStorage(storage => storage.UseNpgsqlConnection(gateway.ConnectionString)));
                 if (gateway.Dispatch) builder.Services.AddHangfireServer(o => o.SchedulePollingInterval = TimeSpan.FromSeconds(1));
-                builder.Services.AddHangfireScheduling();
+                builder.Services.AddHangfireScheduling(configureScheduling: configureScheduling);
                 break;
             case GatewayBackend.Quartz:
                 builder.Services.AddQuartz(q =>
@@ -55,7 +57,7 @@ public static class GatewayApp
                     });
                 });
                 if (gateway.Dispatch) builder.Services.AddQuartzHostedService(o => o.WaitForJobsToComplete = true);
-                builder.Services.AddQuartzScheduling();
+                builder.Services.AddQuartzScheduling(configureScheduling: configureScheduling);
                 break;
         }
 

@@ -3,6 +3,7 @@ using PolyTransit.Client.Configuration;
 using PolyTransit.Consumers;
 using PolyTransit.Publishing;
 using PolyTransit.Scheduling;
+using PolyTransit.Scheduling.BodyStore.FileSystem;
 using PolyTransit.Scheduling.Postgres;
 using Sample.Contracts;
 
@@ -68,6 +69,47 @@ public class SchedulerEndToEndTests(TestRegistry registry, RabbitMqFixture rabbi
         Assert.Equal("order-42", received.CorrelationId);
         Assert.Equal(scheduling.Name, received.Source);
         Assert.True(await UntilAsync(() => scheduler.GetStatusAsync(result.Id).Result?.Status == ScheduleStatus.Dispatched, TimeSpan.FromSeconds(10)));
+    }
+
+    [Fact]
+    public async Task A_large_body_is_kept_in_server_storage_and_still_reaches_the_consumer_intact()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "pt-bodies-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            await using var consumer = await TestApp.StartAsync(registry, rabbit, "consumer", o => o.AddConsumer<OrderSubmitted, RecordingOrderConsumer>());
+            var connection = await IsolatedDatabase.CreateConnectionStringAsync(pg.ConnectionString);
+            await using var scheduling = await TestApp.StartAsync(registry, rabbit, "scheduler", o =>
+            {
+                o.AddPublisher<OrderSubmitted>();
+                o.ConfigureServices(s =>
+                {
+                    s.AddFileSystemBodyStore(x => x.Path = dir);
+                    s.AddPostgresScheduling(connection, configureScheduling: x => x.InlineMaxBytes = 16, runWorker: false);   // every message counts as large
+                });
+            });
+            await using var worker = await TestApp.StartAsync(registry, rabbit, "worker", o => o.ConfigureServices(s =>
+            {
+                s.AddFileSystemBodyStore(x => x.Path = dir);
+                s.AddPostgresScheduling(connection, x => { FastWorker(x); }, runWorker: true);
+            }));
+            var scheduler = scheduling.Services.GetRequiredService<IMessageScheduler>();
+            var order = new OrderSubmitted(Guid.NewGuid(), 77m, DateTimeOffset.UtcNow);
+
+            var result = await scheduler.ScheduleEventAsync(order, DateTimeOffset.UtcNow.AddSeconds(2));
+
+            var stored = Assert.Single(Directory.EnumerateFiles(dir, "*.body", SearchOption.AllDirectories));
+            Assert.Contains(order.OrderId.ToString(), await File.ReadAllTextAsync(stored));
+            await using (var db = Npgsql.NpgsqlDataSource.Create(connection))
+            {
+                var kept = (string)(await db.CreateCommand("SELECT body FROM polytransit_schedules LIMIT 1").ExecuteScalarAsync())!;
+                Assert.Contains("polytransit.bodyRef", kept);
+                Assert.DoesNotContain(order.OrderId.ToString(), kept);   // the engine's table holds no payload
+            }
+            Assert.True(await UntilAsync(() => consumer.Received.Messages.Any(m => m.Message.OrderId == order.OrderId), TimeSpan.FromSeconds(30)));
+            Assert.Equal(result.MessageId, consumer.Received.Messages.Single(m => m.Message.OrderId == order.OrderId).MessageId);
+        }
+        finally { if (Directory.Exists(dir)) Directory.Delete(dir, true); }
     }
 
     [Fact]
