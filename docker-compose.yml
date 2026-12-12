@@ -27,7 +27,7 @@ services:
 
   # Only needed by the inbox (idempotency) tests and examples (docker compose --profile inbox up -d postgres) and the native scheduler (profile scheduler)
   postgres:
-    profiles: [inbox, scheduler, hangfire, quartz, gateway, bodystore]
+    profiles: [inbox, scheduler, hangfire, quartz, gateway, bodystore, outbox]
     image: postgres:17-alpine
     environment:
       POSTGRES_USER: polytransit
@@ -87,6 +87,56 @@ services:
       contract-registry: { condition: service_healthy }
     ports:
       - "5051:8080"
+    healthcheck:
+      <<: *tcp-health
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/8080 && printf \"GET /health/ready HTTP/1.0\\r\\n\\r\\n\" >&3 && head -n1 <&3 | grep -q 200'"]
+
+  # ---- Outbox with a dedicated dispatcher (docker compose --profile outbox up -d --build --wait) -----------------------------
+  # outbox-writer commits an order row and its outbox row in one PostgreSQL transaction and runs NO dispatcher; outbox-worker reads the same
+  # database and publishes after commit (docs/outbox.md). Try it:
+  #   curl -H 'content-type: application/json' -d '{"total":10}' http://localhost:5053/orders                # delivered to sample-consumer
+  #   curl -H 'content-type: application/json' -d '{"total":10}' 'http://localhost:5053/orders?rollback=true' # never published
+  # Run several workers with: --scale outbox-worker=3 (claims never overlap). Stop the worker and orders still commit; they are delivered when it returns.
+  outbox-writer:
+    profiles: [outbox]
+    build:
+      context: .
+      args:
+        PROJECT: samples/Outbox.Writer
+        ASSEMBLY: Outbox.Writer.dll
+    environment:
+      Messaging__ApplicationName: outbox-writer
+      Messaging__ContractRegistry__BaseUrl: http://contract-registry:8080
+      Messaging__RabbitMq__Host: rabbitmq
+      Outbox__ConnectionString: Host=postgres;Username=polytransit;Password=polytransit;Database=polytransit
+      Outbox__Scope: orders
+    depends_on:
+      rabbitmq: { condition: service_healthy }
+      contract-registry: { condition: service_healthy }
+      postgres: { condition: service_healthy }
+    ports:
+      - "5053:8080"
+    healthcheck:
+      <<: *tcp-health
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/8080 && printf \"GET /health/ready HTTP/1.0\\r\\n\\r\\n\" >&3 && head -n1 <&3 | grep -q 200'"]
+
+  outbox-worker:
+    profiles: [outbox]
+    build:
+      context: .
+      args:
+        PROJECT: samples/Outbox.Worker
+        ASSEMBLY: Outbox.Worker.dll
+    environment:
+      Messaging__ApplicationName: outbox-worker
+      Messaging__ContractRegistry__BaseUrl: http://contract-registry:8080
+      Messaging__RabbitMq__Host: rabbitmq
+      Outbox__ConnectionString: Host=postgres;Username=polytransit;Password=polytransit;Database=polytransit
+      Outbox__Scope: orders
+    depends_on:
+      rabbitmq: { condition: service_healthy }
+      postgres: { condition: service_healthy }
+      outbox-writer: { condition: service_healthy }   # the writer creates the table on first use
     healthcheck:
       <<: *tcp-health
       test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/8080 && printf \"GET /health/ready HTTP/1.0\\r\\n\\r\\n\" >&3 && head -n1 <&3 | grep -q 200'"]

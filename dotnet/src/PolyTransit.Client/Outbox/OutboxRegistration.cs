@@ -38,7 +38,7 @@ public static class OutboxRegistrationExtensions
     /// <summary>
     /// Adds the transactional outbox with the storage provider chosen in <paramref name="useProvider"/> (docs/outbox.md, ADR 014): <see cref="IMessageOutbox"/>
     /// for your code and a hosted dispatcher that publishes committed messages through the configured transport. Without this call nothing outbox-related
-    /// is registered or started. Provider packages wrap this (for example <c>UseOutboxPostgres</c>).
+    /// is registered or started. <see cref="OutboxOptions.Mode"/> selects the writer, the dispatcher or both. Provider packages wrap this (for example <c>UseOutboxPostgres</c>).
     /// </summary>
     public static MessagingOptions UseOutbox(this MessagingOptions options, Action<OutboxBuilder> useProvider, Action<OutboxOptions>? configure = null)
     {
@@ -54,10 +54,17 @@ public static class OutboxRegistrationExtensions
             useProvider(builder);
             if (!builder.HasProvider) throw new InvalidOperationException("UseOutbox needs a storage provider: call UseProvider(...) or use a provider package such as UseOutboxPostgres.");
             services.TryAddSingleton(outbox);
-            services.TryAddSingleton<IMessageOutbox, MessageOutbox>();
-            services.TryAddSingleton<OutboxBatchPublisher>();
-            services.AddHostedService(sp => new OutboxStartupCheck(sp));   // fail fast on a mismatched provider, not at the first enqueue
-            services.AddHostedService<OutboxDispatcher>();
+            if (outbox.Mode != OutboxMode.DispatcherOnly)
+            {
+                services.TryAddSingleton<IMessageOutbox, MessageOutbox>();
+                services.AddHostedService(sp => new OutboxStartupCheck(sp));   // fail fast on a mismatched provider, not at the first enqueue
+            }
+            if (outbox.Mode != OutboxMode.WriterOnly)
+            {
+                services.TryAddSingleton<OutboxDispatcherStatus>();
+                services.TryAddSingleton<OutboxBatchPublisher>();
+                services.AddHostedService<OutboxDispatcher>();
+            }
         });
     }
 }

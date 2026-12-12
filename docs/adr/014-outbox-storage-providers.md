@@ -43,6 +43,13 @@ All store operations, including claims, ordering-key checks, purge, requeue and 
 cannot claim, purge or unblock each other's messages, and the same ordering key in two scopes does not block across them. PostgreSQL stores it in an `owner` column
 (added idempotently to existing tables).
 
+## Process roles (PT-712)
+
+`OutboxOptions.Mode` is `Combined` (default), `WriterOnly` or `DispatcherOnly`, so an application can commit outbox rows without running a dispatcher and an independent
+worker can deliver them. A worker serves one scope on the same storage, declares no message types (the dispatcher creates the event route before publishing, as the scheduler
+worker does) and adds no algorithms: claiming, retries, poison, retention and confirms stay in the core dispatcher. Ingestion is only ever the application's local transaction;
+an HTTP enqueue service would write to a different database and break atomicity, so none is offered.
+
 ## Guarantees every provider must keep
 
 * **Atomicity** only between the business writes and the outbox record in the same local transactional resource. The database and the broker are not atomic.

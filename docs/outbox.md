@@ -137,6 +137,34 @@ await efTx.CommitAsync();
 
 **Delivery guarantees kept by this provider:** atomic enqueue; the prepared envelope and headers and the message id are stored and replayed unchanged; claims use `FOR UPDATE SKIP LOCKED` plus a lease and a claim token (a holder whose lease was taken over cannot record a result); retries with backoff; poison rows with requeue/discard; retention. A confirm that is not recorded (crash, database error) means the message is published **again** with the same message id after the lease: at-least-once, never exactly-once.
 
+## A dedicated dispatcher worker (PT-712)
+
+An application can write outbox rows in its own transaction and leave publishing to a separate process, so request-serving instances never run dispatch loops.
+
+| `OutboxOptions.Mode` | Registers | Use |
+| --- | --- | --- |
+| `Combined` (default) | `IMessageOutbox` + dispatcher | one process does both (as before) |
+| `WriterOnly` | `IMessageOutbox`, no dispatcher | the application; commits business + outbox rows, publishes nothing |
+| `DispatcherOnly` | dispatcher, no `IMessageOutbox` | the worker; declares no message types |
+
+```csharp
+// application                                           // worker
+o.UseOutbox(b => b.UsePostgres(cs, scope: "orders"),     o.UseOutbox(b => b.UsePostgres(cs, createSchema: false, scope: "orders"),
+            x => x.Mode = OutboxMode.WriterOnly);                    x => x.Mode = OutboxMode.DispatcherOnly);
+```
+
+The worker connects to the **same outbox database** the application writes to (it needs no access to the application process) and serves exactly one scope; it publishes through the
+configured transport (RabbitMQ), creating the event exchange on first use because it never declared the type. Polling, leases, retries with backoff, poison handling, retention and
+publisher confirms are the core dispatcher's, unchanged. There is deliberately **no HTTP enqueue API**: a remote write to another database would break local atomicity.
+
+* **Samples:** [`Outbox.Writer`](../dotnet/samples/Outbox.Writer) (`POST /orders`, `?rollback=true`) and [`Outbox.Worker`](../dotnet/samples/Outbox.Worker); `docker compose --profile outbox up -d --build --wait` runs both against PostgreSQL and RabbitMQ.
+* **Several workers:** run as many as you like per scope. Claims use `FOR UPDATE SKIP LOCKED` and leases, so no row is dispatched by two of them at once; a worker that dies mid-batch has its rows recovered when the lease expires (the unrecorded publish is then delivered again, same message id: at-least-once).
+* **Graceful shutdown:** on stop the dispatcher finishes or releases its batch. Rows not yet handed to the transport are released without counting an attempt; a publish in flight keeps its attempt counted and is published again by the next claim.
+* **Health:** `AddOutboxDispatcherCheck()` is unhealthy when the last dispatch round could not reach the database, or no round has finished for a long time while messaging is ready. It is healthy before the first round. Use it for readiness with `AddMessaging()` (the sample exposes `/health/live` and `/health/ready`).
+* **Metrics** (meter `PolyTransit.Outbox`, tag `scope`): `polytransit.outbox.published`, `.retried`, `.poisoned`, `.claims_lost`, `.round_errors`. Backlog is a query (`SELECT count(*), min(created_at) FROM polytransit_outbox WHERE owner = '<scope>' AND state = 'pending'`); alert on a growing backlog, a rising `.poisoned`, and `.round_errors`.
+* **Credentials:** use separate ones. The application's database role needs `INSERT` on the outbox table (plus its business tables); the worker's needs `SELECT, UPDATE, DELETE` on it and **no DDL** (run `outbox-postgres.sql` as a migration and use `createSchema: false`). The worker holds the broker credential for publishing. A `WriterOnly` application still starts the messaging runtime (it validates messages against their contracts and the sample configures a transport), so it needs the contract registry settings, but it never publishes through the broker.
+* **Failure behaviour:** a broker outage does not touch the application's transactions; rows wait and are published when it returns. A worker restart or absence only delays delivery. Rolled-back transactions leave no row, so nothing is ever published for them.
+
 ## Not included
 
 Exactly-once publishing, a global order, LISTEN/NOTIFY wake-ups (the dispatcher polls every `PollInterval`, default 1 s, and runs back-to-back while there is work),

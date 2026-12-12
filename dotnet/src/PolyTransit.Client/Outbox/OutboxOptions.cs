@@ -1,8 +1,24 @@
 namespace PolyTransit.Client.Outbox;
 
+/// <summary>Which halves of the outbox a process runs (docs/outbox.md, ADR 014).</summary>
+public enum OutboxMode
+{
+    /// <summary>Writes messages in the application's transactions <b>and</b> dispatches them (the default).</summary>
+    Combined,
+
+    /// <summary>Only writes: <c>IMessageOutbox</c> is available, no dispatcher runs. A separate dispatcher-only process delivers the messages.</summary>
+    WriterOnly,
+
+    /// <summary>Only dispatches: a worker that reads the application's outbox storage and publishes. It needs no message types of its own and offers no <c>IMessageOutbox</c>.</summary>
+    DispatcherOnly,
+}
+
 /// <summary>How the outbox dispatcher claims, publishes and retries (docs/outbox.md).</summary>
 public sealed class OutboxOptions
 {
+    /// <summary>Which halves run in this process. Run one <see cref="OutboxMode.DispatcherOnly"/> process (or several; claims never overlap) per outbox scope.</summary>
+    public OutboxMode Mode { get; set; } = OutboxMode.Combined;
+
     /// <summary>Rows claimed per round. Bounded so one slow broker cannot hold an unbounded backlog under lease.</summary>
     public int BatchSize { get; set; } = 50;
 
@@ -31,6 +47,7 @@ public sealed class OutboxOptions
     /// <summary>Throws when a value cannot work (a zero MaxAttempts would poison every row before it is ever published).</summary>
     public void Validate()
     {
+        if (!Enum.IsDefined(Mode)) throw new ArgumentException("OutboxOptions.Mode is not a valid OutboxMode.");
         if (BatchSize < 1) throw new ArgumentException("OutboxOptions.BatchSize must be at least 1.");
         if (MaxAttempts < 1) throw new ArgumentException("OutboxOptions.MaxAttempts must be at least 1 (it counts the first attempt).");
         if (Lease <= TimeSpan.Zero) throw new ArgumentException("OutboxOptions.Lease must be positive.");
