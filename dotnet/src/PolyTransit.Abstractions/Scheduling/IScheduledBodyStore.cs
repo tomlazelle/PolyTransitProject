@@ -17,9 +17,15 @@ public interface IScheduledBodyStore
     /// <summary>Returns the body, or null when there is none under the key.</summary>
     Task<byte[]?> ReadAsync(string key, CancellationToken cancellationToken);
 
+    /// <summary>Lists every stored body with when it was written, for cleanup. May be slow on a large store; the order is unspecified.</summary>
+    IAsyncEnumerable<StoredBodyInfo> ListAsync(CancellationToken cancellationToken);
+
     /// <summary>Removes the body. Removing a missing body is not an error.</summary>
     Task DeleteAsync(string key, CancellationToken cancellationToken);
 }
+
+/// <summary>A body in a store: its key and when it was last written (UTC).</summary>
+public sealed record StoredBodyInfo(string Key, DateTimeOffset WrittenAtUtc);
 
 /// <summary>The message is larger than the configured maximum body size. Nothing was scheduled.</summary>
 public sealed class ScheduleBodyTooLargeException(long size, long maxBytes)

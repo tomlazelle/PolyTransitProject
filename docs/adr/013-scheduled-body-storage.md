@@ -28,6 +28,14 @@ transactional, but a large body bloats the engine's tables, its job-data limits 
 7. **Stores.** This step ships `server-storage` (`PolyTransit.Scheduling.BodyStore.FileSystem`: a directory or mounted volume, temp-file + flush + atomic rename,
    keys escaped so none can leave the directory). Azure Blob, AWS S3, orphan sweeping, health checks and metrics follow as separate steps of PT-650.
 
+## Cleanup (step 2)
+
+8. **Keys carry the owner.** A body is stored under `base64url(owner) + "." + scheduleId` (`ScheduledBodyKey`), because the provider API is owner-scoped and a sweeper that
+   lists a store knows only keys. `IScheduledBodyStore.ListAsync` returns keys with their write time.
+9. **Cancel deletes at once** (best effort). **The sweeper** (`ScheduledBodySweeper`, opt-in) removes a body when its schedule is dispatched or cancelled, or unknown to the
+   engine, and only if the body is older than `MinAge`; it never touches keys it cannot parse, nor bodies of scheduled, dispatching or failed schedules. Dispatch itself
+   never deletes, so an at-least-once redelivery can still read the body.
+
 ## Consequences
 
 - Large bodies no longer sit in the engine's tables; the engine row is small and bounded.

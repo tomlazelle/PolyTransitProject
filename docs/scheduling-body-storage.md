@@ -26,8 +26,18 @@ writable layer is lost on restart, and a schedule whose body is gone fails at it
 The gateway reads the same settings from configuration, for example `Scheduling__BodyStore__Type=server-storage`, `Scheduling__BodyStore__Path=/data/bodies`
 and a volume mounted at `/data/bodies`. Each gateway request is also limited by `Gateway__MaxBodyBytes` (1 MiB by default): raise it if requests may be larger.
 
+## Cleanup sweeper
+
+```csharp
+services.AddScheduledBodySweeper(o => { o.Interval = TimeSpan.FromHours(1); o.MinAge = TimeSpan.FromHours(1); });
+```
+
+Run it in one process (or several; removal is idempotent) that has the store and the scheduling provider registered. In the gateway set
+`Scheduling__BodyStore__Sweeper__Enabled=true` (optional `Sweeper__Interval`, `Sweeper__MinAge`, `Sweeper__UnknownMinAge` as `hh:mm:ss`). `MinAge` must comfortably exceed the longest create call, so a create still in flight is never mistaken for an orphan. A body whose key the sweeper did not write is never removed. The sweeper must use the **same scheduling database and the same store** as the schedulers: against another database every schedule looks unknown, so bodies the provider does not know are only removed after the longer `UnknownMinAge` (1 day). Owners longer than 48 bytes are keyed by a hash: their bodies are removed on cancel but not swept.
+
 ## Behaviour to know
 
 - A body is written before its schedule exists. An idempotent replay or a conflict removes the extra body; a creation that failed in an unknown way keeps it (it may have been applied).
-- Bodies are kept after dispatch (a redelivery needs them). Cleanup of finished and orphaned bodies is not yet automatic.
+- Cancelling a schedule removes its body at once (a failed removal is left to the sweeper).
+- Bodies are kept after dispatch (a redelivery needs them) until the **sweeper** removes them: it deletes bodies of dispatched or cancelled schedules and of schedules the engine no longer knows (retention purge, or a create that never committed), at least `MinAge` (1 hour) after they were written. Scheduled, dispatching and failed schedules keep their body (a failed one until the engine purges it).
 - Dispatch checks the stored size and SHA-256; a body that was changed or truncated is never published.

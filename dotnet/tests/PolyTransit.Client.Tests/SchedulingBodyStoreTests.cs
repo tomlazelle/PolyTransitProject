@@ -22,9 +22,15 @@ public class SchedulingBodyStoreTests : IDisposable
     {
         public ConcurrentDictionary<string, byte[]> Bodies { get; } = new();
         public string Type => "memory";
-        public Task WriteAsync(string key, ReadOnlyMemory<byte> body, CancellationToken ct) { Bodies[key] = body.ToArray(); return Task.CompletedTask; }
+        public Task WriteAsync(string key, ReadOnlyMemory<byte> body, CancellationToken ct) { Bodies[key] = body.ToArray(); WrittenAt[key] = DateTimeOffset.UtcNow; return Task.CompletedTask; }
         public Task<byte[]?> ReadAsync(string key, CancellationToken ct) => Task.FromResult(Bodies.TryGetValue(key, out var b) ? b : null);
         public Task DeleteAsync(string key, CancellationToken ct) { Bodies.TryRemove(key, out _); return Task.CompletedTask; }
+        public ConcurrentDictionary<string, DateTimeOffset> WrittenAt { get; } = new();
+        public async IAsyncEnumerable<StoredBodyInfo> ListAsync([System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct)
+        {
+            await Task.Yield();
+            foreach (var key in Bodies.Keys.ToList()) yield return new StoredBodyInfo(key, WrittenAt.GetValueOrDefault(key, DateTimeOffset.MinValue));
+        }
     }
 
     private sealed record Fixture(MessageScheduler Scheduler, FakeScheduleProvider Provider, FakeTransport Transport, ScheduledMessageDispatcher Dispatcher, FakeTimeProvider Time, MemoryStore Store);
@@ -58,7 +64,7 @@ public class SchedulingBodyStoreTests : IDisposable
         var kept = Assert.Single(f.Provider.Submissions);
         Assert.StartsWith("{\"polytransit.bodyRef\":1,", Encoding.UTF8.GetString(kept.Body.Span));
         var full = Assert.Single(f.Store.Bodies);
-        Assert.Equal(result.Id.Value, full.Key);
+        Assert.Equal(ScheduledBodyKey.Create(null, result.Id), full.Key);
         Assert.Contains("\"source\":\"scheduler-app\"", Encoding.UTF8.GetString(full.Value));
     }
 
@@ -113,7 +119,7 @@ public class SchedulingBodyStoreTests : IDisposable
 
         Assert.Equal(CreateOutcome.AlreadyExists, again.Outcome);
         Assert.Equal(first.Id, again.Id);
-        Assert.Equal(first.Id.Value, Assert.Single(f.Store.Bodies).Key);
+        Assert.Equal(ScheduledBodyKey.Create(null, first.Id), Assert.Single(f.Store.Bodies).Key);
     }
 
     [Fact]
@@ -219,6 +225,87 @@ public class SchedulingBodyStoreTests : IDisposable
         var kept = f.Provider.Submissions.Single();
         var broken = kept with { Body = Encoding.UTF8.GetBytes("{\"polytransit.bodyRef\":1,\"store\":\"memory\",\"key\":null,\"size\":1,\"sha256\":\"x\"}") };
         await Assert.ThrowsAsync<ScheduledBodyUnavailableException>(() => f.Dispatcher.DispatchAsync(broken, default));
+    }
+
+    [Fact]
+    public async Task The_file_system_store_lists_what_it_holds_with_the_original_keys()
+    {
+        var store = new FileSystemBodyStore(new FileSystemBodyStoreOptions { Path = _dir });
+        var key = ScheduledBodyKey.Create("Tenant/A", ScheduleId.New());
+        await store.WriteAsync(key, new byte[] { 1 }, default);
+        await store.WriteAsync("odd key/..", new byte[] { 2 }, default);
+
+        var listed = new List<StoredBodyInfo>();
+        await foreach (var b in store.ListAsync(default)) listed.Add(b);
+        Assert.Equal(new[] { key, "odd key/.." }.OrderBy(x => x), listed.Select(b => b.Key).OrderBy(x => x));
+        Assert.All(listed, b => Assert.True(b.WrittenAtUtc > DateTimeOffset.UtcNow.AddMinutes(-5)));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("orders-service")]
+    [InlineData("tenant:é/ü ")]
+    public void A_body_key_round_trips_its_owner_and_schedule_id(string? owner)
+    {
+        var id = ScheduleId.New();
+        Assert.True(ScheduledBodyKey.TryParse(ScheduledBodyKey.Create(owner, id), out var o, out var i));
+        Assert.Equal(owner, o);
+        Assert.Equal(id, i);
+        Assert.False(ScheduledBodyKey.TryParse("no-dot", out _, out _));
+        Assert.False(ScheduledBodyKey.TryParse("!!.sch_x", out _, out _));
+    }
+
+    [Fact]
+    public void A_long_owner_gets_a_short_unique_key_that_the_sweeper_cannot_decode()
+    {
+        var id = ScheduleId.New();
+        var a = ScheduledBodyKey.Create(new string('a', 200), id);
+        var b = ScheduledBodyKey.Create(new string('a', 199) + "b", id);
+        Assert.NotEqual(a, b);
+        Assert.True(a.Length < 100);
+        Assert.False(ScheduledBodyKey.TryParse(a, out _, out _));
+    }
+
+    [Fact]
+    public async Task Cancelling_a_schedule_removes_its_stored_body()
+    {
+        var f = await CreateAsync();
+        var kept = await f.Scheduler.ScheduleEventAsync(Order, f.Time.GetUtcNow().AddMinutes(1));
+        var dropped = await f.Scheduler.ScheduleEventAsync(Order with { Total = 2 }, f.Time.GetUtcNow().AddMinutes(1));
+
+        Assert.Equal(CancelOutcome.Cancelled, await f.Scheduler.CancelAsync(dropped.Id));
+        Assert.Equal(ScheduledBodyKey.Create(null, kept.Id), Assert.Single(f.Store.Bodies).Key);
+    }
+
+    [Fact]
+    public async Task The_sweeper_removes_bodies_of_dispatched_cancelled_and_vanished_schedules_and_keeps_the_rest()
+    {
+        var f = await CreateAsync();
+        var due = f.Time.GetUtcNow().AddMinutes(1);
+        var dispatched = await f.Scheduler.ScheduleEventAsync(Order, due);
+        var pending = await f.Scheduler.ScheduleEventAsync(Order with { Total = 2 }, due.AddDays(1));
+        f.Time.Advance(TimeSpan.FromMinutes(2));
+        await f.Provider.RunDueAsync(f.Dispatcher);
+        var orphan = ScheduledBodyKey.Create(null, ScheduleId.New());   // a body whose create never committed
+        f.Store.Bodies[orphan] = new byte[] { 1 };
+        f.Store.Bodies["not-ours"] = new byte[] { 1 };
+        var fresh = ScheduledBodyKey.Create(null, ScheduleId.New());    // too young to judge
+        f.Store.Bodies[fresh] = new byte[] { 1 };
+        foreach (var key in f.Store.Bodies.Keys) f.Store.WrittenAt[key] = DateTimeOffset.MinValue;
+        f.Store.WrittenAt[fresh] = f.Time.GetUtcNow();
+        var recentOrphan = ScheduledBodyKey.Create(null, ScheduleId.New());   // unknown to the provider but younger than UnknownMinAge
+        f.Store.Bodies[recentOrphan] = new byte[] { 1 };
+        f.Store.WrittenAt[recentOrphan] = f.Time.GetUtcNow() - TimeSpan.FromMinutes(90);
+
+        var sweeper = new ScheduledBodySweeper(f.Store, f.Provider, new BodySweeperOptions { MinAge = TimeSpan.FromHours(1), UnknownMinAge = TimeSpan.FromHours(2) }, NullLogger<ScheduledBodySweeper>.Instance, f.Time);
+        Assert.Equal(2, await sweeper.SweepOnceAsync(default));   // the dispatched one and the orphan
+
+        Assert.DoesNotContain(ScheduledBodyKey.Create(null, dispatched.Id), f.Store.Bodies.Keys);
+        Assert.DoesNotContain(orphan, f.Store.Bodies.Keys);
+        Assert.Contains(ScheduledBodyKey.Create(null, pending.Id), f.Store.Bodies.Keys);   // still scheduled
+        Assert.Contains("not-ours", f.Store.Bodies.Keys);                                  // never deletes what it did not write
+        Assert.Contains(fresh, f.Store.Bodies.Keys);
+        Assert.Contains(recentOrphan, f.Store.Bodies.Keys);
     }
 
     [Fact]

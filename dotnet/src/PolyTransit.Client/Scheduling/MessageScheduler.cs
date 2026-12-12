@@ -41,11 +41,7 @@ public sealed class MessageScheduler(
     public Task<ScheduleInfo?> GetStatusAsync(ScheduleId id, CancellationToken cancellationToken = default) =>
         provider.GetAsync(Checked(id), schedulingOptions.Owner, cancellationToken);
 
-    public Task<CancelOutcome> CancelAsync(ScheduleId id, CancellationToken cancellationToken = default)
-    {
-        Require(Capabilities.Cancel, "cancel");
-        return provider.CancelAsync(Checked(id), schedulingOptions.Owner, cancellationToken);
-    }
+    public Task<CancelOutcome> CancelAsync(ScheduleId id, CancellationToken cancellationToken = default) => CancelCoreAsync(id, schedulingOptions.Owner, cancellationToken);
 
     public Task<RescheduleResult> RescheduleAsync(ScheduleId id, DateTimeOffset newDueAtUtc, CancellationToken cancellationToken = default)
     {
@@ -82,10 +78,15 @@ public sealed class MessageScheduler(
     public Task<ScheduleInfo?> GetAsync(ScheduleId id, string owner, CancellationToken cancellationToken = default) =>
         provider.GetAsync(Checked(id), owner, cancellationToken);
 
-    public Task<CancelOutcome> CancelAsync(ScheduleId id, string owner, CancellationToken cancellationToken = default)
+    public Task<CancelOutcome> CancelAsync(ScheduleId id, string owner, CancellationToken cancellationToken = default) => CancelCoreAsync(id, owner, cancellationToken);
+
+    /// <summary>A cancelled schedule never dispatches, so its stored body (if any) is removed now. A failed removal is left to the sweeper.</summary>
+    private async Task<CancelOutcome> CancelCoreAsync(ScheduleId id, string? owner, CancellationToken cancellationToken)
     {
         Require(Capabilities.Cancel, "cancel");
-        return provider.CancelAsync(Checked(id), owner, cancellationToken);
+        var outcome = await provider.CancelAsync(Checked(id), owner, cancellationToken);
+        if (bodyStore is not null && outcome is CancelOutcome.Cancelled or CancelOutcome.AlreadyCancelled) await TryDeleteAsync(ScheduledBodyKey.Create(owner, id));
+        return outcome;
     }
 
     public Task<RescheduleResult> RescheduleAsync(ScheduleId id, string owner, DateTimeOffset newDueAtUtc, CancellationToken cancellationToken = default)
@@ -113,12 +114,13 @@ public sealed class MessageScheduler(
         var id = ScheduleId.New();
 
         // A large body goes to the body store first and only a reference is scheduled, so a schedule never points at a body that was not written.
+        var bodyKey = ScheduledBodyKey.Create(owner, id);
         var stored = bodyStore is not null && prepared.Body.Length > schedulingOptions.InlineMaxBytes;
         var body = prepared.Body;
         if (stored)
         {
-            await bodyStore!.WriteAsync(id.Value, prepared.Body, cancellationToken);
-            body = ScheduledBodyReference.Create(bodyStore.Type, id.Value, prepared.Body);
+            await bodyStore!.WriteAsync(bodyKey, prepared.Body, cancellationToken);
+            body = ScheduledBodyReference.Create(bodyStore.Type, bodyKey, prepared.Body);
         }
 
         var submission = new ScheduleSubmission(
@@ -129,10 +131,10 @@ public sealed class MessageScheduler(
         try { result = await provider.CreateAsync(submission, cancellationToken); }
         catch (Exception ex) when (stored && ex is ScheduleConflictException or SchedulerCapabilityException)
         {
-            await TryDeleteAsync(id.Value);   // definitely not scheduled; any other failure may have been applied, so the body is kept
+            await TryDeleteAsync(bodyKey);   // definitely not scheduled; any other failure may have been applied, so the body is kept
             throw;
         }
-        if (stored && result.Outcome != CreateOutcome.Created) await TryDeleteAsync(id.Value);   // the existing schedule has its own body
+        if (stored && result.Outcome != CreateOutcome.Created) await TryDeleteAsync(bodyKey);   // the existing schedule has its own body
         if (result.Outcome == CreateOutcome.Created)
             logger.LogInformation("Scheduled {Kind} {Contract} as {ScheduleId} for {DueAtUtc:O} (provider {Provider})",
                 kind, contract, result.Id, result.DueAtUtc, Capabilities.Provider);

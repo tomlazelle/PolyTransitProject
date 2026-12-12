@@ -40,6 +40,23 @@ public static class SchedulingServiceCollectionExtensions
         return services;
     }
 
+    /// <summary>
+    /// Runs the <see cref="ScheduledBodySweeper"/> in this process: it removes stored bodies of dispatched or cancelled schedules and orphans.
+    /// Needs <see cref="AddScheduledBodyStore"/> and a scheduling provider in the same process.
+    /// </summary>
+    public static IServiceCollection AddScheduledBodySweeper(this IServiceCollection services, Action<BodySweeperOptions>? configure = null)
+    {
+        var options = new BodySweeperOptions();
+        configure?.Invoke(options);
+        options.Validate();
+        services.RemoveAll<BodySweeperOptions>();
+        services.AddSingleton(options);
+        services.AddHostedService(sp => new ScheduledBodySweeper(
+            sp.GetRequiredService<IScheduledBodyStore>(), sp.GetRequiredService<IScheduleProvider>(), options,
+            sp.GetRequiredService<Microsoft.Extensions.Logging.ILogger<ScheduledBodySweeper>>(), sp.GetService<TimeProvider>()));
+        return services;
+    }
+
     private static IServiceCollection AddCore(this IServiceCollection services, Action<SchedulingOptions>? configure)
     {
         var options = new SchedulingOptions();

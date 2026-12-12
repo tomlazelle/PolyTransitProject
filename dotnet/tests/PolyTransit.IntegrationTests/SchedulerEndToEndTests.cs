@@ -108,6 +108,19 @@ public class SchedulerEndToEndTests(TestRegistry registry, RabbitMqFixture rabbi
             }
             Assert.True(await UntilAsync(() => consumer.Received.Messages.Any(m => m.Message.OrderId == order.OrderId), TimeSpan.FromSeconds(30)));
             Assert.Equal(result.MessageId, consumer.Received.Messages.Single(m => m.Message.OrderId == order.OrderId).MessageId);
+
+            // Once the engine records the dispatch, the sweeper removes the body; before that it must not.
+            var sweeper = new PolyTransit.Client.Scheduling.ScheduledBodySweeper(
+                scheduling.Services.GetRequiredService<IScheduledBodyStore>(), scheduling.Services.GetRequiredService<IScheduleProvider>(),
+                new PolyTransit.Client.Scheduling.BodySweeperOptions { MinAge = TimeSpan.Zero, UnknownMinAge = TimeSpan.Zero }, Microsoft.Extensions.Logging.Abstractions.NullLogger<PolyTransit.Client.Scheduling.ScheduledBodySweeper>.Instance);
+            Assert.True(await UntilAsync(() => scheduler.GetStatusAsync(result.Id).Result?.Status == ScheduleStatus.Dispatched, TimeSpan.FromSeconds(10)));
+            Assert.Equal(1, await sweeper.SweepOnceAsync(default));
+            Assert.Empty(Directory.EnumerateFiles(dir, "*.body", SearchOption.AllDirectories));
+
+            var later = await scheduler.ScheduleEventAsync(new OrderSubmitted(Guid.NewGuid(), 78m, DateTimeOffset.UtcNow), DateTimeOffset.UtcNow.AddHours(1));
+            Assert.Equal(0, await sweeper.SweepOnceAsync(default));                                   // still scheduled: kept
+            Assert.Equal(CancelOutcome.Cancelled, await scheduler.CancelAsync(later.Id));              // cancel removes it at once
+            Assert.Empty(Directory.EnumerateFiles(dir, "*.body", SearchOption.AllDirectories));
         }
         finally { if (Directory.Exists(dir)) Directory.Delete(dir, true); }
     }
