@@ -65,6 +65,33 @@ public sealed class FileSystemBodyStore : IScheduledBodyStore
         catch (DirectoryNotFoundException) { return null; }
     }
 
+    public async IAsyncEnumerable<StoredBodyInfo> ListAsync([System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        await Task.Yield();
+        if (!Directory.Exists(_root)) yield break;
+        foreach (var file in Directory.EnumerateFiles(_root, "*.body", SearchOption.AllDirectories))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (Unescape(System.IO.Path.GetFileNameWithoutExtension(file)) is not { } key) continue;
+            var info = new FileInfo(file);
+            if (!info.Exists) continue;   // deleted since it was listed
+            yield return new StoredBodyInfo(key, new DateTimeOffset(info.LastWriteTimeUtc, TimeSpan.Zero));
+        }
+    }
+
+    private static string? Unescape(string name)
+    {
+        var key = new StringBuilder(name.Length);
+        for (var i = 0; i < name.Length; i++)
+        {
+            if (name[i] != '%') { key.Append(name[i]); continue; }
+            if (i + 5 > name.Length || !int.TryParse(name.AsSpan(i + 1, 4), System.Globalization.NumberStyles.HexNumber, null, out var code)) return null;
+            key.Append((char)code);
+            i += 4;
+        }
+        return key.ToString();
+    }
+
     public Task DeleteAsync(string key, CancellationToken cancellationToken)
     {
         try { File.Delete(PathFor(key)); }   // a missing file is not an error
@@ -82,6 +109,7 @@ public sealed class FileSystemBodyStore : IScheduledBodyStore
             if (ch is (>= 'a' and <= 'z') or (>= '0' and <= '9') or '_' or '-') name.Append(ch);
             else name.Append('%').Append(((int)ch).ToString("X4"));
         }
+        if (name.Length > 240) throw new ArgumentException($"The body key is too long for a file name ({name.Length} characters after escaping).", nameof(key));
         var shard = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key)), 0, 1).ToLowerInvariant();
         return System.IO.Path.Combine(_root, shard, name + ".body");
     }
