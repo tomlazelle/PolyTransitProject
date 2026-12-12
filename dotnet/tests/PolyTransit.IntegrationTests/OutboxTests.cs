@@ -435,6 +435,85 @@ public class OutboxTests(PostgresFixture pg)
     }
 
     [Fact]
+    public async Task Concurrent_claims_never_hand_the_same_row_to_two_holders()
+    {
+        var contract = "orders.claim-" + Guid.NewGuid().ToString("N")[..8];
+        var scope = "claims-" + Guid.NewGuid().ToString("N")[..8];   // nothing else (other tests' dispatchers) shares these rows
+        PostgresOutboxStore ScopedStore() => new(Source(), scope: scope);
+        await InsertAsync(ScopedStore(), Enumerable.Range(0, 120).Select(_ => Entry(contract: contract)).ToArray());
+
+        async Task<List<OutboxEntry>> DrainAsync()
+        {
+            var store = ScopedStore();
+            var mine = new List<OutboxEntry>();
+            while (await store.ClaimAsync(7, TimeSpan.FromMinutes(5), default) is { Count: > 0 } batch) mine.AddRange(batch.Where(e => e.Contract == contract));
+            return mine;
+        }
+        var perWorker = await Task.WhenAll(Enumerable.Range(0, 6).Select(_ => Task.Run(DrainAsync)));
+        var all = perWorker.SelectMany(x => x).ToList();
+
+        Assert.Equal(120, all.Count);
+        Assert.Equal(120, all.Select(e => e.MessageId).Distinct().Count());
+        Assert.True(perWorker.Count(w => w.Count > 0) > 1);   // more than one holder really took rows
+        Assert.All(all, e => Assert.Equal(1, e.Attempts));
+    }
+
+    [Fact]
+    public async Task A_stale_holder_cannot_record_a_result_after_its_lease_was_taken_over()
+    {
+        var store = new PostgresOutboxStore(Source(), scope: "fence-" + Guid.NewGuid().ToString("N")[..8]);
+        var entry = Entry();
+        await InsertAsync(store, entry);
+        var first = Assert.Single(await store.ClaimAsync(500, TimeSpan.FromMilliseconds(100), default), e => e.MessageId == entry.MessageId);
+        await Task.Delay(300);
+        var second = Assert.Single(await store.ClaimAsync(500, TimeSpan.FromMinutes(1), default), e => e.MessageId == entry.MessageId);
+        Assert.NotEqual(first.ClaimToken, second.ClaimToken);
+        Assert.Equal(2, second.Attempts);
+
+        Assert.False(await store.MarkSentAsync(first, default));       // fenced out by the token
+        Assert.False(await store.MarkFailedAsync(first, "late", default));
+        Assert.Equal("pending", await StateAsync(entry.MessageId));
+        Assert.True(await store.MarkSentAsync(second, default));
+    }
+
+    /// <summary>Records the result of every store call but loses MarkSent, as a crash or a database error right after the broker confirm would.</summary>
+    private sealed class LosesMarkSent(IOutboxStore inner) : IOutboxStore
+    {
+        public int Lost;
+        public string Scope => inner.Scope;
+        public Task<IReadOnlyList<OutboxEntry>> ClaimAsync(int batchSize, TimeSpan lease, CancellationToken ct) => inner.ClaimAsync(batchSize, lease, ct);
+        public Task<bool> MarkSentAsync(OutboxEntry entry, CancellationToken ct) { Interlocked.Increment(ref Lost); throw new InvalidOperationException("database unavailable"); }
+        public Task<bool> MarkRetryAsync(OutboxEntry entry, TimeSpan delay, string error, CancellationToken ct) => inner.MarkRetryAsync(entry, delay, error, ct);
+        public Task<bool> MarkFailedAsync(OutboxEntry entry, string error, CancellationToken ct) => inner.MarkFailedAsync(entry, error, ct);
+        public Task<bool> ReleaseAsync(OutboxEntry entry, bool attempted, CancellationToken ct) => inner.ReleaseAsync(entry, attempted, ct);
+        public Task<int> PurgeSentAsync(TimeSpan retention, CancellationToken ct) => inner.PurgeSentAsync(retention, ct);
+        public Task<bool> RequeueFailedAsync(Guid messageId, CancellationToken ct) => inner.RequeueFailedAsync(messageId, ct);
+        public Task<bool> DiscardFailedAsync(Guid messageId, CancellationToken ct) => inner.DiscardFailedAsync(messageId, ct);
+    }
+
+    [Fact]
+    public async Task A_lost_confirm_record_means_redelivery_with_the_same_message_id_never_exactly_once()
+    {
+        var real = new PostgresOutboxStore(Source(), scope: "redeliver-" + Guid.NewGuid().ToString("N")[..8]);
+        var entry = Entry();
+        await InsertAsync(real, entry);
+        var transport = new RecordingTransport();
+        var options = new OutboxOptions { BatchSize = 500, Lease = TimeSpan.FromMilliseconds(300), MaxAttempts = 5 };
+
+        // 1st dispatcher: the broker confirms, but "sent" is never recorded (crash after the confirm).
+        var flaky = new LosesMarkSent(real);
+        try { await Publisher(flaky, transport, options).DispatchOnceAsync(default); } catch (InvalidOperationException) { }
+        Assert.Equal(1, flaky.Lost);
+        Assert.Equal(1, transport.Ids.Count(i => i == entry.MessageId.ToString()));
+        Assert.Equal("pending", await StateAsync(entry.MessageId));
+
+        // After the lease another dispatcher publishes it again: same id, now recorded as sent.
+        await Task.Delay(500);
+        Assert.True(await UntilAsync(async () => { await Publisher(real, transport, options).DispatchOnceAsync(default); return await StateAsync(entry.MessageId) == "sent"; }, TimeSpan.FromSeconds(10)));
+        Assert.Equal(2, transport.Ids.Count(i => i == entry.MessageId.ToString()));
+    }
+
+    [Fact]
     public async Task Sent_rows_are_purged_after_the_retention_and_pending_or_failed_rows_never_are()
     {
         var store = NewStore();
@@ -515,6 +594,28 @@ public class OutboxEndToEndTests(TestRegistry registry, RabbitMqFixture rabbit, 
         {
             await using var tx = await conn.BeginTransactionAsync();
             await outbox.EnqueueAsync(tx, order);
+            await tx.CommitAsync();
+        }
+        Assert.True(await UntilAsync(() => consumer.Received.Messages.Any(m => m.Message.OrderId == order.OrderId), TimeSpan.FromSeconds(20)));
+    }
+
+    [Fact]
+    public async Task The_new_registration_with_the_applications_own_data_source_and_no_first_use_ddl_delivers()
+    {
+        await new PostgresOutboxStore(NpgsqlDataSource.Create(_pg.ConnectionString)).EnsureSchemaAsync();   // the "migration", applied ahead of time
+        var appSource = NpgsqlDataSource.Create(_pg.ConnectionString);
+
+        await using var consumer = await TestApp.StartAsync(registry, _rabbit, "consumer", o => o.AddConsumer<OrderSubmitted, RecordingOrderConsumer>());
+        await using var producer = await TestApp.StartAsync(registry, _rabbit, "producer", o =>
+        {
+            o.AddPublisher<OrderSubmitted>();
+            o.UseOutbox(b => b.UsePostgres(appSource, createSchema: false, scope: "own-ds-" + Guid.NewGuid().ToString("N")[..8]), x => x.PollInterval = TimeSpan.FromMilliseconds(100));
+        });
+        var order = new OrderSubmitted(Guid.NewGuid(), 40m, DateTimeOffset.UtcNow);
+        await using (var conn = await appSource.OpenConnectionAsync())
+        {
+            await using var tx = await conn.BeginTransactionAsync();
+            await producer.Services.GetRequiredService<IMessageOutbox>().EnqueueAsync(tx, order);
             await tx.CommitAsync();
         }
         Assert.True(await UntilAsync(() => consumer.Received.Messages.Any(m => m.Message.OrderId == order.OrderId), TimeSpan.FromSeconds(20)));
