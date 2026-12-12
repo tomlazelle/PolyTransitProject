@@ -4,7 +4,7 @@
 //   POLYTRANSIT_SCHEDULING_GATEWAY_URL=http://localhost:5052 POLYTRANSIT_AMQP_URL=amqp://guest:guest@localhost/ POLYTRANSIT_REGISTRY_URL=http://localhost:5050 \
 //     node node_modules/vitest/vitest.mjs run test/scheduling-live.test.ts
 //
-// POLYTRANSIT_SCHEDULING_PROVIDER names the backend the gateway runs (default and, until PT-632/633, only: native).
+// POLYTRANSIT_SCHEDULING_PROVIDER names the backend the gateway runs (native | hangfire; quartz arrives with PT-633; default native).
 // Set POLYTRANSIT_SCHEDULING_COMPOSE=1 as well to run the restart and broker-outage tests, which stop and start the compose services.
 // Without the variables these tests are skipped.
 import { execFileSync } from "node:child_process";
