@@ -15,7 +15,7 @@ services.AddMessaging(o =>
 {
     o.ApplicationName = "orders";
     o.AddPublisher<OrderSubmitted>();                       // the same registration as publishing directly
-    o.UseOutboxPostgres(connectionString);                   // creates the table on first use; configure with a second argument
+    o.UseOutbox(b => b.UsePostgres(connectionString));       // creates the table on first use; see "Schema and migrations"
 });
 
 // in your code, inside YOUR transaction on the SAME database:
@@ -87,10 +87,55 @@ await outbox.EnqueueAsync(tx, new OrderSubmitted(orderId, total, now));   // tx 
 anything is written. `IPostgresOutbox` still works and takes an `NpgsqlTransaction` directly; migration is optional.
 
 * **Storage is not transport.** The provider stores prepared messages; the dispatcher publishes them through the messaging transport.
-* **Provider registration:** `UseOutboxPostgres(...)` wraps `UseOutbox(b => b.UseProvider(store, writer))`. One provider per application; a missing or second provider, or a writer and store on different scopes, fails at startup. Without `UseOutbox` no outbox code runs and no database is needed.
-* **Scope:** pass `scope:` to `UseOutboxPostgres` when several applications share one database. Each dispatcher then claims only its own messages and ordering keys do not interact across scopes. The default scope (`""`) is the old behaviour. Upgrading adds an `owner` column to `polytransit_outbox` automatically (or run the `ALTER` in [outbox-postgres.sql](outbox-postgres.sql) as your migration); existing rows belong to the default scope, so keep the default for a database that already holds messages, or move them with `UPDATE polytransit_outbox SET owner = '<scope>'`.
+* **Provider registration:** `UsePostgres(...)` (and the older `UseOutboxPostgres(...)`) wraps `UseOutbox(b => b.UseProvider(store, writer))`. One provider per application; a missing or second provider, or a writer and store on different scopes, fails at startup. Without `UseOutbox` no outbox code runs and no database is needed.
+* **Scope:** pass `scope:` to `UsePostgres` (or `UseOutboxPostgres`) when several applications share one database. Each dispatcher then claims only its own messages and ordering keys do not interact across scopes. The default scope (`""`) is the old behaviour. Upgrading adds an `owner` column to `polytransit_outbox` automatically (or run the `ALTER` in [outbox-postgres.sql](outbox-postgres.sql) as your migration); existing rows belong to the default scope, so keep the default for a database that already holds messages, or move them with `UPDATE polytransit_outbox SET owner = '<scope>'`.
 * **Guarantees and limits** (atomicity only within one local transaction, at-least-once, no distributed transactions, per-provider ordering and locking) are specified in the ADR; providers must document anything weaker.
 * **Writing a provider:** implement `IOutboxWriter` and `IOutboxStore` with the same `Scope`; the unit-test `FakeOutbox` is a reference, and the shared conformance suite arrives with PT-716.
+
+## PostgreSQL: registration, schema and migrations (PT-711)
+
+```csharp
+o.UseOutbox(b => b.UsePostgres(connectionString, createSchema: false, scope: "orders"), x => x.BatchSize = 100);
+o.UseOutbox(b => b.UsePostgres(existingNpgsqlDataSource));     // reuse the application's data source / pool
+```
+
+`UseOutboxPostgres(connectionString, configure, createSchema, scope)` and `IPostgresOutbox` are the original API and remain supported; they are exactly
+`UseOutbox(b => b.UsePostgres(...))` plus the `NpgsqlTransaction`-typed convenience interface. New code should prefer `IMessageOutbox`; nothing needs to change in
+existing applications and there is no removal date.
+
+**Schema and migrations.** By default the library creates (and upgrades) `polytransit_outbox` on first use. In production, disable that and own the schema:
+
+1. Apply [outbox-postgres.sql](outbox-postgres.sql) with your migration tool before deploying (it is idempotent: `CREATE ... IF NOT EXISTS`, and a guarded upgrade that adds the `owner` column and `owner`-leading indexes to a table created by an older version).
+2. Register with `createSchema: false`. The application role then needs only `SELECT, INSERT, UPDATE, DELETE` on the table, not DDL rights.
+3. The `owner` column is the outbox scope ([ADR 014](adr/014-outbox-storage-providers.md)). Existing rows belong to the default scope (`''`).
+
+**Data source.** The outbox keeps its own data source registration, so an `NpgsqlDataSource` the application registered elsewhere is never substituted for the one you pass here.
+
+**Same transaction, same database.** The outbox row is written on the connection of the `NpgsqlTransaction` you pass, so it commits or rolls back with your business rows. Use a data source that points at the business database; a transaction on another database is a different transactional resource and gives no atomicity.
+
+**Raw Npgsql:**
+
+```csharp
+await using var conn = await dataSource.OpenConnectionAsync();
+await using var tx = await conn.BeginTransactionAsync();
+await using (var cmd = new NpgsqlCommand("INSERT INTO orders ...", conn, tx)) await cmd.ExecuteNonQueryAsync();
+await outbox.EnqueueAsync(tx, new OrderSubmitted(orderId, total, now));
+await tx.CommitAsync();
+```
+
+**Entity Framework Core (Npgsql provider):** start the transaction on the `DbContext` and pass the underlying `NpgsqlTransaction`:
+
+```csharp
+await using var efTx = await db.Database.BeginTransactionAsync();
+db.Orders.Add(order);
+await db.SaveChangesAsync();
+await outbox.EnqueueAsync((NpgsqlTransaction)efTx.GetDbTransaction(), new OrderSubmitted(order.Id, order.Total, now));
+await efTx.CommitAsync();
+```
+
+(The EF context and the outbox must use the same database; `SaveChanges` without an explicit transaction commits on its own and cannot be joined. With `EnableRetryOnFailure`, wrap the whole unit in `db.Database.CreateExecutionStrategy().ExecuteAsync(...)`, as EF requires for any user-started transaction.)
+
+**Delivery guarantees kept by this provider:** atomic enqueue; the prepared envelope and headers and the message id are stored and replayed unchanged; claims use `FOR UPDATE SKIP LOCKED` plus a lease and a claim token (a holder whose lease was taken over cannot record a result); retries with backoff; poison rows with requeue/discard; retention. A confirm that is not recorded (crash, database error) means the message is published **again** with the same message id after the lease: at-least-once, never exactly-once.
 
 ## Not included
 

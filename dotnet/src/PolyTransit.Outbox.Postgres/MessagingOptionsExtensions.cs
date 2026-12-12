@@ -9,19 +9,51 @@ namespace PolyTransit.Outbox.Postgres;
 
 public static class MessagingOptionsExtensions
 {
+    // A data source of its own (keyed), so another NpgsqlDataSource the application registered can never shadow the one chosen here.
+    internal const string DataSourceKey = "polytransit.outbox";
+
     /// <summary>
-    /// Adds the transactional outbox backed by PostgreSQL (docs/outbox.md): inject <see cref="IMessageOutbox"/> (or <see cref="IPostgresOutbox"/>, which takes an
-    /// <see cref="NpgsqlTransaction"/> directly) to write messages in your transaction; a hosted dispatcher publishes them. The table is created on first use
-    /// unless <paramref name="createSchema"/> is false. Pass a <paramref name="scope"/> (ADR 014) when several applications share the database, so each
-    /// dispatches only its own messages. Message types are registered with <c>AddPublisher</c> / <c>AddCommandSender</c> as usual.
+    /// Chooses PostgreSQL as the outbox storage provider (docs/outbox.md, ADR 014): <c>o.UseOutbox(b =&gt; b.UsePostgres(connectionString))</c>. Inject
+    /// <see cref="IMessageOutbox"/> and pass your <see cref="NpgsqlTransaction"/> to write messages in your own transaction; a hosted dispatcher publishes them.
+    /// </summary>
+    /// <param name="outbox">The outbox builder passed to <c>UseOutbox</c>.</param>
+    /// <param name="connectionString">The database that holds your business tables.</param>
+    /// <param name="createSchema">Create or upgrade the table on first use. Set false in production and apply <c>docs/outbox-postgres.sql</c> as a migration instead.</param>
+    /// <param name="scope">Names this application's outbox when several share one database (ADR 014). The default scope is the pre-scope behaviour.</param>
+    public static OutboxBuilder UsePostgres(this OutboxBuilder outbox, string connectionString, bool createSchema = true, string scope = OutboxScopes.Default)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(connectionString);
+        outbox.Services.AddKeyedSingleton(DataSourceKey, (_, _) => NpgsqlDataSource.Create(connectionString));   // owned: disposed with the container
+        return outbox.UsePostgresCore(createSchema, scope);
+    }
+
+    /// <summary>
+    /// <see cref="UsePostgres(OutboxBuilder, string, bool, string)"/> using the application's existing <see cref="NpgsqlDataSource"/> (its pool, type mappings and
+    /// credentials). The data source must point at the same database as your business tables, or there is no atomicity.
+    /// </summary>
+    public static OutboxBuilder UsePostgres(this OutboxBuilder outbox, NpgsqlDataSource dataSource, bool createSchema = true, string scope = OutboxScopes.Default)
+    {
+        ArgumentNullException.ThrowIfNull(dataSource);
+        outbox.Services.AddKeyedSingleton(DataSourceKey, dataSource);   // the caller's: not disposed here
+        return outbox.UsePostgresCore(createSchema, scope);
+    }
+
+    private static OutboxBuilder UsePostgresCore(this OutboxBuilder outbox, bool createSchema, string scope)
+    {
+        outbox.Services.TryAddSingleton(sp => new PostgresOutboxStore(sp.GetRequiredKeyedService<NpgsqlDataSource>(DataSourceKey), createSchema, scope));
+        outbox.UseProvider(sp => sp.GetRequiredService<PostgresOutboxStore>(), sp => new PostgresOutboxWriter(sp.GetRequiredService<PostgresOutboxStore>()));
+        outbox.Services.TryAddSingleton<IPostgresOutbox, PostgresOutbox>();
+        return outbox;
+    }
+
+    /// <summary>
+    /// Backwards-compatible registration, equivalent to <c>UseOutbox(b =&gt; b.UsePostgres(...), configure)</c>. Prefer the latter in new code; this overload is kept
+    /// so existing applications need no change.
     /// </summary>
     public static MessagingOptions UseOutboxPostgres(
-        this MessagingOptions options, string connectionString, Action<OutboxOptions>? configure = null, bool createSchema = true, string scope = OutboxScopes.Default) =>
-        options.UseOutbox(outbox =>
-        {
-            outbox.Services.TryAddSingleton(_ => NpgsqlDataSource.Create(connectionString));
-            outbox.Services.TryAddSingleton(sp => new PostgresOutboxStore(sp.GetRequiredService<NpgsqlDataSource>(), createSchema, scope));
-            outbox.UseProvider(sp => sp.GetRequiredService<PostgresOutboxStore>(), sp => new PostgresOutboxWriter(sp.GetRequiredService<PostgresOutboxStore>()));
-            outbox.Services.TryAddSingleton<IPostgresOutbox, PostgresOutbox>();
-        }, configure);
+        this MessagingOptions options, string connectionString, Action<OutboxOptions>? configure = null, bool createSchema = true, string scope = OutboxScopes.Default)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(connectionString);   // at the call site, not later inside the options pipeline
+        return options.UseOutbox(outbox => outbox.UsePostgres(connectionString, createSchema, scope), configure);
+    }
 }
