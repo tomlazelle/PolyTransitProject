@@ -85,6 +85,23 @@ The Azure replay recipe therefore sets a new `MessageId` on purpose and keeps `x
 its parking queue nor send access to a peer's queue), grant the rights in the last row only to that identity, and rely on the `x-replay-*` headers plus the broker's own audit log (RabbitMQ management audit, Service Bus
 diagnostic logs, CloudTrail) to see who replayed what. Replaying cannot bypass contract validation: a replayed message goes through the same consumer pipeline, so an invalid body is parked again.
 
+## Python
+
+The Python SDK has the same split (PT-925, [#151](https://github.com/tomlazelle/PolyTransitProject/issues/151)). `polytransit.transport` defines
+`TransportCapabilities`, `PublishOutcome`, `OutboundTransportMessage` / `InboundTransportMessage` and the protocols `MessageTransport`, `ConsumerTransport`,
+`EventRouteTransport`, `RequestTransport` and `NotificationTransport`; `Messaging` owns validation, envelopes, retry policy, the inbox and handler dispatch, and an
+adapter owns the connection, topology, publishing, consuming, settlement, reply queues and notifications.
+
+```python
+Messaging("orders", amqp_url="amqp://...")             # unchanged: builds the RabbitMQ adapter (polytransit.rabbitmq.RabbitMqTransport)
+Messaging("orders", transport=my_transport)            # any adapter; pass amqp_url or transport, not both
+```
+
+`handles`, `sends`, `requests` and `responds` raise `UnsupportedTransportCapabilityError` when declared against a transport without that capability, not at publish time.
+`classify_publish_outcome(error)` maps what `publish` raised to the neutral `PublishOutcome`. RabbitMQ options (`prefetch`, `queue_type`, `contract_queue_types`, `confirm_timeout`, `fail_on_unroutable`) belong to the adapter: combined with `transport=` they are an error rather than silently ignored, as is a transport serving a different application name. `TransportProvisioningMode`, `TransportResourceMissingError` and the `PREPROVISIONED_RESOURCES` / `DELAYED_DELIVERY` capabilities are defined for the cloud adapters (#154 onward); `Messaging` does not select them yet. `InMemoryTransport` is a broker-free double for unit tests and a reference for
+adapter authors. Unlike .NET, the Python SDK ships as one wheel: `RabbitMqTransport` lives in the core package and `aio-pika` stays a core dependency (a documented exception to provider isolation; cloud adapters will be separate distributions). The wire format and the public `Messaging` API are unchanged; `RabbitMqTransport` passes the existing integration suite unmodified apart from where tests
+reached into private attributes (`m.transport` now owns the notification in-flight set).
+
 ## Outbox and scheduling
 
 The outbox dispatcher and the scheduler publish through `IMessageTransport` only ([outbox](outbox.md), [scheduling](adr/008-scheduling-abstraction.md)); they work with any transport that

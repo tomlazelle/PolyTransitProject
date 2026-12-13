@@ -24,3 +24,10 @@ from .scheduling import (  # noqa: E402
     SchedulerClosedError, SchedulerNotStartedError, SchedulerUnavailableError, SchedulingError, create_provider, register_provider,
 )
 from .scheduling_gateway import GatewayScheduleProvider  # noqa: E402
+from .transport import (  # noqa: E402
+    ConsumerEndpoint, ConsumeSettings, ConsumerTransport, EventRouteTransport, InboundTransportMessage, MessageTransport, NotificationTransport,
+    OutboundTransportMessage, PublishOutcome, RequestTransport, TransportCapabilities, TransportProvisioningMode, TransportResourceMissingError,
+    UnsupportedTransportCapabilityError, classify_publish_outcome,
+)
+from .rabbitmq import RabbitMqTransport  # noqa: E402
+from .memory_transport import InMemoryTransport  # noqa: E402

@@ -9,24 +9,24 @@ from datetime import datetime, timedelta, timezone
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-import aio_pika
-import aiormq
 import httpx
-from aiormq.abc import DeliveredMessage
-from aio_pika.abc import AbstractIncomingMessage
 
 from . import telemetry, topology
 from .contracts import Contract, ContractIdentity, SchemaValidator
 from .envelope import (
-    H_CONTRACT_VERSION, H_ERROR_CONSUMER, H_ERROR_REASON, H_ERROR_TIMESTAMP, H_INVALID_CONSUMER, H_INVALID_ERRORS,
-    H_INVALID_REASON, H_INVALID_TIMESTAMP, H_MESSAGE_ID, H_MESSAGE_TYPE, H_ORIGINAL_QUEUE, H_PROTOCOL, H_RETRY_COUNT, H_RETRY_REASON, H_RETRY_TIMESTAMP, H_SOURCE,
-    PROTOCOL_VERSION, H_ENDPOINT, H_MESSAGE_KIND, H_REPLY_TO, H_EXPIRES_AT, H_IN_REPLY_TO, H_REPLY_STATUS, ERROR_RESPONSE_TYPE,
+    H_CONTRACT_VERSION, H_MESSAGE_ID, H_MESSAGE_TYPE, H_PROTOCOL, H_SOURCE,
+    PROTOCOL_VERSION, H_ENDPOINT, H_MESSAGE_KIND, H_REPLY_TO, H_EXPIRES_AT, H_IN_REPLY_TO, H_REPLY_STATUS, ERROR_RESPONSE_TYPE, utc_now as _utc_now,
 )
 from .errors import (
-    ContractValidationError, EndpointNotFoundError, InvalidMessageError, InvalidResponseError, PublishOutcomeUnknownError, PublishRejectedError, RequestFailedError,
-    RequestFailure, RequestTimeoutError, StartupError, TopologyConflictError, TransportUnavailableError, UnroutableMessageError,
+    ContractValidationError, InvalidMessageError, InvalidResponseError, RequestFailedError,
+    RequestFailure, RequestTimeoutError, StartupError, TransportUnavailableError,
 )
-from .pipeline import ConsumerPipeline, Disposition, Handler, MessageContext, read_retry_count
+from .pipeline import ConsumerPipeline, Disposition, Handler, InboundResult, MessageContext
+from .rabbitmq import RabbitMqTransport
+from .transport import (
+    ConsumeSettings, ConsumerEndpoint, ConsumerTransport, EventRouteTransport, InboundTransportMessage, MessageTransport, NotificationTransport,
+    OutboundTransportMessage, RequestTransport, TransportCapabilities,
+)
 from .refresh import ContractStore, RefreshOutcome, RefreshResult
 from .registry import RegistryClient, RegistryToken
 from . import notifications as _notifications
@@ -35,11 +35,7 @@ from .retry import RetrySchedule
 
 log = logging.getLogger("polytransit")
 
-_TRANSIENT = (aiormq.exceptions.AMQPConnectionError, ConnectionError, OSError, asyncio.TimeoutError, httpx.TransportError)
-
-
-def _utc_now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+_TRANSIENT = (ConnectionError, OSError, asyncio.TimeoutError, httpx.TransportError)   # the transport adds its own (RabbitMqTransport.is_transient)
 
 
 _CLOCK_TOLERANCE = 5   # seconds: x-expires-at is on the caller's clock
@@ -53,15 +49,6 @@ def _expired(expires_at: str | None) -> bool:
         return datetime.strptime(expires_at, "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=timezone.utc) + timedelta(seconds=_CLOCK_TOLERANCE) < datetime.now(timezone.utc)
     except ValueError:
         return False
-
-
-def _normalize_headers(raw: Any) -> dict[str, str]:
-    out: dict[str, str] = {}
-    for k, v in (raw or {}).items():
-        if v is None:
-            continue
-        out[str(k)] = v.decode("utf-8", "replace") if isinstance(v, (bytes, bytearray)) else str(v)
-    return out
 
 
 class _Accepted:
@@ -83,6 +70,10 @@ class _Accepted:
 class Messaging:
     """One application's connection to the framework.
 
+    The broker is a pluggable transport (docs/transports.md): ``amqp_url`` selects the built-in RabbitMQ adapter (with the RabbitMQ options
+    below), or pass ``transport=`` an adapter that implements :mod:`polytransit.transport`. Contract validation, the envelope, retry policy,
+    the inbox and handler dispatch are the same whichever one is used.
+
     >>> m = Messaging("py-app", registry_url="http://localhost:5050", amqp_url="amqp://guest:guest@localhost/")
     >>> m.publishes("orders.order-submitted:1.0")
     >>> m.consumes("orders.order-submitted:1.0", handler)
@@ -94,7 +85,8 @@ class Messaging:
         self,
         application_name: str,
         *,
-        amqp_url: str,
+        amqp_url: str | None = None,
+        transport: MessageTransport | None = None,
         registry_url: str | None = None,
         registry_token: RegistryToken = None,
         prefetch: int = 16,
@@ -119,28 +111,30 @@ class Messaging:
         if not application_name or not application_name.strip():
             raise ValueError("application_name is required")
         self.application_name = application_name
-        self._registry_url, self._amqp_url = registry_url, amqp_url
+        self._registry_url = registry_url
         self._registry_token = registry_token
-        # Queue policy (docs/topology.md): the type of the consumer, invalid and error queues; retry wait queues are always quorum.
-        if not topology.valid_prefetch(prefetch):
-            raise ValueError(f"prefetch must be an integer from 1 to 65535, not {prefetch!r}")
-        self._warned_overrides = False
-        self._queue_type, self._contract_queue_types = queue_type, dict(contract_queue_types or {})
-        for where, value in [("queue_type", queue_type), *((f"contract_queue_types[{c!r}]", t) for c, t in self._contract_queue_types.items())]:
-            if not topology.valid_queue_type(value):
-                raise ValueError(f"{where} {value!r} is not supported; use 'classic' or 'quorum'")
-        for contract in self._contract_queue_types:
-            if not isinstance(contract, str) or contract != contract.lower():
-                raise ValueError(f"contract_queue_types key {contract!r} must be the lower-case contract name")
-        self._prefetch, self._max_attempts, self._discard = prefetch, max_consumer_attempts, discard_on_failure
+        if transport is None:
+            if not amqp_url:
+                raise ValueError("A transport is required: pass amqp_url (RabbitMQ) or transport=.")
+            # RabbitMQ options (queue policy, confirms, unroutable detection) are the adapter's; it validates them (docs/topology.md).
+            transport = RabbitMqTransport(application_name, amqp_url, prefetch=prefetch, queue_type=queue_type, contract_queue_types=contract_queue_types,
+                                          confirm_timeout=confirm_timeout, fail_on_unroutable=fail_on_unroutable, shutdown_timeout=shutdown_timeout)
+        else:
+            if amqp_url:
+                raise ValueError("Pass amqp_url or transport=, not both.")
+            # RabbitMQ options belong to the RabbitMQ adapter: a silently ignored setting would look like it worked.
+            if (prefetch, queue_type, contract_queue_types, confirm_timeout, fail_on_unroutable) != (16, "classic", None, 30.0, False):
+                raise ValueError("prefetch, queue_type, contract_queue_types, confirm_timeout and fail_on_unroutable configure the RabbitMQ adapter; "
+                                 "set them on the transport you pass, not on Messaging.")
+            adapter_name = getattr(transport, "application_name", application_name)
+            if adapter_name != application_name:
+                raise ValueError(f"The transport serves application {adapter_name!r} but Messaging is {application_name!r}.")
+        self._transport = transport
+        self._max_attempts, self._discard = max_consumer_attempts, discard_on_failure
         self._startup_retry, self._shutdown_timeout = startup_retry_timeout, shutdown_timeout
         # Delay before each retry, waited out inside the broker (docs/adr/001): initial * factor^(n-1), capped, optional jitter.
         # retry_initial_delay=0 redelivers immediately.
         self._schedule = RetrySchedule(max_consumer_attempts, retry_initial_delay, retry_max_delay, retry_backoff_factor, retry_jitter)
-        # confirm_timeout: how long publish() waits for the broker's confirm before the outcome is "unknown".
-        # fail_on_unroutable: raise UnroutableMessageError when no queue is bound to the contract's exchange. Off by default:
-        # with publish/subscribe, having no subscriber yet is normal and the broker silently drops the message.
-        self._confirm_timeout, self._fail_on_unroutable = confirm_timeout, fail_on_unroutable
         # Opt-in duplicate suppression by message id (docs/idempotency.md).
         self._inbox = InboxGuard(inbox, inbox_options) if inbox is not None else None
         # tracing=False: no spans, no traceparent written, an incoming one ignored. Correlation ids still work (docs/observability.md).
@@ -154,7 +148,6 @@ class Messaging:
         self._requests: dict[str, tuple[ContractIdentity, ContractIdentity]] = {}   # request name -> (request, response)
         self._pending: dict[str, tuple[asyncio.Future[Any], ContractIdentity]] = {}   # request message id -> the caller waiting for its response
         self._reply_queue: str | None = None
-        self._reply_consumer: tuple[aio_pika.abc.AbstractQueue, str] | None = None
         self._responders: dict[str, ContractIdentity] = {}   # request name -> response contract
         self._store = ContractStore()
         # Extra versions a consumer was explicitly configured to accept, by contract name (docs/contract-refresh.md).
@@ -167,15 +160,10 @@ class Messaging:
         self._refresh_task: asyncio.Task[None] | None = None
         self._nudges: set[asyncio.Task[Any]] = set()
         self._refresh_registry: RegistryClient | None = None
-        self._connection: aio_pika.abc.AbstractRobustConnection | None = None
-        self._channel: aio_pika.abc.AbstractRobustChannel | None = None
-        self._consumer_tags: list[tuple[aio_pika.abc.AbstractQueue, str]] = []
-        self._inflight: set[asyncio.Task[None]] = set()
         self._ready = False
         self._notify_handler: _notifications.NotificationHandler | None = None
         self._notify_resync: _notifications.ResyncHandler | None = None
         self._deduper = _notifications.NotificationDeduper()
-        self._notify_consumer: tuple[aio_pika.abc.AbstractQueue, str] | None = None
 
     # -- declaration ----------------------------------------------------------------------------------------
     def _note(self, validate: bool, *identities: ContractIdentity) -> None:
@@ -186,6 +174,7 @@ class Messaging:
         """Declare an event contract this application publishes. ``validate=False`` publishes it with no registered schema and no
         validation (docs: Contract Lifecycle); by default the contract must be registered first and startup fails if it is not."""
         identity = ContractIdentity.parse(contract)
+        self._transport.require(TransportCapabilities.EVENTS, "Publishing events needs publish/subscribe delivery.")
         existing = self._publishes.get(identity.name)
         if existing and existing != identity:
             raise ValueError(f"{identity.name} is already registered for publishing as version {existing.version}.")
@@ -198,6 +187,7 @@ class Messaging:
         yet. A version that is not listed is rejected. You are asserting that the handler reads those versions' payloads.
         ``validate=False`` consumes without a registered schema: nothing is validated (the payload must still be JSON)."""
         identity = ContractIdentity.parse(contract)
+        self._transport.require(TransportCapabilities.CONSUMING, "Consuming events needs a consumer-capable transport.")
         if any(i.name == identity.name for i, _ in self._consumes):
             raise ValueError(f"{identity.name} already has a consumer in this application.")
         if any(i.name == identity.name for i, _ in self._commands):
@@ -214,6 +204,7 @@ class Messaging:
     def sends(self, contract: str, *, validate: bool = True) -> None:
         """Declare a contract this application sends as a command to a named endpoint with :meth:`send` (docs/commands.md)."""
         identity = ContractIdentity.parse(contract)
+        self._transport.require(TransportCapabilities.COMMANDS, "Commands need point-to-point delivery to a named endpoint.")
         existing = self._sends.get(identity.name)
         if existing and existing != identity:
             raise ValueError(f"{identity.name} is already registered for sending as version {existing.version}.")
@@ -227,6 +218,7 @@ class Messaging:
         if not topology.valid_endpoint(self.application_name):
             raise ValueError(f"application_name '{self.application_name}' is not a valid endpoint name: use 1-128 ASCII letters, "
                              "digits, '.', '_' or '-', starting with a letter or digit.")
+        self._transport.require(TransportCapabilities.COMMANDS, "Commands need point-to-point delivery to a named endpoint.")
         if any(i.name == identity.name for i, _ in self._commands):
             raise ValueError(f"{identity.name} already has a command handler in this application.")
         if any(i.name == identity.name for i, _ in self._consumes):
@@ -237,8 +229,7 @@ class Messaging:
     def requests(self, request_contract: str, response_contract: str, *, validate: bool = True) -> None:
         """Declare a request this application asks with :meth:`request`, and the response contract it expects back (docs/request-response.md)."""
         req, resp = ContractIdentity.parse(request_contract), ContractIdentity.parse(response_contract)
-        if not topology.valid_reply_address(topology.reply_queue_name(self.application_name, "0" * 32)):
-            raise ValueError(f"application_name '{self.application_name}' cannot own a reply queue: it must be a valid endpoint name.")
+        self._request_transport().validate_reply_owner(self.application_name)
         if req.name == resp.name:
             raise ValueError("A request and its response must be different contracts.")
         existing = self._requests.get(req.name)
@@ -251,11 +242,17 @@ class Messaging:
         """Answer ``request_contract`` requests addressed to this application: ``handler`` returns the response payload (validated against
         ``response_contract`` before it is sent). Raise :class:`RequestFailure` to reject on purpose. Workers sharing ``application_name`` compete."""
         req, resp = ContractIdentity.parse(request_contract), ContractIdentity.parse(response_contract)
+        self._request_transport()
         if req.name == resp.name:
             raise ValueError("A request and its response must be different contracts.")
         self.handles(request_contract, self._responder(resp, handler), validate=validate)
         self._responders[req.name] = resp
         self._note(validate, resp)
+
+    def _request_transport(self) -> RequestTransport:
+        self._transport.require(TransportCapabilities.REQUEST_REPLY, "Request/response needs reply addresses.")
+        assert isinstance(self._transport, RequestTransport)
+        return self._transport
 
     def _request_contracts(self) -> list[ContractIdentity]:
         return [i for pair in self._requests.values() for i in pair] + list(self._responders.values())
@@ -316,7 +313,12 @@ class Messaging:
 
     @property
     def is_ready(self) -> bool:
-        return self._ready and self._connection is not None and not self._connection.is_closed
+        return self._ready and self._transport.is_ready
+
+    @property
+    def transport(self) -> MessageTransport:
+        """The transport in use (its ``provider`` and ``capabilities`` say what it can do)."""
+        return self._transport
 
     # -- lifecycle ------------------------------------------------------------------------------------------
     async def start(self) -> None:
@@ -327,7 +329,7 @@ class Messaging:
                 await self._start_once()
                 return
             except StartupError as ex:
-                if not isinstance(ex.__cause__, _TRANSIENT) or asyncio.get_running_loop().time() >= deadline:
+                if not self._is_transient(ex.__cause__) or asyncio.get_running_loop().time() >= deadline:
                     await self._close_transport()
                     raise
                 wait = min(delay, 10.0) * (0.5 + random.random())
@@ -335,6 +337,9 @@ class Messaging:
                 await self._close_transport()
                 await asyncio.sleep(wait)
                 delay *= 2
+
+    def _is_transient(self, error: BaseException | None) -> bool:
+        return error is not None and (isinstance(error, _TRANSIENT) or self._transport.is_transient(error))
 
     async def _start_once(self) -> None:
         wanted = self._declared()
@@ -366,7 +371,7 @@ class Messaging:
                     self._store.add(Contract(identity, body["hash"], SchemaValidator(body["schema"])))
                 except StartupError as ex:
                     problems.append(str(ex))
-                    transient = transient or (ex.__cause__ if isinstance(ex.__cause__, _TRANSIENT) else None)
+                    transient = transient or (ex.__cause__ if self._is_transient(ex.__cause__) else None)
                 except ValueError as ex:
                     problems.append(f"Contract {identity} has an invalid schema: {ex}")
         finally:
@@ -377,42 +382,32 @@ class Messaging:
             err.__cause__ = transient
             raise err
 
-        try:
-            self._connection = await aio_pika.connect_robust(self._amqp_url, timeout=15)
-            self._channel = await self._connection.channel(publisher_confirms=True)
-            await self._channel.set_qos(prefetch_count=self._prefetch)
-            for identity in self._publishes.values():
-                await self._channel.declare_exchange(topology.exchange_name(identity.name), aio_pika.ExchangeType.FANOUT, durable=True)
-            self._warn_unused_queue_overrides()
-            # Declare every queue first, then start consuming: a conflicting queue fails startup before any handler can run.
-            declared = []
-            for command, group in ((False, self._consumes), (True, self._commands)):
-                for identity, handler in group:
-                    declared.append((identity, handler, await self._declare_consumer(identity, command)))
-            for identity, handler, queues in declared:
-                await self._start_consumer(identity, handler, queues)
-            if self._requests:
-                await self._start_reply_consumer()
-            if self._notify_handler is not None or self._refresh_on_notification:
-                await self._start_notifications()
-        except _TRANSIENT as ex:
-            raise StartupError(f"RabbitMQ unavailable: {ex}") from ex
+        transport = self._transport
+        for identity in self._publishes.values():
+            transport.declare_publisher(identity)
+        await transport.start()
+        if self._consumes or self._commands:
+            transport.require(TransportCapabilities.CONSUMING, "Consuming events and commands needs a transport that delivers messages.")
+            assert isinstance(transport, ConsumerTransport)
+            endpoints = [ConsumerEndpoint(identity, self._pipeline_handler(identity, handler, command), command)
+                         for command, group in ((False, self._consumes), (True, self._commands)) for identity, handler in group]
+            await transport.start_consuming(endpoints, ConsumeSettings(self._schedule, self._shutdown_timeout))
+        if self._requests:
+            self._reply_queue = await self._request_transport().start_reply_consumer(self._on_reply)
+        if self._notify_handler is not None or self._refresh_on_notification:
+            await self._start_notifications()
         self._ready = True
         if self._refresh_interval > 0 and (self._refresh_task is None or self._refresh_task.done()):
             self._refresh_task = asyncio.ensure_future(self._reconcile_loop())
         log.info("Messaging runtime ready (%d contract(s))", len(self._store.items))
 
     async def _start_notifications(self) -> None:
-        assert self._channel is not None and self._connection is not None
-        exchange = await self._channel.declare_exchange(_notifications.EXCHANGE_NAME, aio_pika.ExchangeType.FANOUT, durable=True)
-        # Exclusive and auto-delete: this instance's own copy of every notification (no competing consumers), gone when it is.
-        queue = await self._channel.declare_queue(
-            f"{self.application_name}.contract-events.{uuid.uuid4().hex}", durable=False, exclusive=True, auto_delete=True)
-        await queue.bind(exchange, routing_key="")
-        tag = await queue.consume(self._on_notification, no_ack=True)   # best effort: nothing is redelivered
-        self._notify_consumer = (queue, tag)
+        self._transport.require(TransportCapabilities.NOTIFICATIONS, "Registry notifications are delivered over the broker.")
+        transport = self._transport
+        assert isinstance(transport, NotificationTransport)
         if self._notify_resync is not None or self._refresh_on_notification:
-            self._connection.reconnect_callbacks.add(self._after_reconnect)
+            transport.on_reconnect(self._after_reconnect)
+        await transport.start_notifications(self.process_notification)
 
     async def _after_reconnect(self, *_: object) -> None:
         try:
@@ -456,16 +451,6 @@ class Messaging:
         except Exception:  # noqa: BLE001
             log.exception("Background refresh of %s failed", identity)
 
-    async def _on_notification(self, message: AbstractIncomingMessage) -> None:
-        task = asyncio.current_task()
-        if task is not None:
-            self._inflight.add(task)   # stop() waits for a running handler, like any consumer
-        try:
-            await self.process_notification(message.body)
-        finally:
-            if task is not None:
-                self._inflight.discard(task)
-
     async def process_notification(self, body: bytes) -> None:
         """Handle one received body: parse, drop malformed and duplicates, call the handler. Public so tests can feed bodies."""
         result, event, error = _notifications.parse_notification(body)
@@ -488,129 +473,15 @@ class Messaging:
         except Exception:  # noqa: BLE001 - a failing handler must not break the listener
             log.exception("The contract notification handler failed for %s:%s", event.name, event.version)
 
-    async def _declare_queue(self, name: str, queue_type: str, arguments: dict | None = None, wait_queue: bool = False):
-        """Declares a durable queue. A mismatch with an existing queue is a 406 from the broker, reported as TopologyConflictError; nothing is deleted or altered."""
-        assert self._channel is not None
-        try:
-            return await self._channel.declare_queue(name, durable=True, arguments=arguments or topology.queue_arguments(queue_type) or None)
-        except aio_pika.exceptions.ChannelPreconditionFailed as ex:
-            raise TopologyConflictError(name, queue_type, str(ex), wait_queue=wait_queue) from ex
-
-    def _warn_unused_queue_overrides(self) -> None:
-        if self._warned_overrides:
-            return
-        self._warned_overrides = True
-        used = {i.name for i, _ in self._consumes} | {i.name for i, _ in self._commands}
-        for contract in self._contract_queue_types.keys() - used:
-            log.warning("contract_queue_types has an entry for %r, which this application does not consume; the default queue type applies to its queues", contract)
-
-    async def _declare_consumer(self, identity: ContractIdentity, command: bool) -> tuple[str, dict]:
-        assert self._channel is not None
-        # A command handler consumes its own queue, bound to nothing: it never sees events of the same contract (docs/commands.md).
-        queue_name = (topology.command_queue_name(self.application_name, identity.name) if command
-                      else topology.queue_name(self.application_name, identity.name))
-        queues = {}
-        queue_type = self._contract_queue_types.get(identity.name, self._queue_type)
-        for q in (queue_name, topology.invalid_queue_name(queue_name), topology.error_queue_name(queue_name)):
-            queues[q] = await self._declare_queue(q, queue_type)
-        if not command:
-            exchange = await self._channel.declare_exchange(topology.exchange_name(identity.name), aio_pika.ExchangeType.FANOUT, durable=True)
-            await queues[queue_name].bind(exchange, routing_key="")
-        for delay_ms in self._schedule.tiers():   # one uniform-TTL wait queue per delay; expiry dead-letters back to the consumer queue
-            await self._declare_queue(topology.retry_queue_name(queue_name, delay_ms), "quorum", {
-                "x-queue-type": "quorum", "x-dead-letter-strategy": "at-least-once", "x-overflow": "reject-publish",
-                "x-message-ttl": delay_ms, "x-dead-letter-exchange": "", "x-dead-letter-routing-key": queue_name}, wait_queue=True)
-        return queue_name, queues
-
-    async def _start_consumer(self, identity: ContractIdentity, handler: Handler, declared: tuple[str, dict]) -> None:
-        queue_name, queues = declared
-        pipeline = ConsumerPipeline(self._store.items[identity], handler, self._max_attempts, self._discard, self._inbox, queue_name,
+    def _pipeline_handler(self, identity: ContractIdentity, handler: Handler, command: bool) -> "_PipelineHandler":
+        """The core's side of a delivery for one contract: the consumer pipeline (validation, inbox, retry decisions), and the failed-request reply."""
+        # The consumer's name on the broker is what the inbox keys on, so it is the transport's (for RabbitMQ: the queue, as ever).
+        assert isinstance(self._transport, ConsumerTransport)
+        consumer = self._transport.consumer_name(identity, command)
+        pipeline = ConsumerPipeline(self._store.items[identity], handler, self._max_attempts, self._discard, self._inbox, consumer,
                                     accepted=_Accepted(self._store, self._accepts.get(identity.name, []), self._nudge) if self._accepts.get(identity.name) else None,
                                     tracing=self._tracing)
-
-        async def on_message(message: AbstractIncomingMessage) -> None:
-            task = asyncio.current_task()
-            assert task is not None
-            self._inflight.add(task)
-            try:
-                await self._process(message, pipeline, queue_name)
-            finally:
-                self._inflight.discard(task)
-
-        tag = await queues[queue_name].consume(on_message, no_ack=False)
-        self._consumer_tags.append((queues[queue_name], tag))
-
-    async def _process(self, message: AbstractIncomingMessage, pipeline: ConsumerPipeline, queue_name: str) -> None:
-        headers = _normalize_headers(message.headers)
-        result = await pipeline.handle(message.body, headers)
-        failure_code: str | None = None   # set when a request reached its final failure: the caller is told after the settle
-        try:
-            match result.disposition:
-                case Disposition.ACK:
-                    await message.ack()
-                case Disposition.INVALID:
-                    await self._republish(topology.invalid_queue_name(queue_name), message, {
-                        H_INVALID_REASON: result.reason or "invalid message",
-                        H_INVALID_ERRORS: json.dumps([{"path": e.path, "message": e.message} for e in result.errors], ensure_ascii=False),
-                        H_INVALID_TIMESTAMP: _utc_now(),
-                        H_INVALID_CONSUMER: self.application_name,
-                    }, queue_name)
-                    await message.ack()
-                    failure_code = "invalid-request"
-                case Disposition.RETRY:
-                    failed = read_retry_count(headers) + 1
-                    delay_ms = self._schedule.delay_ms(failed)
-                    await self._republish(queue_name if delay_ms == 0 else topology.retry_queue_name(queue_name, delay_ms),
-                                          message, {
-                        H_RETRY_COUNT: str(failed),
-                        H_RETRY_REASON: result.reason or "consumer failed",
-                        H_RETRY_TIMESTAMP: _utc_now(),
-                    }, queue_name)
-                    await message.ack()
-                case Disposition.DEFER:
-                    # Look again later without spending an attempt: same x-retry-count, parked in a wait queue.
-                    delay_ms = self._schedule.delay_ms(max(1, read_retry_count(headers)))
-                    parked = delay_ms > 0 and delay_ms in self._schedule.tiers()
-                    if not parked:
-                        await asyncio.sleep(1.0)   # no wait queue to use: pause here instead
-                    await self._republish(topology.retry_queue_name(queue_name, delay_ms) if parked else queue_name, message,
-                                          {H_RETRY_REASON: result.reason or "deferred"}, queue_name)
-                    await message.ack()
-                case Disposition.FAULT:
-                    await self._republish(topology.error_queue_name(queue_name), message, {
-                        H_ERROR_REASON: result.reason or "consumer failed",
-                        H_ERROR_TIMESTAMP: _utc_now(),
-                        H_ERROR_CONSUMER: self.application_name,
-                    }, queue_name)
-                    await message.ack()
-                    failure_code = "handler-failed"
-                case Disposition.DISCARD:
-                    await message.reject(requeue=False)
-                    failure_code = "handler-failed"
-        except Exception:  # noqa: BLE001 - never lose a message: give it back to the broker
-            log.exception("Could not settle message; requeueing")
-            await asyncio.sleep(1.0)   # avoid a hot redelivery loop when the retry/error queue is broken
-            try:
-                await message.nack(requeue=True)
-            except Exception:  # noqa: BLE001 - connection is gone; the broker redelivers on its own
-                pass
-            return
-        if failure_code is not None and headers.get(H_MESSAGE_KIND) == "request":
-            await self._reply_failure(headers, failure_code)
-
-    async def _republish(self, queue: str, original: AbstractIncomingMessage, extra: dict[str, str], original_queue: str) -> None:
-        """Confirmed, mandatory copy via the default exchange: a missing target queue fails (original is requeued), never drops.
-        The broker's own x-death bookkeeping is dropped; x-retry-* replaces it."""
-        assert self._channel is not None
-        headers = {k: v for k, v in (original.headers or {}).items() if k != "x-death" and not k.startswith("x-first-death-")}
-        headers[H_ORIGINAL_QUEUE] = original_queue
-        headers.update(extra)
-        result = await self._channel.default_exchange.publish(
-            aio_pika.Message(original.body, content_type=original.content_type, message_id=original.message_id,
-                             delivery_mode=aio_pika.DeliveryMode.PERSISTENT, headers=headers),
-            routing_key=queue, mandatory=True)
-        if isinstance(result, DeliveredMessage):   # a basic.return instead of a plain ack: the queue does not exist
-            raise RuntimeError(f"queue '{queue}' does not exist (message returned)")
+        return _PipelineHandler(pipeline, self)
 
     async def _close_transport(self) -> None:
         self._ready = False
@@ -622,13 +493,8 @@ class Messaging:
             if not fut.done():
                 fut.set_exception(TransportUnavailableError("Messaging stopped, or the broker connection was closed, while waiting for a response."))
         self._pending.clear()
-        self._reply_queue, self._reply_consumer = None, None
-        conn, self._connection, self._channel = self._connection, None, None
-        if conn is not None:
-            try:
-                await conn.close()
-            except Exception:  # noqa: BLE001
-                pass
+        self._reply_queue = None
+        await self._transport.stop()
 
     async def stop(self) -> None:
         """Stop taking deliveries, let in-flight handlers finish (bounded), then close."""
@@ -637,24 +503,8 @@ class Messaging:
             self._refresh_task.cancel()
             await asyncio.gather(self._refresh_task, return_exceptions=True)
             self._refresh_task = None
-        for queue, tag in self._consumer_tags:
-            try:
-                await queue.cancel(tag)
-            except Exception:  # noqa: BLE001
-                pass
-        self._consumer_tags.clear()
-        if self._notify_consumer is not None:
-            try:
-                await self._notify_consumer[0].cancel(self._notify_consumer[1])
-            except Exception:  # noqa: BLE001
-                pass
-            self._notify_consumer = None
-        if self._inflight:
-            _, pending = await asyncio.wait(set(self._inflight), timeout=self._shutdown_timeout)
-            for t in pending:
-                t.cancel()  # message stays unacknowledged and is redelivered
-            if pending:
-                log.warning("Shutdown timeout: cancelled %d in-flight handler(s)", len(pending))
+        if isinstance(self._transport, ConsumerTransport):
+            await self._transport.stop_consuming()   # stop taking deliveries; in-flight handlers finish, bounded by shutdown_timeout
         await self._close_transport()
         log.info("Messaging runtime stopped")
 
@@ -683,7 +533,7 @@ class Messaging:
         pair = self._requests.get(contract_name)
         if pair is None:
             raise ValueError(f"{contract_name} is not declared as a request. Call requests('{contract_name}:<version>', '<response>:<version>').")
-        if not self.is_ready or self._channel is None or self._reply_queue is None:
+        if not self.is_ready or self._reply_queue is None:
             raise TransportUnavailableError("Cannot request: messaging is not ready (not started, or the broker connection is down).")
         identity, _ = pair
         message_id = uuid.uuid4()
@@ -708,15 +558,8 @@ class Messaging:
         finally:
             self._pending.pop(key, None)
 
-    async def _start_reply_consumer(self) -> None:
-        assert self._channel is not None
-        name = topology.reply_queue_name(self.application_name, uuid.uuid4().hex)
-        queue = await self._channel.declare_queue(name, durable=False, exclusive=True, auto_delete=True)
-        tag = await queue.consume(self._on_reply, no_ack=True)
-        self._reply_queue, self._reply_consumer = name, (queue, tag)
-
-    async def _on_reply(self, message: AbstractIncomingMessage) -> None:
-        headers = _normalize_headers(message.headers)
+    async def _on_reply(self, message: InboundTransportMessage) -> None:
+        headers = message.headers
         request_id = (headers.get(H_IN_REPLY_TO) or "").lower()
         entry = self._pending.get(request_id)
         if entry is None or entry[0].done():
@@ -753,7 +596,7 @@ class Messaging:
     def _responder(self, resp: ContractIdentity, handler: Callable[[MessageContext], Awaitable[Any]]) -> Handler:
         async def respond(ctx: MessageContext) -> None:
             reply_to = ctx.headers.get(H_REPLY_TO)
-            if ctx.headers.get(H_MESSAGE_KIND) != "request" or not topology.valid_reply_address(reply_to):
+            if ctx.headers.get(H_MESSAGE_KIND) != "request" or not self._request_transport().is_valid_reply_address(reply_to):
                 raise InvalidMessageError("A request handler received a message without a valid reply address (sent with send() instead of request()?).")
             if _expired(ctx.headers.get(H_EXPIRES_AT)):
                 log.warning("Skipped request %s: its caller stopped waiting (or caller and responder clocks differ by more than %ss)", ctx.message_id, _CLOCK_TOLERANCE)
@@ -774,7 +617,9 @@ class Messaging:
     async def _reply_failure(self, headers: dict[str, str], code: str) -> None:
         """Tell the caller its request ended in the invalid / error queue. Best effort: the request is already settled."""
         reply_to, request_id = headers.get(H_REPLY_TO), headers.get(H_MESSAGE_ID)
-        if not topology.valid_reply_address(reply_to) or not request_id:
+        if TransportCapabilities.REQUEST_REPLY not in self._transport.capabilities:
+            return
+        if not self._request_transport().is_valid_reply_address(reply_to) or not request_id:
             return
         text = ("The request did not satisfy its contract." if code == "invalid-request"
                 else "The request could not be processed.")
@@ -785,8 +630,6 @@ class Messaging:
             log.warning("Could not send the %s response for request %s", code, request_id, exc_info=True)
 
     async def _publish_reply(self, reply_to: str, request_id: Any, correlation: str, response: ContractIdentity | None, payload: Any) -> None:
-        if self._channel is None or self._channel.is_closed:
-            raise TransportUnavailableError("Cannot reply: the broker channel is closed (recovering).")
         message_id = uuid.uuid4()
         request_id = str(request_id).lower()
         name, version = (response.name, response.version) if response else (ERROR_RESPONSE_TYPE, "1.0")
@@ -796,17 +639,13 @@ class Messaging:
                    H_SOURCE: self.application_name, "x-correlation-id": correlation, "x-causation-id": request_id,
                    H_MESSAGE_KIND: "response", H_IN_REPLY_TO: request_id, H_REPLY_STATUS: "ok" if response else "error"}
         telemetry.inject(self._tracing, headers)
-        message = aio_pika.Message(json.dumps(envelope, ensure_ascii=False, separators=(",", ":")).encode("utf-8"),
-                                   content_type="application/json", message_id=str(message_id),
-                                   delivery_mode=aio_pika.DeliveryMode.NOT_PERSISTENT, headers=headers)
-        result = await self._channel.default_exchange.publish(message, routing_key=reply_to, mandatory=True, timeout=self._confirm_timeout)
-        if isinstance(result, DeliveredMessage):   # returned: the caller is gone; there is nobody to tell
-            log.info("Dropped the response to request %s: its caller's reply queue no longer exists", request_id)
+        body = json.dumps(envelope, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        await self._request_transport().publish_reply(reply_to, OutboundTransportMessage(response or ContractIdentity(ERROR_RESPONSE_TYPE, "1.0"), body, headers, persistent=False))
 
     async def publish(self, contract_name: str, payload: Any, *, correlation_id: str | None = None,
                       causation_id: str | None = None) -> uuid.UUID:
         """Validate ``payload`` locally against the contract, wrap in the envelope and publish with a broker confirm."""
-        if not self.is_ready or self._channel is None:
+        if not self.is_ready:
             raise TransportUnavailableError("Cannot publish: messaging is not ready (not started, or the broker connection is down).")
         identity = self._publishes.get(contract_name)
         if identity is None:
@@ -822,7 +661,7 @@ class Messaging:
         if not topology.valid_endpoint(endpoint):
             raise ValueError(f"{endpoint!r} is not a valid endpoint name: use 1-128 ASCII letters, digits, '.', '_' or '-', "
                              "starting with a letter or digit.")
-        if not self.is_ready or self._channel is None:
+        if not self.is_ready:
             raise TransportUnavailableError("Cannot send: messaging is not ready (not started, or the broker connection is down).")
         identity = self._sends.get(contract_name)
         if identity is None:
@@ -864,42 +703,22 @@ class Messaging:
             headers.update(extra_headers)
         telemetry.inject(self._tracing, headers)
         body = json.dumps(envelope, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-        message = aio_pika.Message(body, content_type="application/json", message_id=str(message_id),
-                                   delivery_mode=aio_pika.DeliveryMode.PERSISTENT, headers=headers, expiration=ttl_seconds)
-        try:
-            # A command goes to the default exchange, which routes by queue name; mandatory makes a missing queue come back.
-            exchange = (self._channel.default_exchange if endpoint is not None
-                        else await self._channel.get_exchange(topology.exchange_name(identity.name), ensure=False))
-        except Exception as ex:  # noqa: BLE001 - nothing has been sent yet
-            raise TransportUnavailableError(f"Publish failed before sending: {ex}") from ex
-        if self._channel.is_closed:
-            raise TransportUnavailableError("Cannot publish: the broker channel is closed (recovering); the message was not sent.")
-        try:
-            # CancelledError is deliberately not caught: before the send it means "not sent", after it "outcome unknown".
-            result = await exchange.publish(
-                message, routing_key=topology.command_queue_name(endpoint, identity.name) if endpoint is not None else "",
-                mandatory=self._fail_on_unroutable or endpoint is not None, timeout=self._confirm_timeout)
-        except aiormq.exceptions.PublishError as ex:
-            if endpoint is not None:
-                raise EndpointNotFoundError(endpoint, f"RabbitMQ returned the command for {identity}: endpoint '{endpoint}' does not exist "
-                                                      "(no worker of it has ever started), so it was not delivered.") from ex
-            raise UnroutableMessageError(f"RabbitMQ accepted the message for {identity} but no queue is bound to its exchange "
-                                         "(nobody is subscribed), so it was dropped.") from ex
-        except aiormq.exceptions.DeliveryError as ex:
-            raise PublishRejectedError(f"RabbitMQ rejected the message for {identity} (negative acknowledgement).") from ex
-        except (asyncio.TimeoutError, TimeoutError) as ex:
-            raise PublishOutcomeUnknownError(f"RabbitMQ did not confirm the message for {identity} within "
-                                             f"{self._confirm_timeout:g}s. It may or may not have been accepted.") from ex
-        except aiormq.exceptions.ChannelInvalidStateError as ex:
-            raise TransportUnavailableError(f"Publish failed before sending: {ex}") from ex
-        except (aiormq.exceptions.AMQPError, ConnectionError, OSError) as ex:
-            raise PublishOutcomeUnknownError(f"The broker connection failed before the message for {identity} was confirmed: {ex}. "
-                                             "It may or may not have been accepted.") from ex
-        if (self._fail_on_unroutable or endpoint is not None) and isinstance(result, DeliveredMessage):   # a basic.return instead of a plain ack
-            if endpoint is not None:
-                raise EndpointNotFoundError(endpoint, f"RabbitMQ returned the command for {identity}: endpoint '{endpoint}' does not exist "
-                                                      "(no worker of it has ever started), so it was not delivered.")
-            raise UnroutableMessageError(f"RabbitMQ accepted the message for {identity} but no queue is bound to its exchange "
-                                         "(nobody is subscribed), so it was dropped.")
+        await self._transport.publish(OutboundTransportMessage(identity, body, headers, endpoint, ttl_seconds))
         log.info("Published message %s for contract %s", message_id, identity)
         return message_id
+
+
+class _PipelineHandler:
+    """Adapts the consumer pipeline to the transport's :class:`~polytransit.transport.InboundHandler` interface (and tells a failed request's caller)."""
+
+    def __init__(self, pipeline: ConsumerPipeline, messaging: Messaging):
+        self._pipeline, self._messaging = pipeline, messaging
+
+    async def handle(self, message: InboundTransportMessage) -> InboundResult:
+        return await self._pipeline.handle(message.body, message.headers)
+
+    async def notify_failure(self, message: InboundTransportMessage, result: InboundResult) -> None:
+        if message.headers.get(H_MESSAGE_KIND) != "request":
+            return
+        code = "invalid-request" if result.disposition is Disposition.INVALID else "handler-failed"
+        await self._messaging._reply_failure(message.headers, code)
