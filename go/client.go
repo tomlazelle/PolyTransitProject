@@ -70,7 +70,9 @@ type Messaging struct {
 	requests   map[string][2]ContractIdentity
 	responders map[string]ContractIdentity
 
-	store map[ContractIdentity]*Contract
+	contracts    *contractStore
+	registry     *registryClient
+	registryOnce sync.Once
 	// strict holds every contract declared WITHOUT Unvalidated(): these are loaded from the registry and enforced.
 	strict map[ContractIdentity]bool
 
@@ -147,7 +149,7 @@ func New(cfg Config) (*Messaging, error) {
 		tel:       telemetry{enabled: !cfg.DisableTracing, provider: cfg.TracerProvider},
 		publishes: map[string]ContractIdentity{}, sends: map[string]ContractIdentity{},
 		requests: map[string][2]ContractIdentity{}, responders: map[string]ContractIdentity{},
-		store: map[ContractIdentity]*Contract{}, strict: map[ContractIdentity]bool{}, pending: map[string]*pendingRequest{},
+		contracts: newContractStore(logger), strict: map[ContractIdentity]bool{}, pending: map[string]*pendingRequest{},
 	}, nil
 }
 
@@ -488,7 +490,7 @@ func (m *Messaging) Start(ctx context.Context) error {
 		return errors.New("stopped while starting")
 	}
 	m.mu.Unlock()
-	m.log.Info("messaging runtime ready", "contracts", len(m.store))
+	m.log.Info("messaging runtime ready", "contracts", m.contracts.count())
 	return nil
 }
 
@@ -503,17 +505,17 @@ func (m *Messaging) startOnce(ctx context.Context) error {
 }
 
 func (m *Messaging) loadContracts(ctx context.Context) error {
-	registry := newRegistryClient(m.cfg.RegistryURL, m.tokenFunc())
+	registry := m.registryClient()
 	var problems []string
 	var transient bool
 	for _, id := range m.wanted() {
-		if _, ok := m.store[id]; ok {
+		if m.contracts.get(id) != nil {
 			continue
 		}
 		if !m.strict[id] {
 			// Explicitly declared Unvalidated(): no registry request and no schema. The pipeline still checks the protocol and the envelope.
 			m.log.Warn("contract used without validation: it has no registered schema, so its messages are not checked", "contract", id.String())
-			m.store[id] = &Contract{Identity: id, Validator: NewAcceptAnyValidator()}
+			m.contracts.add(&Contract{Identity: id, Validator: NewAcceptAnyValidator()})
 			continue
 		}
 		if m.cfg.RegistryURL == "" {
@@ -529,12 +531,13 @@ func (m *Messaging) loadContracts(ctx context.Context) error {
 			}
 			continue
 		}
-		v, err := NewSchemaValidator(body.Schema)
-		if err != nil {
-			problems = append(problems, fmt.Sprintf("contract %s has an invalid schema: %v", id, err))
+		// The same decision a runtime refresh makes: nothing is loaded unless the contract passes every check.
+		d := Decide(id, "", body, "")
+		if d.Outcome != RefreshLoaded {
+			problems = append(problems, d.Reason)
 			continue
 		}
-		m.store[id] = &Contract{Identity: id, Hash: body.Hash, Validator: v}
+		m.contracts.add(&Contract{Identity: id, Hash: body.Hash, Validator: d.Validator})
 	}
 	if len(problems) > 0 {
 		return &StartupError{Message: "messaging startup failed:\n  - " + strings.Join(problems, "\n  - "), Transient: transient}
@@ -586,7 +589,7 @@ func (m *Messaging) configureTransport() error {
 		}
 		endpoints := make([]ConsumerEndpoint, 0, len(m.consumers))
 		for _, c := range m.consumers {
-			pipe := NewConsumerPipeline(m.store[c.id], c.handler, m.cfg.MaxConsumerAttempts, m.cfg.DiscardOnFailure)
+			pipe := NewConsumerPipeline(m.contracts.get(c.id), c.handler, m.cfg.MaxConsumerAttempts, m.cfg.DiscardOnFailure)
 			pipe.Queue, pipe.telemetry, pipe.log = ct.ConsumerName(c.id, c.command), m.tel, m.log
 			endpoints = append(endpoints, ConsumerEndpoint{Contract: c.id, Command: c.command, Handler: pipelineHandler{pipe, m}})
 		}

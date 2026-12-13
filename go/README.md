@@ -69,7 +69,7 @@ cd go && go run ./examples/quickstart
 
 ## Not in this release
 
-Runtime contract refresh and registry notifications (protocol 8.1 and 8.2), the idempotency inbox, the transactional outbox and
+Registry notifications and accepted versions (protocol 8.2; runtime refresh itself is available through `RefreshContract` and `ReconcileContracts`), the idempotency inbox, the transactional outbox and
 the admin and replay API are not implemented. They are optional or opt-in in the protocol and each needs its own surface; the
 SDK never claims them. Generated Go models are not offered by `polytransit-contracts generate` yet.
 

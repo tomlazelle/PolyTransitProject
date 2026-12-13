@@ -143,7 +143,7 @@ func (m *Messaging) readReply(expected ContractIdentity, headers map[string]stri
 	if env.MessageType != expected.Name {
 		return nil, fmt.Errorf("%w: expected a response of contract %s, got '%s'", ErrInvalidResponse, expected.Name, env.MessageType)
 	}
-	errs, err := m.store[expected].Validator.ValidateJSON(env.Payload)
+	errs, err := m.contracts.get(expected).Validator.ValidateJSON(env.Payload)
 	if err != nil || len(errs) > 0 {
 		return nil, fmt.Errorf("%w: the response failed validation against %s (%d error(s))", ErrInvalidResponse, expected, len(errs))
 	}
@@ -185,7 +185,7 @@ func (m *Messaging) responder(resp ContractIdentity, handler ResponseHandler) Ha
 		if err != nil {
 			return fmt.Errorf("the response cannot be written as JSON: %w", err)
 		}
-		errs, err := m.store[resp].Validator.ValidateJSON(wire)
+		errs, err := m.contracts.get(resp).Validator.ValidateJSON(wire)
 		if err != nil {
 			return err
 		}
