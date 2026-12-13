@@ -70,6 +70,8 @@ public class AwsSnsSqsUnitTests
         Assert.Throws<ArgumentException>(options.Validate);
         Assert.Throws<ArgumentException>(() => new AwsSnsSqsOptions { NamePrefix = "bad prefix!" }.Validate());
         Assert.Throws<ArgumentException>(() => new AwsSnsSqsOptions { AccountId = "123" }.Validate());
+        Assert.Throws<ArgumentException>(() => new AwsSnsSqsOptions { ParkingDepthInterval = TimeSpan.FromSeconds(-1) }.Validate());
+        new AwsSnsSqsOptions { ParkingDepthInterval = TimeSpan.Zero }.Validate();   // zero turns the monitor off
         new AwsSnsSqsOptions { AccountId = "123456789012", Region = "eu-west-1" }.Validate();
     }
 

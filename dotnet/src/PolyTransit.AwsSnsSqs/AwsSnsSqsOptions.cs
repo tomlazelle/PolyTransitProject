@@ -57,6 +57,12 @@ public sealed class AwsSnsSqsOptions
     /// <summary>How long SQS keeps a message, on queues this transport creates (1 minute to 14 days).</summary>
     public TimeSpan MessageRetention { get; set; } = TimeSpan.FromDays(4);
 
+    /// <summary>
+    /// How often the depth of each consumed queue's parking queue is read for the <c>polytransit.aws.parking_depth</c> metric (needs <c>sqs:GetQueueAttributes</c> on the parking queues). Zero turns the
+    /// monitor off; a failed read is logged (and the metric dropped after three in a row) and does not affect consuming.
+    /// </summary>
+    public TimeSpan ParkingDepthInterval { get; set; } = TimeSpan.FromMinutes(1);
+
     /// <summary>How long one SNS or SQS call may take before it fails. Past it, a publish's outcome is unknown (<see cref="PublishOutcomeUnknownException"/>).</summary>
     public TimeSpan OperationTimeout { get; set; } = TimeSpan.FromSeconds(30);
 
@@ -76,6 +82,7 @@ public sealed class AwsSnsSqsOptions
         if (MaxVisibilityExtension < TimeSpan.Zero) throw new ArgumentException("AwsSnsSqsOptions.MaxVisibilityExtension must not be negative.");
         if (MaxReceiveCount < 1) throw new ArgumentException("AwsSnsSqsOptions.MaxReceiveCount must be at least 1.");
         if (MessageRetention < TimeSpan.FromMinutes(1) || MessageRetention > TimeSpan.FromDays(14)) throw new ArgumentException("AwsSnsSqsOptions.MessageRetention must be between 1 minute and 14 days (SQS limit).");
+        if (ParkingDepthInterval < TimeSpan.Zero || ParkingDepthInterval > TimeSpan.FromDays(1)) throw new ArgumentException("AwsSnsSqsOptions.ParkingDepthInterval must be between zero (monitor off) and one day.");
         if (OperationTimeout <= TimeSpan.Zero) throw new ArgumentException("AwsSnsSqsOptions.OperationTimeout must be positive.");
         if (MaxRetries < 0) throw new ArgumentException("AwsSnsSqsOptions.MaxRetries must not be negative.");
         if (ShutdownTimeout < TimeSpan.Zero) throw new ArgumentException("AwsSnsSqsOptions.ShutdownTimeout must not be negative.");
@@ -101,6 +108,7 @@ public sealed class AwsSnsSqsOptions
         Int(section, "MaxRetries", v => MaxRetries = v);
         Span(section, "VisibilityTimeout", v => VisibilityTimeout = v);
         Span(section, "MaxVisibilityExtension", v => MaxVisibilityExtension = v);
+        Span(section, "ParkingDepthInterval", v => ParkingDepthInterval = v);
         Span(section, "MessageRetention", v => MessageRetention = v);
         Span(section, "OperationTimeout", v => OperationTimeout = v);
         Span(section, "ShutdownTimeout", v => ShutdownTimeout = v);

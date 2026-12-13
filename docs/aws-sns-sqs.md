@@ -18,7 +18,7 @@ builder.Services.AddMessaging(o =>
 });
 ```
 
-Settings can also come from the `AwsSnsSqs` configuration section (`Region`, `ServiceUrl`, `AccountId`, `CommandQueueOwnerAccountId`, `NamePrefix`, `ProvisioningMode`, `VerifyTopics`, `MaxConcurrentCalls`, `WaitTimeSeconds`, `VisibilityTimeout`, `MaxVisibilityExtension`, `MaxReceiveCount`, `MessageRetention`, `MaxRetries`, `OperationTimeout`, `ShutdownTimeout`). `Credentials` is code-only; leave it unset to use the SDK's default chain (IAM role, IRSA, SSO profile, environment). `ServiceUrl` points the transport at an emulator.
+Settings can also come from the `AwsSnsSqs` configuration section (`Region`, `ServiceUrl`, `AccountId`, `CommandQueueOwnerAccountId`, `NamePrefix`, `ProvisioningMode`, `VerifyTopics`, `MaxConcurrentCalls`, `WaitTimeSeconds`, `VisibilityTimeout`, `MaxVisibilityExtension`, `MaxReceiveCount`, `MessageRetention`, `MaxRetries`, `ParkingDepthInterval`, `OperationTimeout`, `ShutdownTimeout`). `Credentials` is code-only; leave it unset to use the SDK's default chain (IAM role, IRSA, SSO profile, environment). `ServiceUrl` points the transport at an emulator.
 
 ## Mapping and naming
 
@@ -78,17 +78,91 @@ SNS subscription     protocol sqs, endpoint <queue ARN>, attribute RawMessageDel
 * **Parking:** `Fault` and `Invalid` messages are written to the parking queue with `polytransit-parked-reason` (`fault`, `invalid`, `unrecognized`) and `polytransit-parked-detail`, plus the diagnostic headers (`x-error-*`, `x-invalid-*`), then deleted from the queue. SQS also moves a message to the parking queue after `MaxReceiveCount` receives (infrastructure failures).
 * **Shutdown:** in-flight handlers get `ShutdownTimeout`; then they are cancelled and their messages made visible at once.
 * **Health:** `ITransportStatus.IsConnected` is false before start, after a receive loop ends, and for 30 seconds after the last connection problem.
-* **Metrics** (meter `PolyTransit.AwsSnsSqs`): `polytransit.aws.published`, `.publish_failed` (outcome), `.settled` (disposition), `.abandoned`, `.visibility_extended`, `.unrecognized`.
+* **Metrics** (meter `PolyTransit.AwsSnsSqs`): `polytransit.aws.published`, `.publish_failed` (outcome), `.settled` (disposition), `.abandoned`, `.visibility_extended`, `.unrecognized`, and the gauge `.parking_depth{queue}` (see Operating it).
+
+## Reliability: how settlement maps to SQS
+
+| PolyTransit result | SQS action | Notes |
+| --- | --- | --- |
+| `Ack` | `DeleteMessage` | |
+| `Retry` (attempts left) | send a copy with a delivery delay, then delete the original | `x-retry-count` counts PolyTransit attempts; the copy is a new SQS message, so its receive count restarts at 1 |
+| `Defer` | send a copy with a delay, then delete; no attempt is spent | |
+| `Fault` (attempts exhausted) | send to the parking queue, then delete | `polytransit-parked-reason` = `fault`, `polytransit-parked-detail` = the failure reason, `x-error-consumer`, `x-error-timestamp` (UTC) in the headers |
+| `Invalid` | send to the parking queue, then delete | reason `invalid`; `x-invalid-errors` (JSON path/message list), `x-invalid-consumer`, `x-invalid-timestamp` (UTC) |
+| not PolyTransit's message | send to the parking queue, then delete | reason `unrecognized` |
+| `Discard` | `DeleteMessage` | dropped on purpose, by the handler's decision |
+| handler throws, connection lost | `ChangeMessageVisibility(0)` after a 1 second pause | SQS redelivers; its own receive count applies |
+| shutdown timeout elapsed | `ChangeMessageVisibility(0)` | another worker gets it immediately |
+
+* **Two counters, no conflict.** PolyTransit's retry count (`x-retry-count`, the configured schedule) governs *handler* failures: each retry is a fresh copy, so SQS's receive count restarts. SQS's *receive count* with the redrive policy (`MaxReceiveCount`, 10 by default on queues this transport creates) governs *infrastructure* failures (a crash, an exception escaping the handler, a visibility timeout that ran out): the message is redelivered and moved to the parking queue after that many receives. Either way it ends in the parking queue and is never dropped silently. The 1 second pause before a release bounds the redelivery rate of a broken dependency, so `MaxReceiveCount` is also the minimum number of seconds it takes to park.
+* **Limits.** A retry or defer delay is whole seconds and at most 15 minutes (SQS delivery delay); a longer configured delay is shortened to it. A visibility timeout is at most 12 hours and the transport extends it up to `MaxVisibilityExtension`. SQS keeps a message for `MessageRetention` (4 days by default, at most 14). A message, body plus attributes, is at most 256 KB.
+* **Visibility expiry.** While a handler runs the transport extends the visibility timeout. If an extension fails, or the handler outlives `MaxVisibilityExtension`, the message becomes visible and is delivered again with the same message id: handlers must tolerate duplicates, and the [inbox](idempotency.md) acknowledges one without running the handler. Tested: a handler more than twice as long as the visibility timeout is not redelivered while it runs; with the extension off, the redelivery carries the same message id.
+* **Settlement ambiguity.** A delete that fails after the handler succeeded leaves the message to be delivered again; a retry copy sent before a failed delete delivers twice. Both are at-least-once with the same message id, never loss. Standard queues can also deliver a message twice without any failure.
+* **Which distinctions need what.** `fault`, `invalid` and `unrecognized` are told apart by the attributes the *transport* writes when it parks a message. Messages that SQS itself moves (redrive after `MaxReceiveCount`) arrive in the same parking queue *without* a reason attribute: they carry the original body and `polytransit-headers`, and the SQS `DeadLetterQueueSourceArn` tells you which queue they left. Telling "handler kept failing" from "consumer crashed repeatedly" beyond that needs your own logs, and replaying needs admin tooling (below); there is no PolyTransit-owned replay service.
+* **Wrapping and raw delivery.** Events and commands reach the handler the same way: the queue message body is the canonical envelope and `polytransit-headers` holds the headers. Events get there through an SNS subscription with `RawMessageDelivery=true` (checked at startup in `VerifyExisting`, set by `CreateIfMissing`); commands skip SNS. A subscription without raw delivery would wrap the body in an SNS notification, which is why it is refused at startup and why a message without the headers attribute is parked as `unrecognized` rather than guessed at.
+* **Outbox.** Both the built-in and the standalone outbox dispatch events and commands through this transport (`IMessageTransport`; no separate HTTP publish path); an unknown publish outcome keeps the row pending and the retry reuses the message id, and a command row for a missing queue is reported unroutable (tested by the shared conformance suite).
+* **Excluded.** FIFO topics and queues (no ordering or SQS deduplication), native delayed delivery and scheduled messages (`IMessageScheduler` and the schedule providers are unchanged; `DelayedDelivery` is not declared), request/response, and broker-level unroutable detection (an SNS topic with no subscription accepts and drops; `UnroutableDetection` is not declared).
+
+## Operating it
+
+**Parking queues.** Every consumed queue has a parking queue (`<queue>__dlq`, 14 days retention when this transport creates it). Reasons: `fault`, `invalid`, `unrecognized` (written by PolyTransit) or none (moved by SQS redrive, with the same body and headers). The `x-message-id` in `polytransit-headers` identifies the original in every case.
+
+**Recovery and replay policy.**
+1. Alert on parking depth above zero: the `polytransit.aws.parking_depth{queue}` gauge (polled every `ParkingDepthInterval`, one minute by default, needs `sqs:GetQueueAttributes` on the parking queues), or the CloudWatch metric `ApproximateNumberOfMessagesVisible` of the parking queue.
+2. Read the reason and headers (SQS console *Poll for messages*, or `ReceiveMessage` with `MessageAttributeNames=["All"]`). For `invalid`, fix the producer or the contract; for `fault`, fix the consumer or its dependency.
+3. Replay by sending the parked body and headers again to the *same queue* (the queue, not the topic: a topic would fan it out to every application) with the same `x-message-id`, minus the retry and failure state (`x-retry-*`, `x-error-*`, `x-invalid-*`), so the replay gets a full set of attempts and the inbox suppresses a message that was in fact processed. Delete the parked copy only after the send succeeded. SQS's own *Start DLQ redrive* (console or `StartMessageMoveTask`) moves messages back to the source queue unchanged, which is right for redriven messages and wrong for `fault`/`invalid` ones (their headers carry failure state). Do not replay in bulk before the cause is fixed: the messages park again.
+
+```csharp
+var parkingUrl = (await sqs.GetQueueUrlAsync("pt-billing__orders_porder-submitted__dlq")).QueueUrl;
+var queueUrl = (await sqs.GetQueueUrlAsync("pt-billing__orders_porder-submitted")).QueueUrl;
+while (true)
+{
+    var batch = (await sqs.ReceiveMessageAsync(new ReceiveMessageRequest { QueueUrl = parkingUrl, MaxNumberOfMessages = 10, WaitTimeSeconds = 5, MessageAttributeNames = ["All"] })).Messages;
+    if (batch.Count == 0) break;                       // drained: the script ends
+    foreach (var parked in batch)
+    {
+        var headers = JsonSerializer.Deserialize<Dictionary<string, string>>(parked.MessageAttributes["polytransit-headers"].StringValue)!;
+        foreach (var key in headers.Keys.Where(k => k.StartsWith("x-retry-") || k.StartsWith("x-error-") || k.StartsWith("x-invalid-")).ToList()) headers.Remove(key);
+        await sqs.SendMessageAsync(new SendMessageRequest
+        {
+            QueueUrl = queueUrl, MessageBody = parked.Body,
+            MessageAttributes = { ["polytransit-headers"] = new MessageAttributeValue { DataType = "String", StringValue = JsonSerializer.Serialize(headers) } },
+        });
+        await sqs.DeleteMessageAsync(parkingUrl, parked.ReceiptHandle);   // only after the send succeeded
+    }
+}
+```
+
+**Monitoring.** CloudWatch per queue: `ApproximateNumberOfMessagesVisible` (backlog), `ApproximateAgeOfOldestMessage` (stuck consumers), `NumberOfMessagesSent`/`Deleted`, and the same for parking queues. PolyTransit metrics (meter `PolyTransit.AwsSnsSqs`): `published`, `publish_failed{outcome}`, `settled{disposition}`, `abandoned`, `visibility_extended`, `unrecognized`, `parking_depth{queue}`. Alert on growing backlog with no `settled` (no workers or stuck handlers), on a rising `abandoned` rate (a failing dependency), on `publish_failed{outcome=unknown}`, on parking depth above zero, and on `ITransportStatus.IsConnected` through the host health check (false before start, after a receive loop ends, and for 30 seconds after the last connection problem).
+
+**Least-privilege IAM.** Scope to the entities by prefix (`pt-` by default, one prefix per environment) rather than `*`. A consumer in `VerifyExisting` mode (ARNs shortened):
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    { "Sid": "ConsumeOwnQueues", "Effect": "Allow",
+      "Action": ["sqs:GetQueueUrl", "sqs:GetQueueAttributes", "sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:ChangeMessageVisibility", "sqs:SendMessage"],
+      "Resource": ["arn:aws:sqs:eu-west-1:111122223333:pt-billing__*"] },
+    { "Sid": "VerifySubscriptions", "Effect": "Allow",
+      "Action": ["sns:GetTopicAttributes", "sns:ListSubscriptionsByTopic", "sns:GetSubscriptionAttributes"],
+      "Resource": ["arn:aws:sns:eu-west-1:111122223333:pt-*"] }
+  ]
+}
+```
+
+(`sqs:SendMessage` on its own queues is for retry copies and parking.) A publisher and command sender needs only `sns:Publish` (plus `sns:GetTopicAttributes` unless `VerifyTopics` is off) on `arn:aws:sns:...:pt-*` and `sqs:GetQueueUrl` and `sqs:SendMessage` on the command queues it sends to (`arn:aws:sqs:...:pt-<endpoint>__*__cmd`). `CreateIfMissing` adds `sns:CreateTopic`, `sns:Subscribe`, `sqs:CreateQueue`, `sqs:SetQueueAttributes` and `sqs:TagQueue` on the same patterns: use it in development or in a provisioning job, not in production identities. Avoid `sqs:*` and `sns:*`. Queue policies must additionally allow the topic (events) or a foreign sender (cross-account commands), as above.
 
 ## Limitations
 
 * Standard topics and queues only: no FIFO, no ordering guarantee, no deduplication by SQS. Request/response, native delay and scheduling are not supported.
 * At-least-once: a crash between sending a retry or parking copy and deleting the original delivers the message twice, with the same message id.
 * The retry delay is whole seconds up to 15 minutes. A message larger than 256 KB (body plus attributes) is rejected by AWS.
-* Parking is explicit (a queue), but there is no tooling to replay it yet; PT-808 covers operations.
+* Parking is explicit (a queue); replay is an operator script or SQS's DLQ redrive, not a PolyTransit service.
 
 ## Tests
 
 * `dotnet test dotnet/tests/PolyTransit.AwsSnsSqs.Tests`: options, names, registration, capability reporting.
 * `dotnet test dotnet/tests/PolyTransit.IntegrationTests --filter "FullyQualifiedName~AwsSnsSqs"`: the shared [conformance suite](transport-conformance.md) and AWS specific tests against **LocalStack** (SNS, SQS, STS) in a container (Docker). The image is pinned to `localstack/localstack:4.4`, the last community release that starts without an account token. LocalStack does not enforce IAM, so permissions are verified only by the gated smoke test.
-* `AwsSnsSqsRealAwsTests` run only with `POLYTRANSIT_AWS_SMOKE=1` and AWS credentials and `AWS_REGION` for a disposable account: it creates a prefixed topic, queues and subscription, flows an event through, and deletes them.
+* `AwsSnsSqsReliabilityTests` (LocalStack): visibility expiry, SQS redrive at the receive count with paced redelivery, parked reasons and diagnostics, event duplicates with the inbox, consumer restart, an outage, and the parking depth metric. Queues hold a delivery for 5 seconds.
+* `AwsSnsSqsRealAwsTests` run only with `POLYTRANSIT_AWS_SMOKE=1` and AWS credentials and `AWS_REGION` for a disposable account: two tests create prefixed entities, flow an event, then a command, a missing endpoint and a parked fault through, and delete them.

@@ -7,7 +7,7 @@ A transport carries prepared messages between applications and a broker. PolyTra
 | --- | --- |
 | `PolyTransit.RabbitMQ` | shipped |
 | `PolyTransit.AzureServiceBus` | events and commands shipped ([guide](azure-service-bus.md)); reliability and operations documented |
-| `PolyTransit.AwsSnsSqs` | Standard events and commands shipped ([guide](aws-sns-sqs.md)); hardening planned (PT-808) |
+| `PolyTransit.AwsSnsSqs` | Standard events and commands shipped ([guide](aws-sns-sqs.md)), reliability and operations documented |
 
 No package references another provider or a broker SDK it does not own; applications that use RabbitMQ pull in no cloud SDK.
 

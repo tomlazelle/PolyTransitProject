@@ -349,4 +349,43 @@ public class AwsSnsSqsRealAwsTests
             }
         }
     }
+
+    [RealAwsFact]
+    public async Task Commands_missing_endpoints_and_parking_work_on_real_aws()
+    {
+        var contract = "smoke.c" + Guid.NewGuid().ToString("N")[..10];
+        var app = "smoke" + Guid.NewGuid().ToString("N")[..8];
+        var options = new AwsSnsSqsOptions { ProvisioningMode = TransportProvisioningMode.CreateIfMissing, NamePrefix = "ptsmoke-", ParkingDepthInterval = TimeSpan.FromSeconds(5) };
+        var receiver = new AwsSnsSqsTransport(new MessagingOptions { ApplicationName = app }, options, NullLogger<AwsSnsSqsTransport>.Instance);
+        var sender = new AwsSnsSqsTransport(new MessagingOptions { ApplicationName = "smokesend" }, options, NullLogger<AwsSnsSqsTransport>.Instance);
+        var recorder = new Recorder();
+        var queue = AwsSnsSqsNames.CommandQueueFor(options.NamePrefix, app, contract);
+        OutboundTransportMessage Command(Guid id) => new(contract, Encoding.UTF8.GetBytes("{\"n\":1}"), new Dictionary<string, string> { [MessageHeaders.MessageId] = id.ToString() }, app);
+        try
+        {
+            await sender.StartAsync(CancellationToken.None);
+            await Assert.ThrowsAsync<EndpointNotFoundException>(() => sender.PublishAsync(Command(Guid.NewGuid()), CancellationToken.None));   // not provisioned yet
+            await receiver.StartAsync(CancellationToken.None);
+            await receiver.StartConsumingAsync([new ConsumerEndpoint(new PolyTransit.Contracts.ContractIdentity(contract, "1.0"), new ScriptedHandler(recorder, (_, _, _) => Task.FromResult(InboundResult.Faulted("smoke fault"))), IsCommand: true)], CancellationToken.None);
+            await sender.PublishAsync(Command(Guid.NewGuid()), CancellationToken.None);
+            Assert.True(await recorder.WaitForAsync(r => r.Count >= 1, TimeSpan.FromSeconds(90)));
+            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(90);
+            while (AwsSnsSqsTelemetry.ParkingDepth(queue) is not 1 && DateTime.UtcNow < deadline) await Task.Delay(1000);
+            Assert.Equal(1, AwsSnsSqsTelemetry.ParkingDepth(queue));
+        }
+        finally
+        {
+            try { await receiver.StopAsync(CancellationToken.None); }
+            finally
+            {
+                try { await sender.StopAsync(CancellationToken.None); }
+                finally
+                {
+                    using var sqs = new AmazonSQSClient();
+                    foreach (var name in new[] { queue, AwsSnsSqsNames.ParkingQueueFor(queue) })
+                        try { await sqs.DeleteQueueAsync((await sqs.GetQueueUrlAsync(name)).QueueUrl); } catch (AmazonServiceException) { /* already gone */ }
+                }
+            }
+        }
+    }
 }

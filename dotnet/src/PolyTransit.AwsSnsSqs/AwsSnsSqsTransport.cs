@@ -41,6 +41,7 @@ public sealed class AwsSnsSqsTransport(
     private readonly ConcurrentDictionary<string, string> _topicArns = new();
     private readonly ConcurrentDictionary<string, string> _commandUrls = new();
     private volatile Task[] _loops = [];
+    private volatile Task[] _monitors = [];
     private readonly SemaphoreSlim _accountLock = new(1, 1);
     private AmazonSimpleNotificationServiceClient? _sns;
     private AmazonSQSClient? _sqs;
@@ -160,7 +161,9 @@ public sealed class AwsSnsSqsTransport(
             catch (Exception ex) { logger.LogWarning(ex, "Error while stopping SQS consumers"); }
         }
         _stopping.Cancel();
+        try { await Task.WhenAll(_monitors); } catch (Exception ex) { logger.LogDebug(ex, "Parking monitor ended with an error"); }
         _loops = [];
+        _monitors = [];
         DisposeClients();
     }
 
@@ -519,6 +522,7 @@ public sealed class AwsSnsSqsTransport(
         {
             var loop = Task.Run(() => PollAsync(endpoint, queues));
             _loops = [.. _loops, loop];
+            if (options.ParkingDepthInterval > TimeSpan.Zero) _monitors = [.. _monitors, Task.Run(() => MonitorParkingAsync(queues))];
             logger.LogInformation("Consumer started on queue {Queue} for contract {Contract}", queues.Name, endpoint.Contract);
         }
     }
@@ -582,6 +586,35 @@ public sealed class AwsSnsSqsTransport(
             _stopping.Cancel();
             await Task.WhenAny(drained, Task.Delay(TimeSpan.FromSeconds(5)));
         }
+    }
+
+    /// <summary>Reads the parking queue's depth now and then, for the <c>polytransit.aws.parking_depth</c> gauge. Never affects consuming.</summary>
+    private async Task MonitorParkingAsync(ConsumerQueues queues)
+    {
+        var stop = _polling.Token;
+        var failures = 0;
+        try
+        {
+            while (!stop.IsCancellationRequested)
+            {
+                try
+                {
+                    var attributes = await _sqs!.GetQueueAttributesAsync(new GetQueueAttributesRequest { QueueUrl = queues.ParkingUrl, AttributeNames = ["ApproximateNumberOfMessages"] }, stop);
+                    AwsSnsSqsTelemetry.SetParkingDepth(queues.Name, attributes.ApproximateNumberOfMessages);
+                    failures = 0;
+                }
+                catch (OperationCanceledException) when (stop.IsCancellationRequested) { break; }
+                catch (Exception ex)
+                {
+                    // A missing series must be visible: warn on the first failure, and after three in a row stop reporting a value that is no longer true.
+                    if (failures++ == 0) logger.LogWarning(ex, "Could not read the parking queue depth of {Queue} (sqs:GetQueueAttributes on its parking queue); the parking_depth metric may be stale", queues.Name);
+                    if (failures == 3) AwsSnsSqsTelemetry.ClearParkingDepth(queues.Name);
+                }
+                await Task.Delay(options.ParkingDepthInterval, stop);
+            }
+        }
+        catch (OperationCanceledException) { /* stopping */ }
+        AwsSnsSqsTelemetry.ClearParkingDepth(queues.Name);
     }
 
     private static Dictionary<string, string>? ReadHeaders(Message message)

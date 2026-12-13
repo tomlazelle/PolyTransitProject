@@ -1,6 +1,6 @@
 # ADR 017: AWS SNS/SQS event transport
 
-Status: accepted (PT-806, #125). Builds on [ADR 015](015-transport-providers.md); the Azure adapter ([ADR 016](016-azure-service-bus-events.md)) is the reference for the shared behaviour, not shared code. Extended by PT-807 (commands). Follow-up: PT-808 (visibility, parking queue, retry and outbox conformance).
+Status: accepted (PT-806, #125). Builds on [ADR 015](015-transport-providers.md); the Azure adapter ([ADR 016](016-azure-service-bus-events.md)) is the reference for the shared behaviour, not shared code. Extended by PT-807 (commands) and PT-808 (reliability).
 
 ## Context
 
@@ -45,6 +45,8 @@ that lets exactly that topic send to it) and the subscription; it is idempotent 
 through STS. Queues always belong to the consuming application's account. Cross-account use needs the topic policy to allow the consumer account to subscribe and the queue policy to allow the topic to send (docs/aws-sns-sqs.md).
 
 **Commands (PT-807).** A command goes straight to one SQS Standard queue per (endpoint, contract), `<prefix><endpoint>__<contract>__cmd`, through `SendMessage`; SNS is not involved. The suffix keeps command queues disjoint from event queues (one `__`) and parking queues (`__dlq`). The receiving application creates or verifies the queue and its parking queue at startup; a sender only looks the queue up (`GetQueueUrl`, optionally in `CommandQueueOwnerAccountId`) and never creates one, so a wrong endpoint is an error. A missing queue becomes `EndpointNotFoundException` (unroutable), the AWS counterpart of a returned mandatory publish; `UnroutableDetection` stays undeclared. Settlement, visibility extension and parking are shared with events. Delivery is at-least-once, so one competing handler per delivery never means exactly-once processing.
+
+**Reliability (PT-808).** The settlement mapping, the two counters (PolyTransit's retry count for handler failures, SQS's receive count with redrive for infrastructure failures, each ending in the parking queue), the limits (15 minute delay, 12 hour visibility, 256 KB) and the operations policy (parking monitoring, replay, IAM, which distinctions need admin tooling) are specified in the guide. One addition: the `polytransit.aws.parking_depth` gauge, polled per consumed queue every `ParkingDepthInterval`. No settlement behaviour changed: the story added the scenarios that prove it (visibility expiry, paced redrive, parking diagnostics, duplicates with the inbox, restart, outage) and relies on the shared suite for outbox dispatch of events and commands.
 
 **Not supported here:** request/response, FIFO topics and queues, native delayed delivery and scheduling, unroutable detection. They are not declared, so using them fails deterministically.
 
