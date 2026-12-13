@@ -1,4 +1,4 @@
-# Transactional outbox (.NET: PostgreSQL, SQL Server, MongoDB)
+# Transactional outbox (.NET: PostgreSQL, SQL Server, MongoDB, RavenDB)
 
 A service that changes its database and then publishes can crash between the two, or find the broker down: the change committed and the
 message is lost. The outbox stores the message **in the same local transaction as the change**; a background dispatcher publishes
@@ -204,6 +204,27 @@ await session.WithTransactionAsync(async (s, ct) =>
 * **Key state cleanup:** a key's state document is deleted when its last non-sent row is marked sent or discarded, so the keys collection stays small.
 * **Claim cost:** the due check uses the server clock inside the claim filter, so a very large backlog of rows that are all in retry back-off is scanned in creation order; keep retention and poison handling tidy.
 * **Credentials:** both roles need `find`, `insert`, `update`, `remove` (`findAndModify`) on `polytransit_outbox` and `polytransit_outbox_keys`; the dispatcher also needs `createIndex`/`createCollection` unless you ran the script and set `createSchema: false`.
+
+## RavenDB provider (PT-715)
+
+```csharp
+o.UseOutbox(b => b.UseRavenDb(documentStore, scope: "orders"));                     // package PolyTransit.Outbox.RavenDb; or UseRavenDb(urls, "database")
+using var session = documentStore.OpenAsyncSession();
+await session.StoreAsync(order);                                                    // your business document
+await outbox.EnqueueAsync(session, new OrderSubmitted(order.Id, order.Total, now));  // the same IMessageOutbox; the session is the transaction
+await session.SaveChangesAsync();                                                   // order and message commit together, or neither does
+```
+
+**What is atomic, exactly.** RavenDB commits everything one `SaveChangesAsync` sends as **one transaction on one database**. The outbox document, the key state document and your business documents written through the **same session** are in that transaction. Nothing is written until `SaveChangesAsync`; dropping the session writes nothing. A session for **another database** (`SessionOptions.Database`) or another cluster is refused (`CanJoin` false, `OutboxTransactionMismatchException`): its writes would not commit with the outbox row. No claim is made about several sessions, several databases or an external resource; use one session per unit of work.
+
+* **Both transaction modes work.** A `SingleNode` session (the default) uses explicit change-vector checks, a `ClusterWide` session uses RavenDB's atomic guards. In a multi-node cluster a `SingleNode` transaction commits on one node and replicates afterwards; the dispatcher claims on its node, so keep the default (preferred node) read-balancing and accept that after a fail-over a row may be claimed twice. That is the at-least-once contract (stable message id), not a violation. `ClusterWide` sessions pay a consensus round per `SaveChangesAsync`; use them when your business data already needs them, and then pass `clusterWide: true` to `UseRavenDb` so the dispatcher's claims and key updates use the same atomic guards (do not mix modes on the same documents).
+* **Claims** load the row and save it under optimistic concurrency (change vector): of two dispatchers racing for one row exactly one save succeeds. The lease is fenced with the claim token.
+* **Ordering keys.** Each key has a state document (collection `PolyTransitOutboxKeys`, id hashed from the key). Enqueueing with a key updates it **in your session**, so two sessions that enqueue the same key conflict at `SaveChangesAsync` (`ConcurrencyException`, or `ClusterTransactionConcurrencyException` for cluster-wide sessions) instead of interleaving: **retry the whole unit of work** (re-open the session). Commit order equals key order. The key state keeps the ordered ids of the key's non-sent rows (so a very deep backlog of one key makes that small document larger); only the first (the *head*) is claimed, and marking it sent (or discarding poison) promotes the next row in one transaction, without any index query, and deletes the key state when it was the last. Keys are case-sensitive; RavenDB ids are not, so **scope names must differ by more than case**. Ordering uses the **key sequence in that document**, never a RavenDB identity or `HiLo` value: identities/HiLo are generated per node or per client and are not ordered across concurrent transactions, so they cannot define order.
+* **Document ids** are `PolyTransitOutbox/{scope}/{messageId}`: the message id is the unique identity, and writing the same id twice conflicts.
+* **Queries use a static index** (`PolyTransitOutbox/Dispatch`, created at start unless `createSchema: false`). Dispatcher queries wait for a non-stale index (up to 5 s, then use what the index has); every claim re-checks the document itself, so a lagging index can delay but never double-deliver.
+* **All times are UTC.** RavenDB has no server-clock expression for writes, so leases, retry times and retention use the **UTC clock of the dispatcher process**; keep dispatcher clocks synchronized (a skew of a few seconds only shifts lease expiry).
+* **Index definition** (for `createSchema: false`): map `from d in docs.PolyTransitOutbox select new { d.Owner, d.MessageId, d.State, d.CreatedAt, d.NextAttemptAt, d.LeaseUntil, d.OrderingKey, d.KeySeq, d.IsHead, d.SentAt }` named `PolyTransitOutbox/Dispatch`.
+* The database must exist (the host **fails to start** with an actionable message otherwise).
 
 ## Not included
 
