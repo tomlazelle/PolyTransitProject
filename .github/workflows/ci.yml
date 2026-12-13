@@ -88,6 +88,15 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+  # PT-953: the registry image runs from documented parameters alone (fails fast without storage, healthy with it, OCI labels, non-root).
+  registry-image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build the registry image and smoke-test it
+        run: packaging/verify-registry-image.sh
+
   compose-and-sdks:
     runs-on: ubuntu-latest
     timeout-minutes: 15
