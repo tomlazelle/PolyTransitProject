@@ -37,7 +37,8 @@ func newRegistryClient(baseURL string, token TokenFunc) *registryClient {
 	return &registryClient{base: strings.TrimRight(baseURL, "/"), http: &http.Client{Timeout: 10 * time.Second}, token: token}
 }
 
-// get fetches one contract (protocol section 8). Used at startup only, never per message.
+// get fetches one contract (protocol section 8). Used at startup and by runtime refresh, never per message. Its errors are
+// *StartupError values; NotFound and Rejected say what a refresh should report.
 func (r *registryClient) get(ctx context.Context, id ContractIdentity) (*registryContract, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("%s/contracts/%s/%s", r.base, url.PathEscape(id.Name), url.PathEscape(id.Version)), nil)
 	if err != nil {
@@ -64,7 +65,7 @@ func (r *registryClient) get(ctx context.Context, id ContractIdentity) (*registr
 	switch resp.StatusCode {
 	case http.StatusOK:
 	case http.StatusNotFound:
-		return nil, &StartupError{Message: fmt.Sprintf("contract %s is not registered in the contract registry", id)}
+		return nil, &StartupError{Message: fmt.Sprintf("contract %s is not registered in the contract registry", id), NotFound: true}
 	case http.StatusUnauthorized:
 		return nil, &StartupError{Message: fmt.Sprintf("contract registry rejected the credentials for %s (HTTP 401): the token is missing, expired or not valid for the registry. Set RegistryToken", id)}
 	case http.StatusForbidden:
@@ -80,10 +81,10 @@ func (r *registryClient) get(ctx context.Context, id ContractIdentity) (*registr
 	}
 	var c registryContract
 	if err := json.Unmarshal(body, &c); err != nil || len(c.Schema) == 0 {
-		return nil, &StartupError{Message: fmt.Sprintf("contract registry returned a malformed contract for %s", id)}
+		return nil, &StartupError{Message: fmt.Sprintf("contract registry returned a malformed contract for %s", id), Rejected: true}
 	}
 	if c.SchemaType != "json-schema" || c.SchemaVersion != "2020-12" {
-		return nil, &StartupError{Message: fmt.Sprintf("contract %s uses unsupported schema %s/%s", id, c.SchemaType, c.SchemaVersion)}
+		return nil, &StartupError{Message: fmt.Sprintf("contract %s uses unsupported schema %s/%s", id, c.SchemaType, c.SchemaVersion), Rejected: true}
 	}
 	return &c, nil
 }

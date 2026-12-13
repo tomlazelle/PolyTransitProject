@@ -34,6 +34,8 @@ type StartupError struct {
 	Message   string
 	Cause     error
 	Transient bool // a dependency was unreachable: worth retrying within StartupRetryTimeout
+	NotFound  bool // the registry has no such contract
+	Rejected  bool // the registry answered with something unusable (malformed body, unsupported schema)
 }
 
 func (e *StartupError) Error() string { return e.Message }

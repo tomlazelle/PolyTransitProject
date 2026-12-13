@@ -75,7 +75,7 @@ func (m *Messaging) Send(ctx context.Context, contract, endpoint string, payload
 
 func (m *Messaging) publish(ctx context.Context, span trace.Span, id ContractIdentity, payload any, endpoint, messageID string,
 	extraHeaders map[string]string, ttl time.Duration, st publishSettings) (string, error) {
-	contract := m.store[id]
+	contract := m.contracts.get(id)
 	body, err := marshalJSON(payload)
 	if err != nil {
 		return "", fmt.Errorf("the payload cannot be written as JSON: %w", err)

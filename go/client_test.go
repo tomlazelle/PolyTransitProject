@@ -161,7 +161,7 @@ func TestUnvalidatedContractsLoadWithoutAnyRegistryAndAcceptAnyJSON(t *testing.T
 		t.Fatal(err)
 	}
 	for _, id := range m.wanted() {
-		contract := m.store[id]
+		contract := m.contracts.get(id)
 		if contract == nil || contract.Hash != "" {
 			t.Fatalf("%s: want a hash-less pass-through contract, got %+v", id, contract)
 		}
