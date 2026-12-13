@@ -20,12 +20,12 @@ public class ArchitectureTests
     private static string Name(Assembly a) => a.GetName().Name!;
 
     [Theory]
-    [InlineData("PolyTransit.Abstractions", new[] { "RabbitMQ.Client", "PolyTransit.RabbitMQ", "PolyTransit.Client", "PolyTransit.ContractRegistry.Client", "PolyTransit.ContractRegistry.Api", "Sample.Contracts" })]
-    [InlineData("PolyTransit.Client", new[] { "RabbitMQ.Client", "PolyTransit.RabbitMQ", "PolyTransit.ContractRegistry.Api", "Sample.Contracts" })]
+    [InlineData("PolyTransit.Abstractions", new[] { "Azure.Messaging.ServiceBus", "AWSSDK.SQS", "AWSSDK.SimpleNotificationService", "PolyTransit.AzureServiceBus", "PolyTransit.AwsSnsSqs", "RabbitMQ.Client", "PolyTransit.RabbitMQ", "PolyTransit.Client", "PolyTransit.ContractRegistry.Client", "PolyTransit.ContractRegistry.Api", "Sample.Contracts" })]
+    [InlineData("PolyTransit.Client", new[] { "Azure.Messaging.ServiceBus", "AWSSDK.SQS", "AWSSDK.SimpleNotificationService", "PolyTransit.AzureServiceBus", "PolyTransit.AwsSnsSqs", "RabbitMQ.Client", "PolyTransit.RabbitMQ", "PolyTransit.ContractRegistry.Api", "Sample.Contracts" })]
     [InlineData("PolyTransit.ContractRegistry.Client", new[] { "RabbitMQ.Client", "PolyTransit.RabbitMQ", "PolyTransit.Client", "PolyTransit.ContractRegistry.Api", "Sample.Contracts" })]
     // The registry may use the raw broker client to announce contracts (docs/contract-notifications.md); it must stay independent of the SDK transport.
     [InlineData("PolyTransit.ContractRegistry.Api", new[] { "PolyTransit.RabbitMQ", "PolyTransit.Client", "PolyTransit.ContractRegistry.Client", "Sample.Contracts" })]
-    [InlineData("PolyTransit.RabbitMQ", new[] { "PolyTransit.ContractRegistry.Api", "Sample.Contracts" })]
+    [InlineData("PolyTransit.RabbitMQ", new[] { "Azure.Messaging.ServiceBus", "AWSSDK.SQS", "AWSSDK.SimpleNotificationService", "PolyTransit.AzureServiceBus", "PolyTransit.AwsSnsSqs", "PolyTransit.ContractRegistry.Api", "Sample.Contracts" })]
     public void Assembly_does_not_reference_forbidden_assemblies(string assemblyName, string[] forbidden)
     {
         var assembly = new[] { Abstractions, Client, RabbitMq, RegistryClient, RegistryApi }.Single(a => Name(a) == assemblyName);
@@ -110,5 +110,26 @@ public class ArchitectureTests
         if (type.HasElementType) { foreach (var t in Expand(type.GetElementType())) yield return t; yield break; }
         yield return type;
         if (type.IsGenericType) foreach (var a in type.GetGenericArguments()) foreach (var t in Expand(a)) yield return t;
+    }
+
+    [Fact]
+    public void The_rabbitmq_adapter_declares_its_capabilities_through_the_neutral_contract()
+    {
+        static PolyTransit.RabbitMQ.Publishing.RabbitMqTransport Create(bool failOnUnroutable)
+        {
+            var options = new PolyTransit.RabbitMQ.Configuration.RabbitMqOptions { FailOnUnroutable = failOnUnroutable };
+            return new(new PolyTransit.Client.Configuration.MessagingOptions(), options,
+                new PolyTransit.RabbitMQ.Connections.RabbitMqConnection(options, Microsoft.Extensions.Logging.Abstractions.NullLogger<PolyTransit.RabbitMQ.Connections.RabbitMqConnection>.Instance),
+                Microsoft.Extensions.Logging.Abstractions.NullLogger<PolyTransit.RabbitMQ.Publishing.RabbitMqTransport>.Instance);
+        }
+        var transport = Create(failOnUnroutable: true);
+        Assert.Equal("rabbitmq", transport.ProviderName());
+        var all = TransportCapabilities.Events | TransportCapabilities.Consuming | TransportCapabilities.Commands | TransportCapabilities.RequestReply
+                  | TransportCapabilities.EventRouteProvisioning | TransportCapabilities.UnroutableDetection | TransportCapabilities.CreatesResources;
+        Assert.Equal(all, transport.GetCapabilities());
+        Assert.False(Create(failOnUnroutable: false).Supports(TransportCapabilities.UnroutableDetection));   // by default an unroutable event is dropped by the broker, so the capability is not claimed
+        Assert.False(transport.Supports(TransportCapabilities.DelayedDelivery));            // no native scheduled delivery: never emulated silently
+        Assert.False(transport.Supports(TransportCapabilities.PreprovisionedResources));    // creates its topology; a verify-only mode is not offered
+        Assert.Throws<UnsupportedTransportCapabilityException>(() => transport.RequireProvisioning(TransportProvisioningMode.VerifyExisting));
     }
 }

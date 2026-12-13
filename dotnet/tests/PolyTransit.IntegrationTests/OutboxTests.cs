@@ -13,7 +13,7 @@ using Sample.Contracts;
 namespace PolyTransit.IntegrationTests;
 
 /// <summary>A transport that records what the dispatcher hands it and can be told to fail.</summary>
-public sealed class RecordingTransport : IMessageTransport
+public sealed class RecordingTransport : IMessageTransport, ICommandTransport
 {
     public ConcurrentQueue<OutboundTransportMessage> Sent { get; } = new();
     public Func<OutboundTransportMessage, int, Exception?> Fail { get; set; } = (_, _) => null;

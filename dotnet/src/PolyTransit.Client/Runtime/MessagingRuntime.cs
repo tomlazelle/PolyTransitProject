@@ -306,6 +306,17 @@ public sealed class MessagingRuntime
         _reconcileCts = null;
     }
 
+    /// <summary>True when the transport lacks the capability. A transport that declares its capabilities inconsistently is reported as a failure (returning false) instead of escaping validation.</summary>
+    private static bool Lacks(IMessageTransport transport, TransportCapabilities capability, List<InitializationFailure> failures)
+    {
+        try { return !transport.Supports(capability); }
+        catch (UnsupportedTransportCapabilityException ex)
+        {
+            failures.Add(new(ex.Message, Detail: transport.ProviderName()));
+            return false;
+        }
+    }
+
     private void ValidateOptions(List<InitializationFailure> failures)
     {
         if (string.IsNullOrWhiteSpace(_options.ApplicationName))
@@ -411,13 +422,13 @@ public sealed class MessagingRuntime
             failures.Add(new("Command handlers are registered but the application name is not a valid endpoint name.",
                 Detail: $"'{_options.ApplicationName}' must be 1-128 ASCII letters, digits, '.', '_' or '-', starting with a letter or digit."));
 
-        if (_transport is not null and not ICommandTransport && (_options.CommandSenders.Count > 0 || _options.Consumers.Any(c => c.IsCommand)))
+        if (_transport is not null && (_options.CommandSenders.Count > 0 || _options.Consumers.Any(c => c.IsCommand)) && Lacks(_transport, TransportCapabilities.Commands, failures))
             failures.Add(new("Commands are registered but the configured transport does not support point-to-point commands (it does not implement ICommandTransport).",
-                Detail: _transport.GetType().FullName));
+                Detail: _transport.ProviderName()));
 
-        if (_transport is not null and not IRequestTransport && (_options.RequestSenders.Count > 0 || _options.Consumers.Any(c => c.ResponseType is not null)))
+        if (_transport is not null && (_options.RequestSenders.Count > 0 || _options.Consumers.Any(c => c.ResponseType is not null)) && Lacks(_transport, TransportCapabilities.RequestReply, failures))
             failures.Add(new("Requests are registered but the configured transport does not support request/response (it does not implement IRequestTransport).",
-                Detail: _transport.GetType().FullName));
+                Detail: _transport.ProviderName()));
         if (_options.RequestSenders.Count > 0
             && !PolyTransit.Publishing.ReplyAddresses.IsValid(PolyTransit.Publishing.ReplyAddresses.QueueName(_options.ApplicationName ?? "", new string('0', 32))))
             failures.Add(new("Request senders are registered but the application name cannot own a reply queue.",

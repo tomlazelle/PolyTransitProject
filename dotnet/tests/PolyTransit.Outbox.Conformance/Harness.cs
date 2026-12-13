@@ -62,7 +62,7 @@ public interface IOutboxProviderHarness : IAsyncDisposable
 }
 
 /// <summary>A transport that records what the dispatcher hands it and can be told to fail. Stands in for the broker; the outbox never talks to a broker itself.</summary>
-public sealed class ConformanceTransport : IMessageTransport
+public sealed class ConformanceTransport : IMessageTransport, ICommandTransport
 {
     public ConcurrentQueue<OutboundTransportMessage> Sent { get; } = new();
 

@@ -56,6 +56,7 @@ public sealed class OutboxBatchPublisher(
 
                 try
                 {
+                    if (entry.Endpoint is not null) transport.Require(TransportCapabilities.Commands, "Dispatching an outbox command");   // never published as an event: refused, the row retries and then becomes poison with this reason
                     // A dispatcher-only worker never declared this event type: make sure its route exists (idempotent), as the scheduler worker does.
                     if (entry.Endpoint is null && transport is IEventRouteTransport routes && !_routes.ContainsKey(entry.Contract))
                     {
