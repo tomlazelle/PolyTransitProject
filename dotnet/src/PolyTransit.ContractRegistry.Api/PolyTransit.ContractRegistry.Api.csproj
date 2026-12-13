@@ -10,6 +10,7 @@
     <PackageReference Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />
     <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="10.0.16" />
     <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.16" />
+    <PackageReference Include="Npgsql" Version="11.0.0" />
     <PackageReference Include="RabbitMQ.Client" Version="7.3.0" />
   </ItemGroup>
 

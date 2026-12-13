@@ -62,6 +62,7 @@ public class RegistryStorageTests
         var ex = Assert.Throws<InvalidOperationException>(() => RegistryStorageOptions.From(Config(("Registry:Storage:Provider", "mongo")), new Env("Development")));
         Assert.Contains("sqlite", ex.Message);
         Assert.Contains("memory", ex.Message);
+        Assert.Contains("postgres", ex.Message);
     }
 
     [Fact]
@@ -80,6 +81,15 @@ public class RegistryStorageTests
         Assert.Throws<InvalidOperationException>(() => RegistryStorageOptions.From(Config(("Registry:Storage:Provider", "memory")), new Env("Production")));
         Assert.Throws<InvalidOperationException>(() => RegistryStorageOptions.From(Config(("Registry:Storage:Provider", "memory")), new Env("Staging")));
         Assert.IsType<InMemoryContractRepository>(RegistryStorageOptions.From(Config(("Registry:Storage:Provider", "memory")), new Env("Development")).CreateRepository());
+    }
+
+    [Fact]
+    public void Postgres_needs_a_connection_string_and_is_not_sqlite()
+    {
+        var ex = Assert.Throws<InvalidOperationException>(() => RegistryStorageOptions.From(Config(("Registry:Storage:Provider", "postgres")), new Env("Development")));
+        Assert.Contains("Registry:Storage:ConnectionString", ex.Message);
+        var o = RegistryStorageOptions.From(Config(("Registry:Storage:Provider", "Postgres"), ("Registry:Storage:ConnectionString", "Host=db;Database=r")), new Env("Production"));
+        Assert.Equal(StorageProvider.Postgres, o.Provider);
     }
 
     [Fact]
