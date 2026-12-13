@@ -507,6 +507,80 @@ public abstract class TransportConformanceTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task A_handler_that_acknowledges_into_a_broker_outage_leaves_a_consumer_that_recovers_and_every_delivery_keeps_its_message_id()
+    {
+        if (!_h.CanPauseBroker) return;
+        var contract = NewContract(); var app = NewApp("outage");
+        var recorder = new Recorder();
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var handler = new ScriptedHandler(recorder, async (_, attempt, ct) =>
+        {
+            if (attempt == 1) await release.Task.WaitAsync(ct);   // the handler is still running when the broker goes away
+            return InboundResult.Ack;
+        });
+        await ConsumeAsync(await StartAsync(new TransportAppSpec(app)), contract, handler);
+        var publisher = await PublisherAsync(contract);
+        var first = Guid.NewGuid();
+        await publisher.PublishAsync(Message(contract, first), CancellationToken.None);
+        Assert.True(await recorder.WaitForAsync(r => r.Count >= 1, Wait));
+
+        await _h.PauseBrokerAsync();
+        release.SetResult();                                   // the handler finishes and acknowledges into the outage
+        await Task.Delay(TimeSpan.FromSeconds(1));
+        await _h.ResumeBrokerAsync();
+
+        // Whether the acknowledgement was applied or lost is the broker's business (a lost one means a redelivery, which the assertions allow); what is asserted is that the consumer recovers and ids are never altered.
+        var sentinel = Guid.NewGuid();
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(60);
+        while (true)
+        {
+            try { await publisher.PublishAsync(Message(contract, sentinel), CancellationToken.None); break; }
+            catch (Exception ex) when (ex is TransportUnavailableException or PublishOutcomeUnknownException or UnroutableMessageException or InvalidOperationException && DateTime.UtcNow < deadline) { await Task.Delay(500); }
+        }
+        Assert.True(await recorder.WaitForAsync(r => r.Ids.Contains(sentinel.ToString()), TimeSpan.FromSeconds(60)), "the consumer recovered after the outage");
+        Assert.All(recorder.Ids, id => Assert.Contains(id, new[] { first.ToString(), sentinel.ToString() }));   // redeliveries keep the canonical message id
+    }
+
+    [Fact]
+    public async Task A_message_published_twice_under_one_id_is_delivered_twice_with_that_id_so_the_inbox_can_collapse_it()
+    {
+        // At-least-once is the contract: the transport neither de-duplicates nor loses; the consumer pipeline's inbox (covered by its own tests and the provider reliability tests) collapses the copies.
+        var contract = NewContract(); var app = NewApp("dup");
+        var recorder = new Recorder();
+        await ConsumeAsync(await StartAsync(new TransportAppSpec(app)), contract, new ScriptedHandler(recorder));
+        var publisher = await PublisherAsync(contract);
+        var message = Message(contract);
+        await publisher.PublishAsync(message, CancellationToken.None);
+        await publisher.PublishAsync(message, CancellationToken.None);   // a publisher retry after an unknown outcome
+        Assert.True(await recorder.WaitForAsync(r => r.Count >= 2, Wait));
+        Assert.All(recorder.Ids, id => Assert.Equal(message.Headers[MessageHeaders.MessageId], id));
+    }
+
+    [Fact]
+    public async Task An_outbox_dispatcher_that_dies_after_the_broker_accepted_a_message_publishes_it_again_under_the_same_id_and_never_loses_it()
+    {
+        var contract = NewContract(); var app = NewApp("crash");
+        var recorder = new Recorder();
+        await ConsumeAsync(await StartAsync(new TransportAppSpec(app)), contract, new ScriptedHandler(recorder));
+        var transport = await PublisherAsync(contract);
+        var store = new InMemoryOutboxStore { FailNextMarkSent = true };
+        var id = Guid.NewGuid();
+        store.Add(new NewOutboxEntry(id, contract, null, null, new Dictionary<string, string> { [MessageHeaders.MessageId] = id.ToString(), [MessageHeaders.MessageType] = contract }, "{\"n\":1}"));
+        var options = new OutboxOptions { Lease = TimeSpan.FromSeconds(4), RetryInitialDelay = TimeSpan.FromMilliseconds(100), RetryMaxDelay = TimeSpan.FromMilliseconds(200), MaxAttempts = 20 };
+        var dispatcher = new OutboxBatchPublisher(store, transport, options, NullLogger<OutboxBatchPublisher>.Instance);
+
+        await Assert.ThrowsAsync<IOException>(() => dispatcher.DispatchOnceAsync(CancellationToken.None));   // published, then "died" before recording it
+        Assert.Equal(0, store.Count(OutboxState.Sent));
+        Assert.True(await recorder.WaitForAsync(r => r.Count >= 1, Wait), "the broker had accepted it");
+
+        var deadline = DateTime.UtcNow + Wait;
+        while (store.Count(OutboxState.Sent) < 1 && DateTime.UtcNow < deadline) { await dispatcher.DispatchOnceAsync(CancellationToken.None); await Task.Delay(200); }
+        Assert.Equal(1, store.Count(OutboxState.Sent));
+        Assert.True(await recorder.WaitForAsync(r => r.Count >= 2, Wait), "at least once: the row was published again after its lease expired");
+        Assert.All(recorder.Ids, got => Assert.Equal(id.ToString(), got));
+    }
+
+    [Fact]
     public async Task The_outbox_dispatcher_delivers_events_and_commands_through_the_transport_and_recovers_from_an_unknown_outcome()
     {
         var app = NewApp("outbox");

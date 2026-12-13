@@ -49,13 +49,35 @@ names a broker object; everything broker-specific is in the harness. See `Rabbit
 | Concurrency | the handler concurrency limit is respected and used |
 | Provisioning | an adapter that creates resources starts from an empty broker and is idempotent over existing resources; a pre-provisioned adapter verifies and never creates |
 | Connection | after the connection drops, consuming and publishing resume |
-| Outbox | the outbox dispatcher delivers an event and a command through the abstract transport, an unknown outcome leaves the rows pending, and the retried rows keep their message ids |
+| Outbox | the outbox dispatcher delivers an event and a command through the abstract transport, an unknown outcome leaves the rows pending, and the retried rows keep their message ids; a dispatcher that dies after the broker accepted a row (before recording it) publishes it again under the same id after its lease expires, and the row is never lost |
+| Outage and duplicates | a handler that acknowledges into a broker outage leaves a consumer that recovers, and every delivery keeps the canonical message id; a message published twice under one id is delivered twice with that id (at-least-once; the inbox collapses it) |
 
 Scenarios that need a capability the adapter does not claim return early; the refusal scenarios take their place, so an unsupported feature can never pass by being silently skipped. A harness that cannot pause the broker or drop connections must document why (`NoPauseReason`, `NoDropReason`); a test fails when it does not.
 There is no test of a feature a provider does not have: tests are conditioned on the capability, never on a broker's name.
 
 Contract validation (schema and contract checks) happens in the shared consumer pipeline above the transport, so it is covered by the pipeline tests and the cross-language wire suite,
 which stay in place; this suite proves what the transport owes that pipeline (an invalid delivery is parked, never lost or looped).
+
+## Failure and recovery matrix (PT-904)
+
+Which scenario proves which failure, per provider. "Suite" is the shared conformance suite above; the other tests are provider-specific because the failure mechanism is.
+
+| Failure | RabbitMQ | Azure Service Bus (emulator) | AWS SNS/SQS (LocalStack) |
+| --- | --- | --- | --- |
+| Graceful shutdown with a message in flight | Suite | Suite | Suite |
+| Worker crash (message held, never settled) | Suite (connection drop) and `RabbitMqResilienceTests` | `AzureServiceBusReliabilityTests` (lock lost, delivered again) | `AwsSnsSqsReliabilityTests` (visibility expiry, delivered again) |
+| Broker outage, publish side | Suite (unknown outcome, same id on retry) | Suite | Suite |
+| Broker outage, consumer side | Suite (acknowledge into an outage, recovery) | Suite | Suite |
+| Retry, defer, final fault, invalid | Suite | Suite | Suite |
+| Lock or visibility loss, long handlers | n/a: held until the channel closes | Suite (`HoldWindowToOutlast`) and reliability tests | Suite (`HoldWindowToOutlast`) and reliability tests |
+| Duplicate delivery | Suite (delivered twice, same id); inbox tests (`PostgresInboxTests`, client pipeline tests) | Suite, plus inbox duplicate in `AzureServiceBusReliabilityTests` | Suite, plus inbox duplicate in `AwsSnsSqsReliabilityTests` |
+| Outbox at-least-once (crash after send) | Suite | Suite | Suite |
+| Parked message inspection | `polytransit-admin` | dead-letter queue with `x-error-*` diagnostics (docs/azure-service-bus.md) | parking queue with `polytransit-parked-*` attributes and the depth gauge (docs/aws-sns-sqs.md) |
+| Scoped replay of parked messages | `polytransit-admin` (by contract, id or all) | operator recipe only (strip `x-retry-*`, `x-error-*`, `x-invalid-*`); no PolyTransit tool | operator recipe only; no PolyTransit tool |
+| Live cloud | not applicable | gated `POLYTRANSIT_ASB_CONNECTION_STRING` test, not run in CI | gated `POLYTRANSIT_AWS_SMOKE=1` tests, not run in CI |
+
+Verified differences worth knowing: RabbitMQ can drop connections on demand and holds a message until the channel closes; Azure and AWS lose a message's hold by timeout (so a crashed
+worker's message returns after the lock or visibility window); only RabbitMQ has a PolyTransit replay tool today. A scenario a harness cannot run (no broker pause, say) returns early only with a documented reason, which `An_adapter_that_cannot_pause_...` enforces; the run summary still counts it as passed, so check the harness's `No*Reason` values for what did not execute.
 
 ## Provider checklist (Azure, AWS)
 

@@ -164,6 +164,9 @@ public sealed class InMemoryOutboxStore : PolyTransit.Outbox.IOutboxStore
     private readonly object _gate = new();
     private long _seq;
 
+    /// <summary>Makes the next <see cref="MarkSentAsync"/> fail as a process death between the broker accepting a message and the store recording it would (PT-904).</summary>
+    public bool FailNextMarkSent { get; set; }
+
     public void Add(PolyTransit.Outbox.NewOutboxEntry entry) { lock (_gate) _rows.Add(new Row { Entry = entry, Due = DateTime.MinValue }); }
 
     public int Count(PolyTransit.Outbox.OutboxState state) { lock (_gate) return _rows.Count(r => r.State == state); }
@@ -194,7 +197,13 @@ public sealed class InMemoryOutboxStore : PolyTransit.Outbox.IOutboxStore
         }
     }
 
-    public Task<bool> MarkSentAsync(PolyTransit.Outbox.OutboxEntry entry, CancellationToken ct) => Update(entry, r => { r.State = PolyTransit.Outbox.OutboxState.Sent; r.Claim = null; });
+    public Task<bool> MarkSentAsync(PolyTransit.Outbox.OutboxEntry entry, CancellationToken ct)
+    {
+        bool die;
+        lock (_gate) { die = FailNextMarkSent; FailNextMarkSent = false; }
+        if (die) throw new IOException("the process died after the broker accepted the message");
+        return Update(entry, r => { r.State = PolyTransit.Outbox.OutboxState.Sent; r.Claim = null; });
+    }
 
     public Task<bool> MarkRetryAsync(PolyTransit.Outbox.OutboxEntry entry, TimeSpan delay, string error, CancellationToken ct) => Update(entry, r => { r.Due = DateTime.UtcNow + delay; r.LeaseUntil = DateTime.MinValue; r.Claim = null; });
 
