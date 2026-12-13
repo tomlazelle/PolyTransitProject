@@ -43,7 +43,7 @@ jobs:
           Seeding__Directory=/tmp/base/contracts Compatibility__Mode=backward \
           ConnectionStrings__Registry="Data Source=/tmp/registry.db" ASPNETCORE_URLS=http://127.0.0.1:5050 \
             nohup dotnet /tmp/registry/PolyTransit.ContractRegistry.Api.dll > /tmp/registry.log 2>&1 &
-          for i in $(seq 30); do curl -sf http://127.0.0.1:5050/health && exit 0; sleep 1; done
+          for _ in $(seq 30); do curl -sf http://127.0.0.1:5050/health && exit 0; sleep 1; done
           cat /tmp/registry.log; exit 1
       - name: Compatibility with the published versions
         run: dotnet /tmp/cli/polytransit-contracts.dll compatibility --contracts contracts --registry-url http://127.0.0.1:5050 --mode backward

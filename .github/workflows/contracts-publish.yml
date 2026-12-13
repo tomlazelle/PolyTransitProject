@@ -27,6 +27,20 @@ concurrency:
   cancel-in-progress: false   # never abandon a publication half way
 
 jobs:
+  # Unconfigured repositories get a visible explanation instead of a silently skipped run.
+  not-configured:
+    if: vars.POLYTRANSIT_REGISTRY_URL == '' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "::notice title=Contract publication skipped::No shared registry is configured. Set the variable POLYTRANSIT_REGISTRY_URL and the environment secret POLYTRANSIT_REGISTRY_TOKEN to enable it (wiki page Contract CI)."
+
+  # A manual run on a branch is explained, not silently skipped.
+  branch-skipped:
+    if: github.ref != 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "::notice title=Not published::Contracts are published only from main (the registry is immutable). Merge the reviewed change instead of running this on a branch."
+
   publish:
     # Only main: the registry is immutable, so a manual run on a branch must never publish an unreviewed contract.
     if: vars.POLYTRANSIT_REGISTRY_URL != '' && github.ref == 'refs/heads/main'
@@ -37,6 +51,12 @@ jobs:
       POLYTRANSIT_REGISTRY_URL: ${{ vars.POLYTRANSIT_REGISTRY_URL }}
       POLYTRANSIT_REGISTRY_TOKEN: ${{ secrets.POLYTRANSIT_REGISTRY_TOKEN }}
     steps:
+      - name: Check the registry token is configured (fail closed with a pointer, not a bare 401 later)
+        run: |
+          if [ -z "$POLYTRANSIT_REGISTRY_TOKEN" ]; then
+            echo "::error title=Registry token missing::POLYTRANSIT_REGISTRY_URL is set but the secret POLYTRANSIT_REGISTRY_TOKEN is empty. Add it to the 'contract-registry' environment (see the wiki page Contract CI)."
+            exit 1
+          fi
       - uses: actions/checkout@v7
       - uses: actions/setup-dotnet@v6
         with:
@@ -47,7 +67,7 @@ jobs:
         run: dotnet /tmp/cli/polytransit-contracts.dll lint --contracts contracts
       - name: 2. Dry run against the registry (every check publication makes, stores nothing)
         run: dotnet /tmp/cli/polytransit-contracts.dll publish --dry-run --contracts contracts
-      - name: 3. Publish (idempotent: versions already there are left alone)
+      - name: "3. Publish (idempotent: versions already there are left alone)"
         run: dotnet /tmp/cli/polytransit-contracts.dll publish --contracts contracts
       - name: 4. Verify every file is in the registry with identical content (prints each content hash)
         run: dotnet /tmp/cli/polytransit-contracts.dll verify --contracts contracts
