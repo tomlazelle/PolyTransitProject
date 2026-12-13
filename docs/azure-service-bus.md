@@ -97,7 +97,7 @@ The transport also drops a copy addressed to another application, so a missing r
 **Recovery and replay policy.**
 1. Alert on any dead-letter queue depth above zero (metric *Dead-lettered messages* on the entity, or `polytransit.asb.settled{disposition=Fault|Invalid}`).
 2. Read the reason and properties (`Azure Service Bus Explorer` in the portal, or `ServiceBusReceiver` with `SubQueue.DeadLetter`). For `invalid` messages, fix the producer or the contract; for `fault`, fix the consumer or its dependency.
-3. Replay by sending the parked body again to the *same entity* with the *same* `x-message-id` and headers (the inbox then suppresses it if it was in fact processed), without the retry-count and failure properties (`x-retry-*`, `x-error-*`, `x-invalid-*`) so the replay gets a full set of attempts, and complete the dead-lettered copy only after the send succeeds. For an event on a topic, send to the topic with `x-target-application` set to the failing application so other subscribers do not receive it again:
+3. Replay by sending the parked body again to the *same entity* with the *same* `x-message-id` and headers (the inbox then suppresses it if it was in fact processed) but a *fresh broker `MessageId`* (see [message identity](transports.md#message-identity-and-replay): the canonical identity is the `x-message-id` property, and a duplicate-detecting topic would otherwise drop the replay), without the retry-count and failure properties (`x-retry-*`, `x-error-*`, `x-invalid-*`) so the replay gets a full set of attempts, and complete the dead-lettered copy only after the send succeeds. For an event on a topic, send to the topic with `x-target-application` set to the failing application so other subscribers do not receive it again:
 
 ```csharp
 await using var dead = client.CreateReceiver("orders.order-submitted", "billing", new ServiceBusReceiverOptions { SubQueue = SubQueue.DeadLetter });
@@ -110,9 +110,13 @@ while (true)
     {
         var copy = new ServiceBusMessage(parked.Body) { ContentType = parked.ContentType, MessageId = Guid.NewGuid().ToString("N"), CorrelationId = parked.CorrelationId };
         foreach (var (key, value) in parked.ApplicationProperties)   // keep the identity and trace headers; drop retry and failure state so the replay gets a full set of attempts
-            if (key is not ("x-retry-count" or "x-retry-reason" or "x-retry-timestamp") && !key.StartsWith("x-error-") && !key.StartsWith("x-invalid-"))
+            if (key is not ("x-retry-count" or "x-retry-reason" or "x-retry-timestamp" or "DeadLetterReason" or "DeadLetterErrorDescription") && !key.StartsWith("x-error-") && !key.StartsWith("x-invalid-"))
                 copy.ApplicationProperties[key] = value;
         copy.ApplicationProperties["x-target-application"] = "billing";
+        var replays = parked.ApplicationProperties.TryGetValue("x-replay-count", out var n) && int.TryParse(n?.ToString(), out var c) ? c : 0;
+        copy.ApplicationProperties["x-replay-count"] = (replays + 1).ToString();                                   // the audit trail the RabbitMQ admin tool also writes (protocol 6.4)
+        copy.ApplicationProperties["x-replayed-at"] = DateTimeOffset.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'");
+        copy.ApplicationProperties["x-replayed-from"] = "orders.order-submitted/Subscriptions/billing/$deadletterqueue";
         await sender.SendMessageAsync(copy);
         await dead.CompleteMessageAsync(parked);       // only after the send succeeded
     }

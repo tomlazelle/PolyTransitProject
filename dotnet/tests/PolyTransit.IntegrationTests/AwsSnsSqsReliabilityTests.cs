@@ -32,6 +32,12 @@ public sealed class AwsSnsSqsReliabilityTests(LocalStackFixture localStack)
         [MessageHeaders.MessageId] = id.ToString(), [MessageHeaders.CorrelationId] = "corr-" + id,
     }, endpoint);
 
+    private static OutboundTransportMessage Rich(string contract, Guid id) => new(contract, Encoding.UTF8.GetBytes("{\"n\":1}"), new Dictionary<string, string>
+    {
+        [MessageHeaders.MessageId] = id.ToString(), [MessageHeaders.CorrelationId] = "corr-" + id, [MessageHeaders.CausationId] = "cause-" + id, [MessageHeaders.Source] = "billing",
+        [MessageHeaders.TraceParent] = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01",
+    });
+
     private async Task<Message?> UntilParkedAsync(string queueName, TimeSpan timeout)
     {
         using var sqs = localStack.Sqs();
@@ -225,5 +231,66 @@ public sealed class AwsSnsSqsReliabilityTests(LocalStackFixture localStack)
         var deadline = DateTime.UtcNow + Wait;
         while (DateTime.UtcNow < deadline) { if (condition()) return true; await Task.Delay(200); }
         return condition();
+    }
+
+    /// <summary>
+    /// The identity policy (docs/transports.md): the canonical identity is <c>x-message-id</c> in <c>polytransit-headers</c>; the SQS message id is bookkeeping (always new on a send). A replay made with the
+    /// recipe in docs/aws-sns-sqs.md keeps the canonical id, drops retry and failure state, goes to the failing application's queue only, and is handled with a full set of attempts.
+    /// </summary>
+    [Fact]
+    public async Task A_replay_made_with_the_documented_recipe_keeps_the_canonical_id_drops_failure_state_and_reaches_only_the_failing_application()
+    {
+        var contract = Unique("aws.replay"); var app = Unique("failing"); var bystanderApp = Unique("bystander");
+        var failing = new Recorder(); var bystander = new Recorder();
+        var id = Guid.NewGuid();
+        var handler = new ScriptedHandler(failing, (_, attempt, _) => Task.FromResult(attempt == 1 ? InboundResult.Faulted("dependency was down") : InboundResult.Ack));
+        var other = Transport(bystanderApp);
+        await other.StartAsync(CancellationToken.None);
+        await other.StartConsumingAsync([Endpoint(contract, new ScriptedHandler(bystander))], CancellationToken.None);
+        try
+        {
+            await WithAsync(Transport(app), contract, handler, async publisher =>
+            {
+                await publisher.PublishAsync(Rich(contract, id), CancellationToken.None);
+                var peek = await UntilParkedAsync(AwsSnsSqsNames.QueueFor("pt-", app, contract), Wait);
+                Assert.NotNull(peek);
+
+                // The recipe, as documented.
+                using var sqs = localStack.Sqs();
+                var queue = AwsSnsSqsNames.QueueFor("pt-", app, contract);
+                var parkingUrl = (await sqs.GetQueueUrlAsync(AwsSnsSqsNames.ParkingQueueFor(queue))).QueueUrl;
+                var queueUrl = (await sqs.GetQueueUrlAsync(queue)).QueueUrl;
+                var batch = (await sqs.ReceiveMessageAsync(new ReceiveMessageRequest { QueueUrl = parkingUrl, MaxNumberOfMessages = 10, WaitTimeSeconds = 5, MessageAttributeNames = ["All"] })).Messages;
+                var parked = Assert.Single(batch);
+                var headers = JsonSerializer.Deserialize<Dictionary<string, string>>(parked.MessageAttributes["polytransit-headers"].StringValue)!;
+                Assert.Equal(id.ToString(), headers[MessageHeaders.MessageId]);
+                foreach (var key in headers.Keys.Where(k => k.StartsWith("x-retry-") || k.StartsWith("x-error-") || k.StartsWith("x-invalid-")).ToList()) headers.Remove(key);
+                var replays = headers.TryGetValue("x-replay-count", out var n) && int.TryParse(n, out var c) ? c : 0;
+                headers["x-replay-count"] = (replays + 1).ToString();
+                headers["x-replayed-at"] = DateTimeOffset.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'");
+                headers["x-replayed-from"] = AwsSnsSqsNames.ParkingQueueFor(queue);
+                await sqs.SendMessageAsync(new SendMessageRequest
+                {
+                    QueueUrl = queueUrl, MessageBody = parked.Body,
+                    MessageAttributes = { ["polytransit-headers"] = new MessageAttributeValue { DataType = "String", StringValue = JsonSerializer.Serialize(headers) } },
+                });
+                await sqs.DeleteMessageAsync(parkingUrl, parked.ReceiptHandle);
+
+                Assert.True(await failing.WaitForAsync(r => r.Count >= 2, Wait), "the replay is delivered");
+                Assert.All(failing.Ids, got => Assert.Equal(id.ToString(), got));                          // canonical identity: unchanged
+                var replayed = failing.Messages.Last();
+                Assert.False(replayed.Headers.ContainsKey(MessageHeaders.RetryCount));
+                Assert.DoesNotContain(replayed.Headers.Keys, k => k.StartsWith("x-error-", StringComparison.OrdinalIgnoreCase));
+                Assert.Equal("corr-" + id, replayed.Headers[MessageHeaders.CorrelationId]);
+                Assert.Equal("cause-" + id, replayed.Headers[MessageHeaders.CausationId]);                 // identity, causation, trace and source survive a replay
+                Assert.Equal("billing", replayed.Headers[MessageHeaders.Source]);
+                Assert.Equal("00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01", replayed.Headers[MessageHeaders.TraceParent]);
+                Assert.Equal("1", replayed.Headers[MessageHeaders.ReplayCount]);                            // the audit trail
+                Assert.True(DateTimeOffset.TryParse(replayed.Headers[MessageHeaders.ReplayedAt], out var at) && at.Offset == TimeSpan.Zero, "replay time is UTC");
+                await Task.Delay(TimeSpan.FromSeconds(3));
+                Assert.Equal(1, bystander.Count);                                                        // the original publish only: a replay to the queue is not fanned out
+            });
+        }
+        finally { await other.StopAsync(CancellationToken.None); }
     }
 }
