@@ -21,10 +21,12 @@ Follow logs with `docker compose -f docker-compose.registry.yml logs -f registry
 
 ## Build and run without Compose
 
-Build from the **repository root** (the project uses references under `dotnet/src`):
+There is **one** way to build the registry image: `dotnet/src/PolyTransit.ContractRegistry.Api/Dockerfile`. `docker-compose.registry.yml`, the full-stack `docker-compose.yml` and CI (`packaging/verify-registry-image.sh`) all use it. Build from the **repository root** (the project uses references under `dotnet/src`):
 
 ```sh
-docker build -f dotnet/src/PolyTransit.ContractRegistry.Api/Dockerfile -t polytransit-registry:local .
+docker build -f dotnet/src/PolyTransit.ContractRegistry.Api/Dockerfile \
+  --build-arg VERSION=0.1.0 --build-arg REVISION=$(git rev-parse HEAD) --build-arg CREATED=$(date -u +%FT%TZ) \
+  -t polytransit-registry:local .
 docker volume create polytransit-registry-data
 docker run --rm --name polytransit-registry \
   -p 127.0.0.1:5050:8080 \
@@ -51,6 +53,22 @@ The image contains no storage decision. Choose the data store when you run it:
 In the Development environment only, an unset provider falls back to a local `contracts.db` so `dotnet run` works. The image provides an empty `/data` directory owned by its unprivileged user, so a volume mounted there is writable; nothing uses it unless you point a file-based provider at it, and there is no `VOLUME`, so mounting nothing creates no anonymous volume. SQLite is single-node storage: run one replica. To run several, use `postgres`: every replica points at the same database, the `contracts` table is created idempotently at startup (under an advisory lock, so replicas starting together do not race), and the same version published by two replicas at once is stored once and reported as a duplicate to the other. Schemas are stored as text exactly as published. Supply the password from a secret or an orchestrator, never from the image or the repository; a failure names only the error type, never the connection string. If the database already holds an unrelated `contracts` table the registry refuses to start: give it its own database or schema (`Search Path=registry`). Back up the `contracts` table like any other (`pg_dump -t contracts`).
 
 **Limit:** the compatibility and alias checks that run when a contract is registered read the stored versions and then insert, without cross-replica serialization. Two replicas accepting *different* versions of the same contract at the same instant could each pass the check against a snapshot that lacks the other's version. Publish through one governed pipeline (the [contract CI](contract-ci.md)) rather than from several writers at once; reads are unaffected.
+
+## Parameter reference
+
+Everything the registry needs at run time is an environment variable (or any ASP.NET Core configuration source; `__` stands for `:`). The image contains none of these values. The image runs as an unprivileged user, has a built-in `HEALTHCHECK` (`GET /health`), and labels itself with the OCI keys `title`, `description`, `source`, `licenses`, `version`, `revision` and `created` (the last three from the `VERSION`, `REVISION` and `CREATED` build arguments).
+
+| Setting | Required | Default | Meaning |
+| --- | --- | --- | --- |
+| `ASPNETCORE_HTTP_PORTS` | no | `8080` | Port the registry listens on inside the container (the health check follows it; do not use `ASPNETCORE_URLS` instead, the probe would not follow). |
+| `ASPNETCORE_ENVIRONMENT` | no | `Production` | `Development` allows `Auth__Mode=Disabled`, a local `contracts.db` default and `memory` storage; none of them is allowed in Production. |
+| `Registry__Storage__Provider` | **yes** outside Development | none | The data store; the providers are listed in [Storage is a parameter](#storage-is-a-parameter). |
+| `Registry__Storage__ConnectionString` | **yes** for every file or server store outside Development | none | The store's connection string (see [Storage is a parameter](#storage-is-a-parameter)). `ConnectionStrings__Registry` alone still selects `sqlite`. |
+| `Auth__Mode` | **yes** | none | `Jwt`, or `Disabled` (Development only). With `Jwt`: `Auth__Jwt__Audience` plus `Auth__Jwt__Authority` or `Auth__Jwt__SymmetricKey` (and `Auth__Jwt__Issuer`); see [registry security](registry-security.md). |
+| `Notifications__AmqpUrl` | no | unset (off) | Announce published contracts on the broker's control exchange; best effort, the registry starts without the broker. |
+| `Seeding__Directory` | no | unset (off) | Folder of canonical schemas published at startup (idempotent; a changed existing version fails loudly). A local convenience, not for production. |
+| `Catalog__Enabled` | no | `false` | Serve the contract catalog UI under `/catalog/`. |
+| `Compatibility__Mode` | no | `none` | Compatibility enforced when a version is registered (`none`, `backward`, ...; per-contract `Compatibility__Contracts__<name>`). |
 
 ## Production configuration
 
@@ -81,4 +99,4 @@ For RabbitMQ, producer/consumer samples, and the registry together, continue to 
 docker compose up -d --build
 ```
 
-That existing setup uses the root, parameterized Dockerfile; the dedicated API image does not replace it.
+The registry in that stack is built from the same dedicated registry Dockerfile; the root, parameterized Dockerfile builds the sample applications. Because the registry image runs as an unprivileged user, a `registry-data` volume created by an older, root-run image may not be writable: remove it with `docker compose down -v` (it only holds a development database that is re-seeded at startup).

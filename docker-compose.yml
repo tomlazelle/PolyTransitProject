@@ -44,9 +44,7 @@ services:
   contract-registry:
     build:
       context: .
-      args:
-        PROJECT: src/PolyTransit.ContractRegistry.Api
-        ASSEMBLY: PolyTransit.ContractRegistry.Api.dll
+      dockerfile: dotnet/src/PolyTransit.ContractRegistry.Api/Dockerfile   # the registry's own image recipe, shared with docker-compose.registry.yml
     environment:
       # Local development only: the registry refuses to start without an explicit Auth:Mode, and Disabled is refused in
       # Production. For anything shared use Auth__Mode=Jwt (docs/registry-security.md).
@@ -63,12 +61,11 @@ services:
       Seeding__Directory: /contracts
     volumes:
       - ./contracts:/contracts:ro
+      # The registry runs unprivileged. A volume created by an older, root-run registry image is not writable by it: `docker compose down -v`.
       - registry-data:/data
     ports:
       - "5050:8080"
-    healthcheck:
-      <<: *tcp-health
-      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/8080 && printf \"GET /health HTTP/1.0\\r\\n\\r\\n\" >&3 && head -n1 <&3 | grep -q 200'"]
+    # No healthcheck here: the registry image carries its own (dotnet/src/PolyTransit.ContractRegistry.Api/Dockerfile).
 
   sample-producer:
     build:
