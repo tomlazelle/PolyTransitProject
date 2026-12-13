@@ -10,7 +10,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
-	amqp "github.com/rabbitmq/amqp091-go"
 )
 
 // Requests and responses (docs/request-response.md, ADR 003).
@@ -43,13 +42,14 @@ func (m *Messaging) Request(ctx context.Context, contract, endpoint string, payl
 	if !ok {
 		return nil, fmt.Errorf("%s is not declared as a request. Call Requests(\"%s:<version>\", \"<response>:<version>\")", contract, contract)
 	}
-	s, err := m.current()
+	rt, err := m.requestTransport()
 	if err != nil {
 		return nil, fmt.Errorf("cannot request: %w", err)
 	}
-	m.pendingMu.Lock()
-	replyQueue := m.replyQueue
-	m.pendingMu.Unlock()
+	if err := m.readyCheck(); err != nil {
+		return nil, fmt.Errorf("cannot request: %w", err)
+	}
+	replyQueue := rt.ReplyAddress()
 	if replyQueue == "" {
 		return nil, fmt.Errorf("cannot request: %w", ErrNotReady)
 	}
@@ -69,7 +69,7 @@ func (m *Messaging) Request(ctx context.Context, contract, endpoint string, payl
 	deadline := time.Now().Add(timeout)
 	pctx, span := m.tel.startPublish(ctx, id, CommandQueueName(endpoint, id.Name), true)
 	defer span.End()
-	_, err = m.publish(pctx, s, span, id, payload, endpoint, messageID, map[string]string{
+	_, err = m.publish(pctx, span, id, payload, endpoint, messageID, map[string]string{
 		hMessageKind: "request", hReplyTo: replyQueue, hExpiresAt: deadline.UTC().Format("2006-01-02T15:04:05.000Z"),
 	}, timeout, settingsFrom(opts))
 	if err != nil {
@@ -86,38 +86,8 @@ func (m *Messaging) Request(ctx context.Context, contract, endpoint string, payl
 	}
 }
 
-func (m *Messaging) startReplyConsumer(s *session) error {
-	m.pendingMu.Lock()
-	if m.replyQueue == "" {
-		m.replyQueue = replyQueueName(m.cfg.ApplicationName, strings.ReplaceAll(uuid.NewString(), "-", ""))
-	}
-	name := m.replyQueue
-	m.pendingMu.Unlock()
-	ch, err := s.conn.Channel()
-	if err != nil {
-		return err
-	}
-	if _, err = ch.QueueDeclare(name, false, true, true, false, nil); err != nil {
-		return err
-	}
-	tag := m.cfg.ApplicationName + "-reply-" + uuid.NewString()
-	deliveries, err := ch.Consume(name, tag, true, false, false, false, nil)
-	if err != nil {
-		return err
-	}
-	s.mu.Lock()
-	s.consumers = append(s.consumers, consumerHandle{ch, tag})
-	s.mu.Unlock()
-	go func() {
-		for d := range deliveries {
-			m.onReply(d)
-		}
-	}()
-	return nil
-}
-
-func (m *Messaging) onReply(d amqp.Delivery) {
-	headers := normalizeHeaders(d.Headers)
+func (m *Messaging) onReply(d InboundMessage) {
+	headers := d.Headers
 	requestID := strings.ToLower(headers[hInReplyTo])
 	m.pendingMu.Lock()
 	p := m.pending[requestID]
@@ -192,7 +162,7 @@ func expired(expiresAt string) bool {
 func (m *Messaging) responder(resp ContractIdentity, handler ResponseHandler) Handler {
 	return func(ctx context.Context, msg *Message) error {
 		replyTo := msg.Headers[hReplyTo]
-		if msg.Headers[hMessageKind] != "request" || !validReplyAddress(replyTo) {
+		if msg.Headers[hMessageKind] != "request" || !m.replyTransport().IsValidReplyAddress(replyTo) {
 			return fmt.Errorf("%w: a request handler received a message without a valid reply address (sent with Send instead of Request?)", ErrInvalidMessage)
 		}
 		if expired(msg.Headers[hExpiresAt]) {
@@ -226,10 +196,17 @@ func (m *Messaging) responder(resp ContractIdentity, handler ResponseHandler) Ha
 	}
 }
 
+// replyTransport is the request transport; it exists whenever a request handler or caller was declared.
+func (m *Messaging) replyTransport() RequestTransport {
+	rt, _ := m.transport.(RequestTransport)
+	return rt
+}
+
 // replyFailure tells the caller its request ended in the invalid / error queue. Best effort: the request is already settled.
-func (m *Messaging) replyFailure(s *session, headers map[string]string, code string) {
+func (m *Messaging) replyFailure(ctx context.Context, headers map[string]string, code string) {
+	rt := m.replyTransport()
 	replyTo, requestID := headers[hReplyTo], headers[hMessageID]
-	if !validReplyAddress(replyTo) || requestID == "" {
+	if rt == nil || !m.transport.Capabilities().Has(CapRequestReply) || !rt.IsValidReplyAddress(replyTo) || requestID == "" {
 		return
 	}
 	text := "The request could not be processed."
@@ -240,20 +217,16 @@ func (m *Messaging) replyFailure(s *session, headers map[string]string, code str
 	if correlation == "" {
 		correlation = strings.ToLower(requestID)
 	}
-	if err := m.publishReplyOn(m.runCtx, s, replyTo, requestID, correlation, nil, map[string]string{"code": code, "message": text}); err != nil {
+	if err := m.publishReply(ctx, replyTo, requestID, correlation, nil, map[string]string{"code": code, "message": text}); err != nil {
 		m.log.Warn("could not send the failure response", "request", requestID, "code", code, "error", err.Error())
 	}
 }
 
 func (m *Messaging) publishReply(ctx context.Context, replyTo, requestID, correlation string, response *ContractIdentity, payload any) error {
-	s, err := m.current()
+	rt, err := m.requestTransport()
 	if err != nil {
-		return fmt.Errorf("cannot reply: %w", err)
+		return err
 	}
-	return m.publishReplyOn(ctx, s, replyTo, requestID, correlation, response, payload)
-}
-
-func (m *Messaging) publishReplyOn(ctx context.Context, s *session, replyTo, requestID, correlation string, response *ContractIdentity, payload any) error {
 	messageID := uuid.NewString()
 	requestID = strings.ToLower(requestID)
 	name, version, status := errorResponseType, "1.0", "error"
@@ -265,20 +238,13 @@ func (m *Messaging) publishReplyOn(ctx context.Context, s *session, replyTo, req
 	if err != nil {
 		return err
 	}
-	headers := amqp.Table{hMessageID: messageID, hMessageType: name, hContractVersion: version, hProtocol: ProtocolVersion, hSource: m.cfg.ApplicationName,
+	headers := map[string]string{hMessageID: messageID, hMessageType: name, hContractVersion: version, hProtocol: ProtocolVersion, hSource: m.cfg.ApplicationName,
 		hCorrelationID: correlation, hCausationID: requestID, hMessageKind: "response", hInReplyTo: requestID, hReplyStatus: status}
 	th := map[string]any{}
 	m.tel.inject(ctx, th)
 	for k, v := range th {
-		headers[k] = v
+		headers[k] = fmt.Sprint(v)
 	}
-	returned, err := s.publish(ctx, "", replyTo, true, amqp.Publishing{ContentType: "application/json", ContentEncoding: "utf-8", MessageId: messageID,
-		DeliveryMode: amqp.Transient, Headers: headers, Body: body}, m.cfg.ConfirmTimeout)
-	if err != nil {
-		return err
-	}
-	if returned { // the caller is gone; there is nobody to tell
-		m.log.Info("dropped the response: its caller's reply queue no longer exists", "request", requestID)
-	}
-	return nil
+	contract := ContractIdentity{Name: name, Version: version}
+	return rt.PublishReply(ctx, replyTo, OutboundMessage{Contract: contract, Body: body, Headers: headers, Transient: true})
 }

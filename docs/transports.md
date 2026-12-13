@@ -120,6 +120,22 @@ RabbitMQ options (`prefetch`, `queueType`, `contractQueueTypes`, `confirmTimeout
 As in Python, the SDK ships as one package: `RabbitMqTransport` and `amqplib` stay in the core package (a documented exception to provider isolation). The wire format and the public
 `Messaging` API are unchanged.
 
+## Go
+
+The Go SDK has the same split (PT-927, [#153](https://github.com/tomlazelle/PolyTransitProject/issues/153)). `transport.go` defines `Capabilities` (flags), `PublishOutcome` with `ClassifyPublishOutcome`,
+`OutboundMessage` / `InboundMessage`, and the interfaces `Transport`, `ConsumerTransport` and `RequestTransport`. `Messaging` owns validation, envelopes, retry policy and handler dispatch; the adapter
+owns the connection, topology, publishing, consuming, settlement, reply queues and reconnecting (`RabbitMQTransport` in `rabbitmq.go`).
+
+```go
+polytransit.New(polytransit.Config{ApplicationName: "orders", AMQPURL: url})           // unchanged: builds RabbitMQTransport
+polytransit.New(polytransit.Config{ApplicationName: "orders", Transport: myTransport})  // any adapter; AMQPURL or Transport, not both
+```
+
+`Publishes`, `Consumes`, `Sends`, `Handles`, `Requests` and `Responds` return an `UnsupportedCapabilityError` (matches `ErrUnsupportedCapability`) when declared against a transport without that
+capability. The RabbitMQ options on `Config` (`Prefetch`, `QueueType`, `ContractQueueTypes`, `ConfirmTimeout`, `FailOnUnroutable`) belong to the adapter: combined with `Transport` they are an error, as is
+a transport serving a different application. `InMemoryTransport` is a broker-free double for unit tests and a reference for adapter authors. The Go package is one module, so `RabbitMQTransport` and
+amqp091 stay in it (the same documented exception as Python and TypeScript). The wire format and the public `Messaging` API are unchanged.
+
 ## Outbox and scheduling
 
 The outbox dispatcher and the scheduler publish through `IMessageTransport` only ([outbox](outbox.md), [scheduling](adr/008-scheduling-abstraction.md)); they work with any transport that
