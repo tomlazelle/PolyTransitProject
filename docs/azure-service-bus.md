@@ -1,7 +1,7 @@
 # Azure Service Bus transport
 
-Events over Azure Service Bus topics and subscriptions, with the same publish, consume and settlement behaviour as the other transports ([transports](transports.md), [ADR 016](adr/016-azure-service-bus-events.md)).
-Package: `PolyTransit.AzureServiceBus` (a separate package; RabbitMQ-only applications pull in no Azure SDK). **Events only**: commands, request/response and native scheduling are not supported and fail at startup.
+Events over Azure Service Bus topics and subscriptions and point-to-point commands over queues, with the same publish, consume and settlement behaviour as the other transports ([transports](transports.md), [ADR 016](adr/016-azure-service-bus-events.md)).
+Package: `PolyTransit.AzureServiceBus` (a separate package; RabbitMQ-only applications pull in no Azure SDK). Events and commands; request/response and native scheduling are not supported and fail at startup.
 
 ```csharp
 builder.Services.AddMessaging(o =>
@@ -29,13 +29,27 @@ Settings can also come from the `AzureServiceBus` configuration section (`Connec
 | consuming application `billing` | subscription `billing` on each topic it consumes (up to 50 characters) |
 | workers of one application | compete on that application's subscription |
 | two applications | each gets its own copy |
+| command contract `orders.cancel-order` to endpoint `billing` | queue `billing/orders.cancel-order._command` (up to 260 characters) |
+| workers of endpoint `billing` | compete on that queue |
+
+## Commands
+
+`ICommandSender.SendAsync("billing", command)` sends to the queue `<endpoint>/<contract>._command`, and the application named `billing` consumes it when it registers a command handler (`AddCommandHandler`). Differences from RabbitMQ:
+
+* **Queue name.** The endpoint and contract are joined with `/`, which an endpoint name cannot contain, so two (endpoint, contract) pairs never share a queue. (The RabbitMQ name joins them with `.`; the queues are separate brokers' resources, so the difference is invisible to applications.)
+* **Missing endpoint.** RabbitMQ returns a *mandatory* publish whose queue does not exist; Service Bus refuses a send to an entity that does not exist (*entity not found*). Both surface as `EndpointNotFoundException` (publish outcome *unroutable*), never silently dropped and never sent as an event. Once the queue exists, a send is *accepted* when Service Bus holds it, whether or not a worker is running: acceptance is not processing, and a command waits (up to the queue's time to live) for a worker.
+* **Who creates the queue.** The *receiving* application, when it starts its command handler: `CreateIfMissing` creates it (Manage rights), `VerifyExisting` (default) fails startup naming it if infrastructure code has not (Listen rights). A sender needs only **Send** on the queue and never creates one, so a typo in an endpoint name is an error, not a new queue.
+* **Competition.** Workers of one endpoint share the queue, so each command goes to exactly one of them. Command queues carry no application filter or target rule.
+* **Settlement.** The same as events: `Ack` completes; `Retry` and `Defer` schedule a copy back onto the queue and complete the original; `Fault` and `Invalid` dead-letter with reason `fault` / `invalid` (read them from the queue's dead-letter queue); a handler cancelled at shutdown abandons the message for another worker. At-least-once: a crash between scheduling a copy and completing can deliver twice with the same message id.
+* **Provisioned queue settings.** Lock duration 30-60 s, max delivery count 10, dead-lettering on message expiry as you prefer; sessions and duplicate detection are not used. No `UnroutableDetection` capability is declared: it describes publishes to something with no receivers, and a command to a missing queue is always reported.
+* Request/response stays unsupported until the base send and receive semantics are proven.
 
 ## Provisioning and permissions
 
 | Mode | Behaviour | Needs |
 | --- | --- | --- |
-| `VerifyExisting` (default) | creates nothing; fails at start naming a missing subscription (and a missing topic when the management API is used) | **Send** on the topics, **Listen** on the subscriptions (Azure RBAC: *Azure Service Bus Data Sender* and *Receiver*); **Manage** only for the topic check through the management API (`UseManagementApi`) |
-| `CreateIfMissing` | creates missing topics and subscriptions, never alters existing ones | **Manage** on the namespace |
+| `VerifyExisting` (default) | creates nothing; fails at start naming a missing subscription (and a missing topic when the management API is used) | **Send** on the topics and command queues, **Listen** on the subscriptions and the application's own command queues (Azure RBAC: *Azure Service Bus Data Sender* and *Receiver*); **Manage** only for the topic check through the management API (`UseManagementApi`) |
+| `CreateIfMissing` | creates missing topics, subscriptions and command queues, never alters existing ones | **Manage** on the namespace |
 
 Create the entities in your infrastructure code. For each subscription, add the **target rule** (and remove the default rule) so retry copies reach only the failing application:
 
@@ -59,7 +73,7 @@ The transport also drops a copy addressed to another application, so a missing r
 
 ## Limitations
 
-* Events only (PT-804 adds commands). No request/response, native scheduling, sessions, partitioned or duplicate-detection features.
+* No request/response, native scheduling, sessions, partitioned or duplicate-detection features.
 * A topic with no subscription accepts and drops a message (no unroutable detection).
 * Retry copies get a fresh broker message id (the PolyTransit id stays in the `x-message-id` property), so a pre-provisioned topic with duplicate detection on does not drop them; the original publish uses the PolyTransit id as the broker id, so a publisher retry after an unknown outcome is de-duplicated by such a topic.
 * Subscription names are limited to 50 characters, so `ApplicationName` must be too.

@@ -41,6 +41,19 @@ public static partial class AzureServiceBusNames
         return applicationName;
     }
 
+    /// <summary>Commands, unlike the shared <c>CommandEndpoints.QueueName</c>, use '/' between endpoint and contract: an endpoint cannot contain it, so <c>a.b/c</c> and <c>a/b.c</c> never name the same queue.</summary>
+    public const string CommandQueueSuffix = "._command";
+
+    /// <summary>The queue for commands of <paramref name="contractName"/> addressed to <paramref name="endpoint"/>: <c>&lt;endpoint&gt;/&lt;contract&gt;._command</c>, at most 260 characters.</summary>
+    public static string CommandQueueFor(string endpoint, string contractName)
+    {
+        var name = $"{endpoint}/{contractName}{CommandQueueSuffix}";
+        if (name.Length > MaxTopicLength || !ValidTopic().IsMatch(name))
+            throw new TransportResourceMissingException(name,
+                $"The endpoint '{endpoint}' and contract '{contractName}' cannot be a Service Bus queue name (letters, digits, '.', '_', '-', '/', at most {MaxTopicLength} characters, starting and ending with a letter or digit).");
+        return name;
+    }
+
     /// <summary>The SQL filter of the target rule for <paramref name="applicationName"/>.</summary>
     public static string TargetFilter(string applicationName) =>
         $"[{TargetApplicationProperty}] IS NULL OR [{TargetApplicationProperty}] = '{applicationName.Replace("'", "''")}'";

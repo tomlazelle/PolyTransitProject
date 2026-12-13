@@ -56,6 +56,12 @@ public interface ITransportHarness : IAsyncDisposable
     /// <summary>A contract name no other test uses. The default is random; a harness whose broker has fixed, pre-created entities (an emulator) hands out names from its pool.</summary>
     string AllocateContract() => "conf." + "c" + Guid.NewGuid().ToString("N")[..10];
 
+    /// <summary>
+    /// A contract name for a scenario in which <paramref name="application"/> consumes commands as well as events. The default is <see cref="AllocateContract"/>; a harness whose broker needs one queue
+    /// per endpoint and contract created ahead (an emulator) hands out names whose queues it created for the application <see cref="AllocateApplication"/> returns first.
+    /// </summary>
+    string AllocateCommandContract(string application) => AllocateContract();
+
     /// <summary>An application name no other test uses with the contracts allocated; see <see cref="AllocateContract"/>.</summary>
     string AllocateApplication(string role) => role + Guid.NewGuid().ToString("N")[..10];
 

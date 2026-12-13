@@ -13,12 +13,13 @@ namespace PolyTransit.AzureServiceBus;
 /// <summary>
 /// The Azure Service Bus event transport (docs/azure-service-bus.md, ADR 016): events go to a topic named after the contract, each consuming application owns a subscription of that
 /// name on it, and workers of one application compete on that subscription. No Service Bus type escapes this assembly's public surface except the options' credential.
-/// Commands, request/response and scheduling are not supported; configuring them fails at startup (<see cref="UnsupportedTransportCapabilityException"/>).
+/// Commands (PT-804) go to one queue per endpoint and contract, <c>&lt;endpoint&gt;/&lt;contract&gt;._command</c>, where the workers of that endpoint compete; a command to a queue that does not exist is an
+/// <see cref="EndpointNotFoundException"/>. Request/response is not supported; configuring it fails at startup (<see cref="UnsupportedTransportCapabilityException"/>).
 /// </summary>
 public sealed class AzureServiceBusTransport(
     MessagingOptions messagingOptions,
     AzureServiceBusOptions options,
-    ILogger<AzureServiceBusTransport> logger) : IMessageTransport, IConsumerTransport, IEventRouteTransport, ITransportStatus, ITransportCapabilities
+    ILogger<AzureServiceBusTransport> logger) : IMessageTransport, IConsumerTransport, ICommandTransport, IEventRouteTransport, ITransportStatus, ITransportCapabilities
 {
     private readonly ConcurrentDictionary<string, Lazy<ServiceBusSender>> _senders = new();
     private readonly ConcurrentDictionary<string, bool> _topics = new();
@@ -32,7 +33,7 @@ public sealed class AzureServiceBusTransport(
 
     public string Provider => "azure-service-bus";
 
-    /// <summary>Events, consuming and route provisioning come from the interfaces. The adapter creates topics and subscriptions when asked and works against pre-created ones.</summary>
+    /// <summary>Events, consuming, commands and route provisioning come from the interfaces. The adapter creates topics and subscriptions when asked and works against pre-created ones.</summary>
     public TransportCapabilities Capabilities => TransportCapabilities.CreatesResources | TransportCapabilities.PreprovisionedResources;
 
     private string ApplicationName => messagingOptions.ApplicationName ?? "messaging";
@@ -161,6 +162,35 @@ public sealed class AzureServiceBusTransport(
         _topics[topic] = true;
     }
 
+    private async Task EnsureQueueAsync(string queue, CancellationToken cancellationToken)
+    {
+        try
+        {
+            if (options.ProvisioningMode == TransportProvisioningMode.CreateIfMissing)
+            {
+                if (_admin is null) throw new InvalidOperationException("CreateIfMissing needs the management API: set UseManagementApi to true.");
+                try
+                {
+                    await _admin.CreateQueueAsync(new CreateQueueOptions(queue) { LockDuration = options.LockDuration, MaxDeliveryCount = options.MaxDeliveryCount }, cancellationToken);
+                    logger.LogInformation("Topology created: queue {Queue}", queue);
+                }
+                catch (ServiceBusException ex) when (ex.Reason == ServiceBusFailureReason.MessagingEntityAlreadyExists) { }   // never altered afterwards
+                catch (UnauthorizedAccessException ex) { throw Unauthorized(queue, "create", ex); }
+                return;
+            }
+
+            // VerifyExisting: a read-only look at the queue on the data plane (Listen is enough); nothing is created.
+            await using var probe = _client!.CreateReceiver(queue);
+            try { await probe.PeekMessageAsync(cancellationToken: cancellationToken); }
+            catch (ServiceBusException ex) when (ex.Reason == ServiceBusFailureReason.MessagingEntityNotFound)
+            {
+                throw new TransportResourceMissingException(queue, $"The Service Bus queue '{queue}' does not exist. Create it, or set ProvisioningMode to CreateIfMissing.", ex);
+            }
+            catch (UnauthorizedAccessException ex) { throw Unauthorized(queue, "listen on", ex); }
+        }
+        catch (Exception ex) when (IsUnreachable(ex)) { throw new TransportUnavailableException($"Azure Service Bus could not be reached while preparing queue '{queue}': {ex.Message}", ex); }
+    }
+
     private static TransportResourceMissingException Unauthorized(string resource, string action, Exception inner) =>
         new(resource, $"Not authorized to {action} '{resource}'. CreateIfMissing needs Manage rights; VerifyExisting needs Send and Listen (and Manage only to check topics through the management API).", inner);
 
@@ -209,10 +239,9 @@ public sealed class AzureServiceBusTransport(
 
     public async Task PublishAsync(OutboundTransportMessage message, CancellationToken cancellationToken)
     {
-        if (message.Endpoint is not null)
-            throw new UnsupportedTransportCapabilityException(Provider, TransportCapabilities.Commands, "The Azure Service Bus transport does not support point-to-point commands.");
         var client = _client ?? throw new InvalidOperationException("The Azure Service Bus transport has not been started.");
-        var topic = AzureServiceBusNames.TopicFor(message.ContractName);
+        var endpoint = message.Endpoint;
+        var topic = endpoint is null ? AzureServiceBusNames.TopicFor(message.ContractName) : AzureServiceBusNames.CommandQueueFor(endpoint, message.ContractName);
         var sender = Sender(topic);
         try
         {
@@ -223,8 +252,22 @@ public sealed class AzureServiceBusTransport(
         catch (OperationCanceledException) { throw; }
         catch (Exception ex) when (ex is ServiceBusException or UnauthorizedAccessException or TimeoutException or InvalidOperationException or ObjectDisposedException)
         {
-            throw Translate(topic, ex);
+            throw await TranslateAsync(topic, endpoint, ex);
         }
+    }
+
+    /// <summary>A command to a queue that does not exist is an <see cref="EndpointNotFoundException"/>; everything else is <see cref="Translate"/>d.</summary>
+    private Task<Exception> TranslateAsync(string topic, string? endpoint, Exception ex)
+    {
+        if (endpoint is not null && ex is ServiceBusException { Reason: ServiceBusFailureReason.MessagingEntityNotFound })
+        {
+            // A command to a queue that does not exist: reported, never dropped and never sent as an event. The cached sender is discarded so a queue created later is found.
+            _senders.TryRemove(topic, out _);   // not disposed: a concurrent send may still hold it, and the client closes it at stop
+            AzureServiceBusTelemetry.PublishFailed.Add(1, new KeyValuePair<string, object?>("topic", topic), new KeyValuePair<string, object?>("outcome", "unroutable"));
+            return Task.FromResult<Exception>(new EndpointNotFoundException(endpoint,
+                $"Service Bus has no queue '{topic}': the endpoint '{endpoint}' does not exist for this contract (no worker of it has provisioned it), so the command was not sent."));
+        }
+        return Task.FromResult(Translate(topic, ex));
     }
 
     /// <summary>Puts a Service Bus failure into PolyTransit's publish-outcome vocabulary. A failure that leaves it unclear whether the broker took the message is reported as unknown.</summary>
@@ -240,15 +283,15 @@ public sealed class AzureServiceBusTransport(
                 break;
             case UnauthorizedAccessException:
                 outcome = "rejected";
-                result = new PublishRejectedException($"Not authorized to send to topic '{topic}': {ex.Message}");
+                result = new PublishRejectedException($"Not authorized to send to '{topic}': {ex.Message}");
                 break;
             case ServiceBusException { Reason: ServiceBusFailureReason.MessageSizeExceeded }:
                 outcome = "rejected";
-                result = new PublishRejectedException($"Service Bus refused the message for topic '{topic}': {ex.Message}");
+                result = new PublishRejectedException($"Service Bus refused the message for '{topic}': {ex.Message}");
                 break;
             case ServiceBusException { Reason: ServiceBusFailureReason.ServiceBusy or ServiceBusFailureReason.QuotaExceeded }:   // transient: clears when the load or the backlog drains
                 outcome = "not_sent";
-                result = new TransportUnavailableException($"Service Bus did not accept the message for topic '{topic}' ({ex.Message}); try again later.", ex);
+                result = new TransportUnavailableException($"Service Bus did not accept the message for '{topic}' ({ex.Message}); try again later.", ex);
                 break;
             case ObjectDisposedException:
                 outcome = "not_sent";
@@ -257,7 +300,7 @@ public sealed class AzureServiceBusTransport(
             default:   // a timeout or a communication problem: the message may or may not have been accepted
                 NoteProblem();
                 outcome = "unknown";
-                result = new PublishOutcomeUnknownException($"Service Bus did not confirm the message for topic '{topic}' ({ex.Message}). It may or may not have been accepted.", ex);
+                result = new PublishOutcomeUnknownException($"Service Bus did not confirm the message for '{topic}' ({ex.Message}). It may or may not have been accepted.", ex);
                 break;
         }
         AzureServiceBusTelemetry.PublishFailed.Add(1, new KeyValuePair<string, object?>("topic", topic), new KeyValuePair<string, object?>("outcome", outcome));
@@ -282,34 +325,38 @@ public sealed class AzureServiceBusTransport(
     {
         options.Validate();
         var client = _client ?? throw new InvalidOperationException("The Azure Service Bus transport has not been started.");
-        if (endpoints.Any(e => e.IsCommand))
-            throw new UnsupportedTransportCapabilityException(Provider, TransportCapabilities.Commands, "The Azure Service Bus transport does not support point-to-point commands, so a command handler cannot be started.");
         _retry = messagingOptions.CreateRetrySchedule();   // validates the retry settings before anything starts
-        var subscription = AzureServiceBusNames.SubscriptionFor(ApplicationName);
+        var subscription = endpoints.Any(e => !e.IsCommand) ? AzureServiceBusNames.SubscriptionFor(ApplicationName) : ApplicationName;   // a command-only application needs no subscription name
 
         // Phase 1 verifies or creates every subscription, so a missing one fails startup before any handler runs; phase 2 starts receiving.
-        foreach (var endpoint in endpoints) await EnsureSubscriptionAsync(AzureServiceBusNames.TopicFor(endpoint.Contract.Name), subscription, cancellationToken);
+        foreach (var endpoint in endpoints)
+        {
+            if (endpoint.IsCommand) await EnsureQueueAsync(AzureServiceBusNames.CommandQueueFor(ApplicationName, endpoint.Contract.Name), cancellationToken);
+            else await EnsureSubscriptionAsync(AzureServiceBusNames.TopicFor(endpoint.Contract.Name), subscription, cancellationToken);
+        }
         var created = new List<ServiceBusProcessor>();
         var succeeded = false;
         try
         {
             foreach (var endpoint in endpoints)
             {
-                var topic = AzureServiceBusNames.TopicFor(endpoint.Contract.Name);
-                var processor = client.CreateProcessor(topic, subscription, new ServiceBusProcessorOptions
+                var topic = endpoint.IsCommand ? AzureServiceBusNames.CommandQueueFor(ApplicationName, endpoint.Contract.Name) : AzureServiceBusNames.TopicFor(endpoint.Contract.Name);
+                var processorOptions = new ServiceBusProcessorOptions
                 {
                     ReceiveMode = ServiceBusReceiveMode.PeekLock,
                     AutoCompleteMessages = false,
                     MaxConcurrentCalls = options.MaxConcurrentCalls,
                     PrefetchCount = options.PrefetchCount,
                     MaxAutoLockRenewalDuration = options.MaxAutoLockRenewalDuration,
-                });
+                };
+                var processor = endpoint.IsCommand ? client.CreateProcessor(topic, processorOptions) : client.CreateProcessor(topic, subscription, processorOptions);
                 created.Add(processor);
                 processor.ProcessMessageAsync += args => OnMessageAsync(args, endpoint, topic, subscription);
                 processor.ProcessErrorAsync += args => OnErrorAsync(args, subscription);
                 await processor.StartProcessingAsync(cancellationToken);
                 _processors.Add((processor, subscription));
-                logger.LogInformation("Consumer started on {Topic}/{Subscription} for contract {Contract}", topic, subscription, endpoint.Contract);
+                if (endpoint.IsCommand) logger.LogInformation("Command consumer started on queue {Queue} for contract {Contract}", topic, endpoint.Contract);
+                else logger.LogInformation("Consumer started on {Topic}/{Subscription} for contract {Contract}", topic, subscription, endpoint.Contract);
             }
             succeeded = true;
         }
@@ -345,7 +392,7 @@ public sealed class AzureServiceBusTransport(
         {
             var headers = ReadHeaders(message.ApplicationProperties);
             // A redelivery copy addressed to another application (the subscription rule normally keeps these out): not ours, drop our copy.
-            if (headers.Remove(AzureServiceBusNames.TargetApplicationProperty, out var target) && !string.Equals(target, ApplicationName, StringComparison.Ordinal))
+            if (!endpoint.IsCommand && headers.Remove(AzureServiceBusNames.TargetApplicationProperty, out var target) && !string.Equals(target, ApplicationName, StringComparison.Ordinal))
             {
                 await CompleteAsync(args, message);
                 return;
@@ -369,7 +416,7 @@ public sealed class AzureServiceBusTransport(
                         [MessageHeaders.RetryReason] = result.Reason ?? "consumer failed",
                         [MessageHeaders.RetryTimestamp] = DateTimeOffset.UtcNow.ToString("O"),
                     };
-                    await RedeliverAsync(topic, message, headers, extra, TimeSpan.FromMilliseconds(_retry.DelayMs(failedAttempt)));
+                    await RedeliverAsync(topic, !endpoint.IsCommand, message, headers, extra, TimeSpan.FromMilliseconds(_retry.DelayMs(failedAttempt)));
                     await CompleteAsync(args, message);
                     break;
                 }
@@ -378,7 +425,7 @@ public sealed class AzureServiceBusTransport(
                 {
                     var delay = TimeSpan.FromMilliseconds(_retry.DelayMs(Math.Max(1, ReadRetryCount(headers))));
                     if (delay <= TimeSpan.Zero) delay = TimeSpan.FromSeconds(1);
-                    await RedeliverAsync(topic, message, headers, new Dictionary<string, string> { [MessageHeaders.RetryReason] = result.Reason ?? "deferred" }, delay);
+                    await RedeliverAsync(topic, !endpoint.IsCommand, message, headers, new Dictionary<string, string> { [MessageHeaders.RetryReason] = result.Reason ?? "deferred" }, delay);
                     await CompleteAsync(args, message);
                     break;
                 }
@@ -445,13 +492,13 @@ public sealed class AzureServiceBusTransport(
     }
 
     /// <summary>A copy of the delivery, addressed to this application's subscription only, becoming visible after <paramref name="delay"/>.</summary>
-    private async Task RedeliverAsync(string topic, ServiceBusReceivedMessage original, Dictionary<string, string> headers, Dictionary<string, string> extra, TimeSpan delay)
+    private async Task RedeliverAsync(string topic, bool addressToApplication, ServiceBusReceivedMessage original, Dictionary<string, string> headers, Dictionary<string, string> extra, TimeSpan delay)
     {
         // A fresh broker message id: a topic with duplicate detection would drop a copy that reused the original's. The PolyTransit id stays in the x-message-id property.
         var copy = new ServiceBusMessage(original.Body) { ContentType = original.ContentType, MessageId = Guid.NewGuid().ToString("N"), CorrelationId = original.CorrelationId };
         foreach (var (key, value) in headers) copy.ApplicationProperties[key] = value;
         foreach (var (key, value) in extra) copy.ApplicationProperties[key] = value;
-        copy.ApplicationProperties[AzureServiceBusNames.TargetApplicationProperty] = ApplicationName;
+        if (addressToApplication) copy.ApplicationProperties[AzureServiceBusNames.TargetApplicationProperty] = ApplicationName;   // a command queue belongs to one endpoint already
         var sender = Sender(topic);
         if (delay <= TimeSpan.Zero) await sender.SendMessageAsync(copy, CancellationToken.None);
         else await sender.ScheduleMessageAsync(copy, DateTimeOffset.UtcNow + delay, CancellationToken.None);

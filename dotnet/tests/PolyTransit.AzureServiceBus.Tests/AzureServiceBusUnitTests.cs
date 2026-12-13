@@ -102,7 +102,7 @@ public class AzureServiceBusUnitTests
     }
 
     [Fact]
-    public void The_transport_is_registered_as_the_message_transport_and_reports_events_only_capabilities()
+    public void The_transport_is_registered_as_the_message_transport_and_reports_events_and_commands_capabilities()
     {
         var services = new ServiceCollection();
         services.AddLogging();
@@ -112,9 +112,10 @@ public class AzureServiceBusUnitTests
         var transport = provider.GetRequiredService<IMessageTransport>();
         Assert.IsType<AzureServiceBusTransport>(transport);
         Assert.Equal("azure-service-bus", transport.ProviderName());
-        Assert.Equal(TransportCapabilities.Events | TransportCapabilities.Consuming | TransportCapabilities.EventRouteProvisioning
+        Assert.Equal(TransportCapabilities.Events | TransportCapabilities.Consuming | TransportCapabilities.Commands | TransportCapabilities.EventRouteProvisioning
                      | TransportCapabilities.CreatesResources | TransportCapabilities.PreprovisionedResources, transport.GetCapabilities());
-        Assert.False(transport.Supports(TransportCapabilities.Commands));        // events only: commands are refused, never fanned out
+        Assert.True(transport.Supports(TransportCapabilities.Commands));         // point-to-point commands (PT-804)
+        Assert.False(transport.Supports(TransportCapabilities.UnroutableDetection));   // a missing queue is reported, but an unbound topic is not detected
         Assert.False(transport.Supports(TransportCapabilities.RequestReply));
         Assert.False(transport.Supports(TransportCapabilities.DelayedDelivery));
         Assert.False(((ITransportStatus)transport).IsConnected);                 // not started
@@ -127,12 +128,12 @@ public class AzureServiceBusUnitTests
     }
 
     [Fact]
-    public async Task A_command_is_refused_by_the_transport_itself()
+    public void A_command_queue_name_is_unambiguous_and_validated()
     {
-        var transport = new AzureServiceBusTransport(new MessagingOptions { ApplicationName = "orders" }, new AzureServiceBusOptions { ConnectionString = ConnectionString }, NullLogger<AzureServiceBusTransport>.Instance);
-        var command = new OutboundTransportMessage("orders.cancel-order", System.Text.Encoding.UTF8.GetBytes("{}"), new Dictionary<string, string>(), Endpoint: "billing");
-        var ex = await Assert.ThrowsAsync<UnsupportedTransportCapabilityException>(() => transport.PublishAsync(command, CancellationToken.None));
-        Assert.Equal(TransportCapabilities.Commands, ex.Capability);
+        Assert.Equal("billing/orders.cancel-order._command", AzureServiceBusNames.CommandQueueFor("billing", "orders.cancel-order"));
+        Assert.NotEqual(AzureServiceBusNames.CommandQueueFor("a.b", "c"), AzureServiceBusNames.CommandQueueFor("a", "b.c"));   // the shared RabbitMQ name would collide here
+        Assert.Throws<TransportResourceMissingException>(() => AzureServiceBusNames.CommandQueueFor("billing", new string('x', 300)));
+        Assert.Throws<TransportResourceMissingException>(() => AzureServiceBusNames.CommandQueueFor("billing", "bad name"));
     }
 
     [Fact]
