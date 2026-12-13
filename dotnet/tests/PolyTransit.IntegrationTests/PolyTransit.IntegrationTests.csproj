@@ -32,6 +32,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Include="..\PolyTransit.ContractRegistry.Tests\RepositoryContract.cs" Link="Shared\RepositoryContract.cs" />
     <ProjectReference Include="..\..\src\PolyTransit.Client\PolyTransit.Client.csproj" />
     <ProjectReference Include="..\PolyTransit.Outbox.Conformance\PolyTransit.Outbox.Conformance.csproj" />
     <ProjectReference Include="..\..\src\PolyTransit.ContractRegistry.Client\PolyTransit.ContractRegistry.Client.csproj" />

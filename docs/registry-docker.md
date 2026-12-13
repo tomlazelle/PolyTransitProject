@@ -45,10 +45,12 @@ The image contains no storage decision. Choose the data store when you run it:
 
 | Setting | Meaning |
 | --- | --- |
-| `Registry__Storage__Provider` | `sqlite` (a database file) or `memory` (lost on restart; allowed only in Development). **Required** outside Development: the registry fails startup naming the setting. |
-| `Registry__Storage__ConnectionString` | For `sqlite`: for example `Data Source=/data/contracts.db`. **Required** outside Development. The older `ConnectionStrings__Registry` is still read. |
+| `Registry__Storage__Provider` | `sqlite` (a database file), `postgres` (shared PostgreSQL) or `memory` (lost on restart; allowed only in Development). **Required** outside Development: the registry fails startup naming the setting. |
+| `Registry__Storage__ConnectionString` | For `sqlite`: for example `Data Source=/data/contracts.db`. For `postgres`: an Npgsql connection string such as `Host=db;Database=registry;Username=registry;Password=...`. **Required** outside Development. The older `ConnectionStrings__Registry` is still read. |
 
-In the Development environment only, an unset provider falls back to a local `contracts.db` so `dotnet run` works. The image provides an empty `/data` directory owned by its unprivileged user, so a volume mounted there is writable; nothing uses it unless you point a file-based provider at it, and there is no `VOLUME`, so mounting nothing creates no anonymous volume. SQLite is single-node storage: run one replica.
+In the Development environment only, an unset provider falls back to a local `contracts.db` so `dotnet run` works. The image provides an empty `/data` directory owned by its unprivileged user, so a volume mounted there is writable; nothing uses it unless you point a file-based provider at it, and there is no `VOLUME`, so mounting nothing creates no anonymous volume. SQLite is single-node storage: run one replica. To run several, use `postgres`: every replica points at the same database, the `contracts` table is created idempotently at startup (under an advisory lock, so replicas starting together do not race), and the same version published by two replicas at once is stored once and reported as a duplicate to the other. Schemas are stored as text exactly as published. Supply the password from a secret or an orchestrator, never from the image or the repository; a failure names only the error type, never the connection string. If the database already holds an unrelated `contracts` table the registry refuses to start: give it its own database or schema (`Search Path=registry`). Back up the `contracts` table like any other (`pg_dump -t contracts`).
+
+**Limit:** the compatibility and alias checks that run when a contract is registered read the stored versions and then insert, without cross-replica serialization. Two replicas accepting *different* versions of the same contract at the same instant could each pass the check against a snapshot that lacks the other's version. Publish through one governed pipeline (the [contract CI](contract-ci.md)) rather than from several writers at once; reads are unaffected.
 
 ## Production configuration
 
