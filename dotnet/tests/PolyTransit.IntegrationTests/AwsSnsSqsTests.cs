@@ -7,6 +7,8 @@ using Amazon.SQS.Model;
 using Microsoft.Extensions.Logging.Abstractions;
 using PolyTransit.AwsSnsSqs;
 using PolyTransit.Client.Configuration;
+using PolyTransit.Client.Outbox;
+using PolyTransit.Outbox;
 using PolyTransit.Messages;
 using PolyTransit.Transport;
 using PolyTransit.Transport.Conformance;
@@ -384,6 +386,129 @@ public class AwsSnsSqsRealAwsTests
                     using var sqs = new AmazonSQSClient();
                     foreach (var name in new[] { queue, AwsSnsSqsNames.ParkingQueueFor(queue) })
                         try { await sqs.DeleteQueueAsync((await sqs.GetQueueUrlAsync(name)).QueueUrl); } catch (AmazonServiceException) { /* already gone */ }
+                }
+            }
+        }
+    }
+
+    /// <summary>What LocalStack cannot prove: the queue policy the transport writes admits only the contract's own topic (a foreign topic subscribed to the queue is not delivered).</summary>
+    [RealAwsFact]
+    public async Task The_queue_policy_admits_only_the_contracts_own_topic()
+    {
+        var contract = "smoke.p" + Guid.NewGuid().ToString("N")[..10];
+        var app = "smoke" + Guid.NewGuid().ToString("N")[..8];
+        var options = new AwsSnsSqsOptions { ProvisioningMode = TransportProvisioningMode.CreateIfMissing, NamePrefix = "ptsmoke-" };
+        var consumer = new AwsSnsSqsTransport(new MessagingOptions { ApplicationName = app }, options, NullLogger<AwsSnsSqsTransport>.Instance);
+        var recorder = new Recorder();
+        var queue = AwsSnsSqsNames.QueueFor(options.NamePrefix, app, contract);
+        var topic = AwsSnsSqsNames.TopicFor(options.NamePrefix, contract);
+        var foreign = "ptsmoke-foreign-" + Guid.NewGuid().ToString("N")[..8];
+        using var sqs = new AmazonSQSClient();
+        using var sns = new AmazonSimpleNotificationServiceClient();
+        string? foreignArn = null;
+        try
+        {
+            await consumer.StartAsync(CancellationToken.None);
+            await consumer.StartConsumingAsync([new ConsumerEndpoint(new PolyTransit.Contracts.ContractIdentity(contract, "1.0"), new ScriptedHandler(recorder))], CancellationToken.None);
+            var url = (await sqs.GetQueueUrlAsync(queue)).QueueUrl;
+            var queueArn = (await sqs.GetQueueAttributesAsync(url, ["QueueArn"])).Attributes["QueueArn"];
+            foreignArn = (await sns.CreateTopicAsync(foreign)).TopicArn;
+            await sns.SubscribeAsync(new SubscribeRequest { TopicArn = foreignArn, Protocol = "sqs", Endpoint = queueArn, Attributes = new Dictionary<string, string> { ["RawMessageDelivery"] = "true" } });
+            var subscription = (await sns.ListSubscriptionsByTopicAsync(foreignArn)).Subscriptions.Single();
+            Assert.NotEqual("PendingConfirmation", subscription.SubscriptionArn);   // the subscription is live, so a denial can only come from the queue policy
+            await sns.PublishAsync(foreignArn, "{\"from\":\"a topic the queue policy does not admit\"}");
+            await Task.Delay(TimeSpan.FromSeconds(20));
+
+            // Denied means: nothing reached the queue (it would be consumed and parked as unrecognized) and the policy names only the contract's own topic.
+            var topicArn = (await sns.CreateTopicAsync(topic)).TopicArn;
+            var policy = (await sqs.GetQueueAttributesAsync(url, ["Policy"])).Attributes["Policy"];
+            Assert.Contains(topicArn, policy);
+            Assert.DoesNotContain(foreignArn, policy);
+            Assert.Contains("aws:SourceArn", policy);
+            Assert.Equal(0, recorder.Count);
+            var parkingUrl = (await sqs.GetQueueUrlAsync(AwsSnsSqsNames.ParkingQueueFor(queue))).QueueUrl;
+            var parked = (await sqs.GetQueueAttributesAsync(parkingUrl, ["ApproximateNumberOfMessages", "ApproximateNumberOfMessagesNotVisible"])).Attributes;
+            Assert.Equal("0", parked["ApproximateNumberOfMessages"]);
+            Assert.Equal("0", parked["ApproximateNumberOfMessagesNotVisible"]);
+
+            var publisher = new AwsSnsSqsTransport(new MessagingOptions { ApplicationName = "smokepub" }, options, NullLogger<AwsSnsSqsTransport>.Instance);
+            try
+            {
+                await publisher.StartAsync(CancellationToken.None);
+                await publisher.EnsureEventRouteAsync(contract, CancellationToken.None);
+                await publisher.PublishAsync(new OutboundTransportMessage(contract, Encoding.UTF8.GetBytes("{\"n\":1}"), new Dictionary<string, string> { [MessageHeaders.MessageId] = Guid.NewGuid().ToString() }), CancellationToken.None);
+                Assert.True(await recorder.WaitForAsync(r => r.Count >= 1, TimeSpan.FromSeconds(90)), "the contract's own topic is admitted");
+            }
+            finally { await publisher.StopAsync(CancellationToken.None); }
+        }
+        finally
+        {
+            try { await consumer.StopAsync(CancellationToken.None); }
+            finally
+            {
+                foreach (var name in new[] { queue, AwsSnsSqsNames.ParkingQueueFor(queue) })
+                    try { await sqs.DeleteQueueAsync((await sqs.GetQueueUrlAsync(name)).QueueUrl); } catch (AmazonServiceException) { /* already gone */ }
+                if (foreignArn is not null) try { await sns.DeleteTopicAsync(foreignArn); } catch (AmazonServiceException) { /* already gone */ }
+                try { await sns.DeleteTopicAsync((await sns.CreateTopicAsync(topic)).TopicArn); } catch (AmazonServiceException) { /* already gone */ }
+            }
+        }
+    }
+
+    /// <summary>The outbox dispatcher over real SNS/SQS: identity and trace context arrive unchanged and a re-dispatch after a death before "sent" keeps the message id.</summary>
+    [RealAwsFact]
+    public async Task Outbox_dispatch_keeps_identity_and_trace_context_on_real_aws()
+    {
+        var contract = "smoke.o" + Guid.NewGuid().ToString("N")[..10];
+        var app = "smoke" + Guid.NewGuid().ToString("N")[..8];
+        var options = new AwsSnsSqsOptions { ProvisioningMode = TransportProvisioningMode.CreateIfMissing, NamePrefix = "ptsmoke-" };
+        var consumer = new AwsSnsSqsTransport(new MessagingOptions { ApplicationName = app }, options, NullLogger<AwsSnsSqsTransport>.Instance);
+        var publisher = new AwsSnsSqsTransport(new MessagingOptions { ApplicationName = "smokepub" }, options, NullLogger<AwsSnsSqsTransport>.Instance);
+        var recorder = new Recorder();
+        var queue = AwsSnsSqsNames.QueueFor(options.NamePrefix, app, contract);
+        var topic = AwsSnsSqsNames.TopicFor(options.NamePrefix, contract);
+        const string traceParent = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01";
+        try
+        {
+            await consumer.StartAsync(CancellationToken.None);
+            await consumer.StartConsumingAsync([new ConsumerEndpoint(new PolyTransit.Contracts.ContractIdentity(contract, "1.0"), new ScriptedHandler(recorder))], CancellationToken.None);
+            await publisher.StartAsync(CancellationToken.None);
+            await publisher.EnsureEventRouteAsync(contract, CancellationToken.None);
+            var id = Guid.NewGuid();
+            var store = new InMemoryOutboxStore { FailNextMarkSent = true };
+            store.Add(new NewOutboxEntry(id, contract, null, null, new Dictionary<string, string>
+            {
+                [MessageHeaders.MessageId] = id.ToString(), [MessageHeaders.MessageType] = contract, [MessageHeaders.CorrelationId] = "smoke-corr", [MessageHeaders.TraceParent] = traceParent,
+            }, "{\"n\":1}"));
+            var dispatcher = new OutboxBatchPublisher(store, publisher, new OutboxOptions { Lease = TimeSpan.FromSeconds(4), RetryInitialDelay = TimeSpan.FromMilliseconds(200), RetryMaxDelay = TimeSpan.FromMilliseconds(500) }, NullLogger<OutboxBatchPublisher>.Instance);
+            await Assert.ThrowsAsync<IOException>(() => dispatcher.DispatchOnceAsync(CancellationToken.None));   // accepted by SNS, then "died" before recording it
+            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(60);
+            while (store.Count(OutboxState.Sent) < 1 && DateTime.UtcNow < deadline)
+            {
+                try { await dispatcher.DispatchOnceAsync(CancellationToken.None); } catch (Exception ex) when (ex is not OperationCanceledException) { /* a transient cloud error: the row stays pending and the next pass retries */ }
+                await Task.Delay(500);
+            }
+            Assert.Equal(1, store.Count(OutboxState.Sent));
+            Assert.True(await recorder.WaitForAsync(r => r.Count >= 2, TimeSpan.FromSeconds(90)), "at least once: published again after the lease expired");
+            Assert.All(recorder.Messages, m =>
+            {
+                Assert.Equal(id.ToString(), m.Headers[MessageHeaders.MessageId]);
+                Assert.Equal("smoke-corr", m.Headers[MessageHeaders.CorrelationId]);
+                Assert.Equal(traceParent, m.Headers[MessageHeaders.TraceParent]);
+            });
+        }
+        finally
+        {
+            try { await consumer.StopAsync(CancellationToken.None); }
+            finally
+            {
+                try { await publisher.StopAsync(CancellationToken.None); }
+                finally
+                {
+                    using var sqs = new AmazonSQSClient();
+                    using var sns = new AmazonSimpleNotificationServiceClient();
+                    foreach (var name in new[] { queue, AwsSnsSqsNames.ParkingQueueFor(queue) })
+                        try { await sqs.DeleteQueueAsync((await sqs.GetQueueUrlAsync(name)).QueueUrl); } catch (AmazonServiceException) { /* already gone */ }
+                    try { await sns.DeleteTopicAsync((await sns.CreateTopicAsync(topic)).TopicArn); } catch (AmazonServiceException) { /* already gone */ }
                 }
             }
         }
