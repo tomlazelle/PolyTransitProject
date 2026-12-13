@@ -1,0 +1,157 @@
+name: Live cloud smoke
+
+# Optional, opt-in smoke tests against REAL Azure Service Bus and AWS SNS/SQS (PT-903). Emulator conformance in ci.yml proves the adapters'
+# behaviour; this proves the parts an emulator cannot (IAM, queue policy, real latency). It never runs on pull requests, so ordinary CI needs
+# no credentials. See docs/live-cloud.md for setup, least-privilege policies and cost limits.
+#
+# Opt in by creating the GitHub environment "live-cloud" (add required reviewers: every run then waits for approval) with:
+#   Azure: secret POLYTRANSIT_ASB_CONNECTION_STRING   (a dedicated Standard-tier namespace, disposable)
+#   AWS:   variable POLYTRANSIT_AWS_ROLE_ARN and AWS_REGION   (an OIDC-assumable role limited to the ptsmoke- prefix; no long-lived keys)
+# Set the repository variable POLYTRANSIT_LIVE_CLOUD_SCHEDULED=true only if you also want the weekly protected schedule.
+
+on:
+  workflow_dispatch:
+    inputs:
+      azure:
+        description: Run the Azure Service Bus tests
+        type: boolean
+        default: true
+      aws:
+        description: Run the AWS SNS/SQS tests
+        type: boolean
+        default: true
+  schedule:
+    - cron: "17 4 * * 1"   # Mondays 04:17 UTC
+
+permissions:
+  contents: read
+
+concurrency:
+  group: live-cloud
+  cancel-in-progress: false   # never abandon a run half way: it would leave cloud resources behind
+
+jobs:
+  azure:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' && inputs.azure || github.event_name == 'schedule' && vars.POLYTRANSIT_LIVE_CLOUD_SCHEDULED == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: live-cloud
+    env:
+      POLYTRANSIT_ASB_CONNECTION_STRING: ${{ secrets.POLYTRANSIT_ASB_CONNECTION_STRING }}
+    steps:
+      - name: Require the connection string
+        run: |
+          if [ -z "$POLYTRANSIT_ASB_CONNECTION_STRING" ]; then
+            echo "::error title=Azure not configured::Add the secret POLYTRANSIT_ASB_CONNECTION_STRING to the live-cloud environment (docs/live-cloud.md)."
+            exit 1
+          fi
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+      - name: Build
+        run: dotnet build dotnet/tests/PolyTransit.IntegrationTests --configuration Release
+      - name: Live Azure Service Bus tests
+        run: dotnet test dotnet/tests/PolyTransit.IntegrationTests --configuration Release --no-build --filter "FullyQualifiedName~AzureServiceBusRealNamespaceTests&Category!=LiveSweep" --logger "trx;LogFileName=azure-live.trx"
+      - name: Remove anything an interrupted run left behind (fails if a delete is refused)
+        if: always()
+        env:
+          POLYTRANSIT_LIVE_SWEEP: "1"
+        run: dotnet test dotnet/tests/PolyTransit.IntegrationTests --configuration Release --no-build --filter "Category=LiveSweep"
+      - name: Record evidence
+        if: always()
+        run: |
+          {
+            echo "### Live Azure Service Bus run"
+            echo "- Result: ${{ job.status }}"
+            echo "- Finished (UTC): $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo "- Commit: ${{ github.sha }}"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: live-azure-results
+          path: dotnet/**/TestResults/*.trx
+          if-no-files-found: ignore
+          retention-days: 90
+
+  aws:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' && inputs.aws || github.event_name == 'schedule' && vars.POLYTRANSIT_LIVE_CLOUD_SCHEDULED == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: live-cloud
+    permissions:
+      contents: read
+      id-token: write   # OIDC: the role is assumed for this job only, no stored AWS keys
+    env:
+      POLYTRANSIT_AWS_SMOKE: "1"
+    steps:
+      - name: Require the role
+        env:
+          ROLE: ${{ vars.POLYTRANSIT_AWS_ROLE_ARN }}
+        run: |
+          if [ -z "$ROLE" ]; then
+            echo "::error title=AWS not configured::Add the variable POLYTRANSIT_AWS_ROLE_ARN (and AWS_REGION) to the live-cloud environment (docs/live-cloud.md)."
+            exit 1
+          fi
+      - uses: actions/checkout@v7
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ vars.POLYTRANSIT_AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-duration-seconds: 3600
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+      - name: Build
+        run: dotnet build dotnet/tests/PolyTransit.IntegrationTests --configuration Release
+      - name: Live AWS SNS/SQS tests
+        run: dotnet test dotnet/tests/PolyTransit.IntegrationTests --configuration Release --no-build --filter "FullyQualifiedName~AwsSnsSqsRealAwsTests" --logger "trx;LogFileName=aws-live.trx"
+      - name: Remove anything an interrupted run left behind
+        if: always()
+        run: |
+          failed=0
+          for url in $(aws sqs list-queues --queue-name-prefix ptsmoke- --query 'QueueUrls[]' --output text); do
+            [ "$url" = "None" ] || aws sqs delete-queue --queue-url "$url" || { echo "::warning::could not delete $url"; failed=1; }
+          done
+          for arn in $(aws sns list-topics --query "Topics[?contains(TopicArn, ':ptsmoke-')].TopicArn" --output text); do
+            [ "$arn" = "None" ] || aws sns delete-topic --topic-arn "$arn" || { echo "::warning::could not delete $arn"; failed=1; }
+          done
+          exit $failed
+      - name: Record evidence
+        if: always()
+        run: |
+          {
+            echo "### Live AWS SNS/SQS run"
+            echo "- Result: ${{ job.status }}"
+            echo "- Finished (UTC): $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo "- Commit: ${{ github.sha }}"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: live-aws-results
+          path: dotnet/**/TestResults/*.trx
+          if-no-files-found: ignore
+          retention-days: 90
+
+  # A run in which no cloud job ran is not evidence of anything (the weekly schedule without the opt-in variable, a branch, both inputs off).
+  # This job says so on the run page, and fails a manual run that did nothing.
+  summary:
+    needs: [azure, aws]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: What this run proves
+        run: |
+          echo "azure=${{ needs.azure.result }} aws=${{ needs.aws.result }}"
+          {
+            echo "### Live cloud evidence"
+            echo "- Azure Service Bus: ${{ needs.azure.result }}"
+            echo "- AWS SNS/SQS: ${{ needs.aws.result }}"
+            echo "- A result of \`skipped\` means nothing ran against that cloud. Only \`success\` is evidence."
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "${{ needs.azure.result }}" = "skipped" ] && [ "${{ needs.aws.result }}" = "skipped" ]; then
+            echo "::warning title=No live test ran::Both cloud jobs were skipped. This run is not evidence of anything."
+            if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then exit 1; fi
+          fi
