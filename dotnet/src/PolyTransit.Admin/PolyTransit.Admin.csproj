@@ -9,6 +9,7 @@
     <PackAsTool>true</PackAsTool>
     <ToolCommandName>polytransit-admin</ToolCommandName>
     <Description>Operator CLI for PolyTransit: inspect and replay the error and invalid queues.</Description>
+    <PackageTags>messaging;rabbitmq;admin;json-schema;contracts;interoperability;polyglot</PackageTags>
   </PropertyGroup>
 
   <ItemGroup>

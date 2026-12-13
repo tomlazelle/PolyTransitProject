@@ -33,8 +33,27 @@ jobs:
           py_expected=$(echo "$tag" | sed -E 's/-alpha\./a/; s/-beta\./b/; s/-rc\./rc/')
           [ "$net" = "$tag" ] && [ "$js" = "$tag" ] && [ "$py" = "$py_expected" ] || { echo "version mismatch"; exit 1; }
 
-  nuget:
+  # Publication is gated by CI: a release only publishes a commit on which the CI workflow (tests, conformance, package verification) has passed.
+  ci-gate:
     needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: CI passed on the released commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&event=push&branch=main&status=success" --jq '.total_count')
+          if [ "$passed" -lt 1 ]; then
+            echo "::error title=CI has not passed::No successful CI run of the main branch exists for $GITHUB_SHA (a pull request run does not count; if main's CI is still running, wait for it). Release only a commit on main whose CI is green (docs/releasing.md)."
+            exit 1
+          fi
+          echo "CI passed on $GITHUB_SHA ($passed run(s))"
+
+  nuget:
+    needs: [verify, ci-gate]
     runs-on: ubuntu-latest
     environment: release
     permissions:
@@ -54,7 +73,7 @@ jobs:
       - run: dotnet nuget push "artifacts/*.nupkg" --source https://api.nuget.org/v3/index.json --api-key "${{ steps.login.outputs.NUGET_API_KEY }}" --skip-duplicate
 
   pypi:
-    needs: verify
+    needs: [verify, ci-gate]
     runs-on: ubuntu-latest
     environment: release
     permissions:
@@ -73,7 +92,7 @@ jobs:
           packages-dir: dist
 
   npm:
-    needs: verify
+    needs: [verify, ci-gate]
     runs-on: ubuntu-latest
     environment: release
     permissions:
@@ -93,7 +112,7 @@ jobs:
           npm publish --provenance --access public --tag next
 
   go:
-    needs: verify
+    needs: [verify, ci-gate]
     runs-on: ubuntu-latest
     environment: release
     permissions:
