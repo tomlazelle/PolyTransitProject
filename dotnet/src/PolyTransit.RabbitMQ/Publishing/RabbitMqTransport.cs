@@ -23,8 +23,14 @@ public sealed class RabbitMqTransport(
     RabbitMqOptions rabbitOptions,
     RabbitMqConnection connection,
     ILogger<RabbitMqTransport> logger,
-    ContractNotificationListener? notifications = null) : IRequestTransport, IEventRouteTransport, IConsumerTransport, ITransportStatus
+    ContractNotificationListener? notifications = null) : IRequestTransport, IEventRouteTransport, IConsumerTransport, ITransportStatus, ITransportCapabilities
 {
+    public string Provider => "rabbitmq";
+
+    /// <summary>Events, commands, request/response and route provisioning come from the interfaces; an unroutable event is reported only when <c>FailOnUnroutable</c> is on (commands to a missing endpoint are always reported); topology is created idempotently (no scheduled delivery: delays use retry wait queues only).</summary>
+    public TransportCapabilities Capabilities =>
+        (rabbitOptions.FailOnUnroutable ? TransportCapabilities.UnroutableDetection : TransportCapabilities.None) | TransportCapabilities.CreatesResources;
+
     private readonly SemaphoreSlim _publishLock = new(1, 1);
     private readonly HashSet<string> _declaredContracts = [];
     private bool AddDeclared(string name) { lock (_declaredContracts) return _declaredContracts.Add(name); }

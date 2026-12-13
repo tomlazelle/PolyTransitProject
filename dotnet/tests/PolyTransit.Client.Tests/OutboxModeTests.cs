@@ -62,7 +62,7 @@ public class OutboxModeTests
         Assert.Throws<ArgumentException>(() => new MessagingOptions().UseOutbox(b => b.UseProvider(_ => provider, _ => provider), x => x.Mode = (OutboxMode)99));
     }
 
-    private sealed class RouteTransport : IMessageTransport, IEventRouteTransport
+    private sealed class RouteTransport : IMessageTransport, IEventRouteTransport, ICommandTransport
     {
         public List<string> Log { get; } = [];
         public Task StartAsync(CancellationToken ct) => Task.CompletedTask;

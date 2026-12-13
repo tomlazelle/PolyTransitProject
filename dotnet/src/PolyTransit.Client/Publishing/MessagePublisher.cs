@@ -61,7 +61,7 @@ public sealed class MessagePublisher(
             throw new InvalidOperationException(
                 $"{type.FullName} is not registered as a command that can be sent. Call AddCommandSender<{type.Name}>() in AddMessaging.");
 
-        if (transport is not ICommandTransport)
+        if (!transport.Supports(TransportCapabilities.Commands))
             throw new InvalidOperationException($"Cannot send {type.FullName}: the configured transport does not support point-to-point commands.");
 
         await SendCoreAsync(command, contract, endpoint, publishOptions, cancellationToken);

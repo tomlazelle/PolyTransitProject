@@ -32,7 +32,7 @@ public sealed class RequestSender(
             || !runtime.TypeContracts.TryGetValue(typeof(TResponse), out var responseContract))
             throw new InvalidOperationException(
                 $"{typeof(TRequest).FullName} / {typeof(TResponse).FullName} is not registered as a request. Call AddRequestSender<{typeof(TRequest).Name}, {typeof(TResponse).Name}>() in AddMessaging.");
-        if (transport is not IRequestTransport)
+        if (!transport.Supports(TransportCapabilities.RequestReply))
             throw new InvalidOperationException("Cannot request: the configured transport does not support request/response.");
         var replyTo = correlator.ReplyAddress ?? throw new TransportUnavailableException("Cannot request: the reply queue is not available (broker connection is down or stopped).");
 
