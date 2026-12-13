@@ -11,6 +11,7 @@ public class ArchitectureTests
     private static readonly Assembly Abstractions = typeof(ContractIdentity).Assembly;
     private static readonly Assembly Client = typeof(PolyTransit.Client.Runtime.MessagingRuntime).Assembly;
     private static readonly Assembly RabbitMq = typeof(PolyTransit.RabbitMQ.Publishing.RabbitMqTransport).Assembly;
+    private static readonly Assembly AzureServiceBus = typeof(PolyTransit.AzureServiceBus.AzureServiceBusTransport).Assembly;
     private static readonly Assembly RegistryClient = typeof(PolyTransit.ContractRegistry.Client.Http.HttpContractRegistryClient).Assembly;
     private static readonly Assembly RegistryApi = typeof(PolyTransit.ContractRegistry.Api.Services.ContractService).Assembly;
     private static readonly Assembly Sample = typeof(Sample.Contracts.OrderSubmitted).Assembly;
@@ -25,10 +26,12 @@ public class ArchitectureTests
     [InlineData("PolyTransit.ContractRegistry.Client", new[] { "RabbitMQ.Client", "PolyTransit.RabbitMQ", "PolyTransit.Client", "PolyTransit.ContractRegistry.Api", "Sample.Contracts" })]
     // The registry may use the raw broker client to announce contracts (docs/contract-notifications.md); it must stay independent of the SDK transport.
     [InlineData("PolyTransit.ContractRegistry.Api", new[] { "PolyTransit.RabbitMQ", "PolyTransit.Client", "PolyTransit.ContractRegistry.Client", "Sample.Contracts" })]
+    // Providers are isolated: the Azure adapter references no other broker, and the other brokers do not reference it.
+    [InlineData("PolyTransit.AzureServiceBus", new[] { "RabbitMQ.Client", "PolyTransit.RabbitMQ", "AWSSDK.SQS", "AWSSDK.SimpleNotificationService", "PolyTransit.AwsSnsSqs", "PolyTransit.ContractRegistry.Api", "Sample.Contracts" })]
     [InlineData("PolyTransit.RabbitMQ", new[] { "Azure.Messaging.ServiceBus", "AWSSDK.SQS", "AWSSDK.SimpleNotificationService", "PolyTransit.AzureServiceBus", "PolyTransit.AwsSnsSqs", "PolyTransit.ContractRegistry.Api", "Sample.Contracts" })]
     public void Assembly_does_not_reference_forbidden_assemblies(string assemblyName, string[] forbidden)
     {
-        var assembly = new[] { Abstractions, Client, RabbitMq, RegistryClient, RegistryApi }.Single(a => Name(a) == assemblyName);
+        var assembly = new[] { Abstractions, Client, RabbitMq, AzureServiceBus, RegistryClient, RegistryApi }.Single(a => Name(a) == assemblyName);
         Assert.Empty(References(assembly).Intersect(forbidden));
     }
 

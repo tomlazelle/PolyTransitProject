@@ -35,11 +35,9 @@ public abstract class TransportConformanceTests : IAsyncLifetime
         if (_h is not null) await _h.DisposeAsync();
     }
 
-    private static string Unique(string prefix) => prefix + Guid.NewGuid().ToString("N")[..10];
+    private string NewContract() => _h.AllocateContract();
 
-    private static string NewContract() => "conf." + Unique("c");
-
-    private static string NewApp(string role) => Unique(role);
+    private string NewApp(string role) => _h.AllocateApplication(role);
 
     private async Task<IMessageTransport> StartAsync(TransportAppSpec spec)
     {
@@ -87,9 +85,10 @@ public abstract class TransportConformanceTests : IAsyncLifetime
     }
 
     [Fact]
-    public void An_adapter_that_cannot_pause_or_drop_connections_documents_why()
+    public void An_adapter_that_cannot_pause_drop_connections_or_create_resources_here_documents_why()
     {
         if (!_h.CanPauseBroker) Assert.False(string.IsNullOrWhiteSpace(_h.NoPauseReason), "CanPauseBroker is false: set NoPauseReason to say why (the unknown-outcome scenarios are not run)");
+        if (_h.ExpectedCapabilities.HasFlag(TransportCapabilities.CreatesResources) && !_h.CanTestResourceCreation) Assert.False(string.IsNullOrWhiteSpace(_h.NoResourceCreationReason), "CanTestResourceCreation is false: set NoResourceCreationReason to say why (the create-from-nothing scenario is not run)");
         if (!_h.CanDropConnections) Assert.False(string.IsNullOrWhiteSpace(_h.NoDropReason), "CanDropConnections is false: set NoDropReason to say why (the connection-recovery scenario is not run)");
     }
 
@@ -358,13 +357,12 @@ public abstract class TransportConformanceTests : IAsyncLifetime
     [Fact]
     public async Task Handler_concurrency_never_exceeds_the_configured_limit()
     {
-        var contract = NewContract(); var app = NewApp("conc");
         foreach (var limit in new[] { 1, 3 })
         {
-            var c = contract + limit;   // a fresh contract per limit keeps the runs independent
+            var c = NewContract(); var app = NewApp("conc");   // fresh names per limit keep the runs independent
             var recorder = new Recorder();
             var handler = new ScriptedHandler(recorder, async (_, _, ct) => { await Task.Delay(150, ct); return InboundResult.Ack; });
-            await ConsumeAsync(await StartAsync(new TransportAppSpec(app + limit, HandlerConcurrency: limit)), c, handler);
+            await ConsumeAsync(await StartAsync(new TransportAppSpec(app, HandlerConcurrency: limit)), c, handler);
             var publisher = await PublisherAsync(c);
             for (var i = 0; i < 9; i++) await publisher.PublishAsync(Message(c), CancellationToken.None);
             Assert.True(await recorder.WaitForAsync(r => r.Count >= 9, Wait));
@@ -378,7 +376,7 @@ public abstract class TransportConformanceTests : IAsyncLifetime
     [Fact]
     public async Task An_adapter_that_creates_resources_starts_from_nothing_and_the_mapping_is_the_adapters_own()
     {
-        if (!_h.ExpectedCapabilities.HasFlag(TransportCapabilities.CreatesResources)) return;
+        if (!_h.ExpectedCapabilities.HasFlag(TransportCapabilities.CreatesResources) || !_h.CanTestResourceCreation) return;
         var contract = NewContract(); var app = NewApp("fresh");
         Assert.False(await _h.ConsumerResourceExistsAsync(app, contract, command: false));
         var recorder = new Recorder();

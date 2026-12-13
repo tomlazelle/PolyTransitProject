@@ -6,24 +6,24 @@ A transport carries prepared messages between applications and a broker. PolyTra
 | Package | Status |
 | --- | --- |
 | `PolyTransit.RabbitMQ` | shipped |
-| `PolyTransit.AzureServiceBus` | planned (PT-803..805) |
+| `PolyTransit.AzureServiceBus` | events shipped ([guide](azure-service-bus.md)); commands and hardening planned (PT-804, PT-805) |
 | `PolyTransit.AwsSnsSqs` | planned (PT-806..808) |
 
 No package references another provider or a broker SDK it does not own; applications that use RabbitMQ pull in no cloud SDK.
 
 ## Capabilities
 
-| Capability | Provided by | RabbitMQ |
-| --- | --- | --- |
-| `Events` | `IMessageTransport` | yes |
-| `Consuming` | `IConsumerTransport` | yes |
-| `Commands` | `ICommandTransport` | yes |
-| `RequestReply` | `IRequestTransport` | yes |
-| `EventRouteProvisioning` | `IEventRouteTransport` | yes |
-| `UnroutableDetection` | declared | when `FailOnUnroutable` is on (commands to a missing endpoint are always reported) |
-| `CreatesResources` | declared | yes |
-| `DelayedDelivery` | declared | no (retry delays only) |
-| `PreprovisionedResources` | declared | no |
+| Capability | Provided by | RabbitMQ | Azure Service Bus |
+| --- | --- | --- | --- |
+| `Events` | `IMessageTransport` | yes  yes |
+| `Consuming` | `IConsumerTransport` | yes  yes |
+| `Commands` | `ICommandTransport` | yes  no (PT-804) |
+| `RequestReply` | `IRequestTransport` | yes  no |
+| `EventRouteProvisioning` | `IEventRouteTransport` | yes  yes |
+| `UnroutableDetection` | declared | when `FailOnUnroutable` is on (commands to a missing endpoint are always reported)  no |
+| `CreatesResources` | declared | yes  yes (`CreateIfMissing`) |
+| `DelayedDelivery` | declared | no (retry delays only)  no |
+| `PreprovisionedResources` | declared | no  yes (`VerifyExisting`, default) |
 
 Using a feature the transport lacks fails deterministically: at startup when commands or requests are registered, otherwise at the call
 (`UnsupportedTransportCapabilityException` naming the adapter and the capability). Nothing is emulated: a command is never published as an event, and a scheduled
@@ -38,11 +38,11 @@ read the neutral meanings below.
 
 | Outcome | Meaning | Retry |
 | --- | --- | --- |
-| `Accepted` | the broker took responsibility; **not** that anyone processed it | no |
-| `NotSent` | contract invalid or broker unreachable | safe |
-| `Rejected` | the broker refused it | decide |
-| `Unroutable` | accepted, nowhere to deliver (only where detectable) | decide |
-| `Unknown` | no answer arrived; it may exist | may duplicate; consumers deduplicate on `messageId` |
+| `Accepted` | the broker took responsibility; **not** that anyone processed it | no   |
+| `NotSent` | contract invalid or broker unreachable | safe   |
+| `Rejected` | the broker refused it | decide   |
+| `Unroutable` | accepted, nowhere to deliver (only where detectable) | decide   |
+| `Unknown` | no answer arrived; it may exist | may duplicate; consumers deduplicate on `messageId`   |
 
 ## Settlement
 

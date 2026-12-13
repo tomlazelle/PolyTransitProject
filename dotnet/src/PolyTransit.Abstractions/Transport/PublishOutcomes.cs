@@ -71,6 +71,7 @@ public static class PublishOutcomeClassifier
         PolyTransit.Contracts.ContractValidationException => PublishOutcome.NotSent,
         PublishOutcomeUnknownException => PublishOutcome.Unknown,          // before its base type: unknown is not "not sent"
         TransportUnavailableException => PublishOutcome.NotSent,
+        TransportResourceMissingException => PublishOutcome.NotSent,       // the destination does not exist: nothing was sent
         PublishRejectedException => PublishOutcome.Rejected,
         UnroutableMessageException => PublishOutcome.Unroutable,           // includes EndpointNotFoundException
         _ => PublishOutcome.Unknown,                                       // including cancellation: it cannot be told whether the send had happened

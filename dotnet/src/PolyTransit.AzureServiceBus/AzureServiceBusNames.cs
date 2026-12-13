@@ -1,0 +1,47 @@
+using System.Text.RegularExpressions;
+using PolyTransit.Transport;
+
+namespace PolyTransit.AzureServiceBus;
+
+/// <summary>
+/// The mapping from PolyTransit's logical names to Service Bus entities, with the namespace limits it must respect: one <b>topic per event contract</b> (named exactly like the contract) and one
+/// <b>subscription per consuming application</b> on that topic (named exactly like the application). A topic name may be 260 characters and a subscription name 50.
+/// </summary>
+public static partial class AzureServiceBusNames
+{
+    public const int MaxTopicLength = 260;
+    public const int MaxSubscriptionLength = 50;
+
+    /// <summary>The routing property that addresses a redelivered copy to one application's subscription. A subscription rule uses it as an optimisation; the transport also enforces it on receive.</summary>
+    public const string TargetApplicationProperty = "x-target-application";
+
+    /// <summary>The name of the subscription rule that admits untargeted messages and copies addressed to this application.</summary>
+    public const string TargetRuleName = "polytransit-target";
+
+    // Both must start and end with a letter or digit. A topic may contain '/', a subscription may not.
+    [GeneratedRegex(@"^[A-Za-z0-9]([A-Za-z0-9._/-]*[A-Za-z0-9])?\z")]
+    private static partial Regex ValidTopic();
+
+    [GeneratedRegex(@"^[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?\z")]
+    private static partial Regex ValidSubscription();
+
+    public static string TopicFor(string contractName)
+    {
+        if (contractName.Length > MaxTopicLength || !ValidTopic().IsMatch(contractName))
+            throw new TransportResourceMissingException(contractName,
+                $"The contract name '{contractName}' cannot be a Service Bus topic name (letters, digits, '.', '_', '-', '/', at most {MaxTopicLength} characters, starting and ending with a letter or digit).");
+        return contractName;
+    }
+
+    public static string SubscriptionFor(string applicationName)
+    {
+        if (applicationName.Length > MaxSubscriptionLength || !ValidSubscription().IsMatch(applicationName))
+            throw new TransportResourceMissingException(applicationName,
+                $"The application name '{applicationName}' cannot be a Service Bus subscription name (letters, digits, '.', '_', '-', at most {MaxSubscriptionLength} characters, starting and ending with a letter or digit). Shorten ApplicationName.");
+        return applicationName;
+    }
+
+    /// <summary>The SQL filter of the target rule for <paramref name="applicationName"/>.</summary>
+    public static string TargetFilter(string applicationName) =>
+        $"[{TargetApplicationProperty}] IS NULL OR [{TargetApplicationProperty}] = '{applicationName.Replace("'", "''")}'";
+}

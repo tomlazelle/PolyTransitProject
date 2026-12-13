@@ -114,6 +114,7 @@ public class TransportCapabilityTests
         [new ContractValidationException(new ContractIdentity("orders.order-submitted", "1.0"), null, []), PublishOutcome.NotSent],
         [new TransportUnavailableException("down"), PublishOutcome.NotSent],
         [new PublishOutcomeUnknownException("no confirm"), PublishOutcome.Unknown],   // a TransportUnavailableException subtype, but it may have been delivered
+        [new TransportResourceMissingException("topic", "no such topic"), PublishOutcome.NotSent],
         [new PublishRejectedException("nack"), PublishOutcome.Rejected],
         [new UnroutableMessageException("nobody"), PublishOutcome.Unroutable],
         [new EndpointNotFoundException("billing", "no such endpoint"), PublishOutcome.Unroutable],
