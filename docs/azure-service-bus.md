@@ -71,6 +71,70 @@ The transport also drops a copy addressed to another application, so a missing r
 * **Metrics** (meter `PolyTransit.AzureServiceBus`): `polytransit.asb.published`, `.publish_failed` (outcome), `.settled` (disposition), `.abandoned`, `.lock_lost`.
 * **Correlation, causation, trace context, contract version and source** are application properties, delivered unchanged.
 
+## Reliability: how settlement maps to Service Bus
+
+| PolyTransit result | Service Bus action | Notes |
+| --- | --- | --- |
+| `Ack` | complete | |
+| `Retry` (attempts left) | schedule a copy for the retry delay, then complete the original | `x-retry-count` counts PolyTransit attempts; the copy is a new broker delivery |
+| `Defer` | schedule a copy, then complete; no attempt is spent | |
+| `Fault` (attempts exhausted) | dead-letter, reason `fault` | description is the failure reason; `x-error-consumer`, `x-error-timestamp` (UTC) added |
+| `Invalid` | dead-letter, reason `invalid` | description is the reason; `x-invalid-errors` (JSON path/message list), `x-invalid-consumer`, `x-invalid-timestamp` (UTC) added |
+| `Discard` | complete | dropped on purpose, by the handler's decision |
+| handler throws, connection or lock lost | abandon (after a 1 second pause) | the broker redelivers; its own delivery count applies |
+| shutdown timeout elapsed | abandon | another worker gets it immediately |
+
+* **Two counters, no conflict.** PolyTransit's retry count (`x-retry-count`, the configured schedule) governs *handler* failures: each retry is a fresh copy, so the broker's delivery count restarts at 1. The broker's *max delivery count* governs *infrastructure* failures (a crash, a lost lock, an exception that escapes the handler): the message is abandoned, redelivered, and dead-lettered by the broker with reason `MaxDeliveryCountExceeded` after that many deliveries. A message therefore ends up in the dead-letter queue either way and is never dropped silently. The 1 second pause before an abandon bounds the redelivery rate of a broken dependency; a lower bound on the time to dead-letter is `MaxDeliveryCount` seconds.
+* **Lock expiry.** Locks are renewed while a handler runs (up to `MaxAutoLockRenewalDuration`). If renewal fails or the handler outlives it, the broker redelivers; the old handler's completion is refused and logged, and `polytransit.asb.lock_lost` counts it. The same message id arrives again, so handlers must tolerate duplicates: use the [inbox](idempotency.md), which acknowledges a duplicate without running the handler. Tested: a handler more than twice as long as the lock is not redelivered while it runs; with renewal off, the redelivery carries the same message id.
+* **Settlement ambiguity.** A completion that fails after the handler succeeded (a connection loss) leaves the message to be delivered again; a scheduled retry copy followed by a failed completion delivers twice. Both are at-least-once with the same message id, never loss.
+* **Outbox.** Both the built-in and the standalone outbox dispatch events and commands through this transport; an unknown publish outcome keeps the row pending and the retry reuses the message id (tested by the shared conformance suite). A command row for an endpoint whose queue does not exist is reported unroutable and retried or failed by the outbox policy.
+* **Native scheduled messages are not the scheduling API.** The transport schedules only its own retry copies. `IMessageScheduler` and the schedule providers are unchanged; an Azure-backed scheduler would be a separate adapter story, and `DelayedDelivery` is not declared.
+
+## Operating it
+
+**Dead-letter queues.** Every subscription and command queue has its own dead-letter queue (`<entity>/$deadletterqueue`; a subscription's is `topic/Subscriptions/<app>/$deadletterqueue`). Reasons: `fault`, `invalid` (PolyTransit, with the diagnostic properties above and the body unchanged), `MaxDeliveryCountExceeded`, `TTLExpiredException` (only when dead-lettering on expiry is enabled). The `x-message-id` property identifies the original message in every case.
+
+**Recovery and replay policy.**
+1. Alert on any dead-letter queue depth above zero (metric *Dead-lettered messages* on the entity, or `polytransit.asb.settled{disposition=Fault|Invalid}`).
+2. Read the reason and properties (`Azure Service Bus Explorer` in the portal, or `ServiceBusReceiver` with `SubQueue.DeadLetter`). For `invalid` messages, fix the producer or the contract; for `fault`, fix the consumer or its dependency.
+3. Replay by sending the parked body again to the *same entity* with the *same* `x-message-id` and headers (the inbox then suppresses it if it was in fact processed), without the retry-count and failure properties (`x-retry-*`, `x-error-*`, `x-invalid-*`) so the replay gets a full set of attempts, and complete the dead-lettered copy only after the send succeeds. For an event on a topic, send to the topic with `x-target-application` set to the failing application so other subscribers do not receive it again:
+
+```csharp
+await using var dead = client.CreateReceiver("orders.order-submitted", "billing", new ServiceBusReceiverOptions { SubQueue = SubQueue.DeadLetter });
+await using var sender = client.CreateSender("orders.order-submitted");
+while (true)
+{
+    var batch = await dead.ReceiveMessagesAsync(50, TimeSpan.FromSeconds(5));
+    if (batch.Count == 0) break;                       // drained: the script ends
+    foreach (var parked in batch)
+    {
+        var copy = new ServiceBusMessage(parked.Body) { ContentType = parked.ContentType, MessageId = Guid.NewGuid().ToString("N"), CorrelationId = parked.CorrelationId };
+        foreach (var (key, value) in parked.ApplicationProperties)   // keep the identity and trace headers; drop retry and failure state so the replay gets a full set of attempts
+            if (key is not ("x-retry-count" or "x-retry-reason" or "x-retry-timestamp") && !key.StartsWith("x-error-") && !key.StartsWith("x-invalid-"))
+                copy.ApplicationProperties[key] = value;
+        copy.ApplicationProperties["x-target-application"] = "billing";
+        await sender.SendMessageAsync(copy);
+        await dead.CompleteMessageAsync(parked);       // only after the send succeeded
+    }
+}
+```
+
+For a command queue, send to the queue itself (`billing/orders.cancel-order._command`) and omit the target property. Do not replay in bulk before the cause is fixed: the messages will park again.
+
+**Monitoring.** Entity metrics: active, scheduled and dead-lettered message counts and incoming/outgoing messages per queue and subscription; PolyTransit metrics (`PolyTransit.AzureServiceBus` meter): `published`, `publish_failed{outcome}`, `settled{disposition}`, `abandoned`, `lock_lost`. Alert on growing active count with no throughput (no workers or stuck handlers), on `lock_lost` (handlers outlive the lock renewal), on `publish_failed{outcome=unknown}`, and on `ITransportStatus.IsConnected` through the host health check.
+
+**IAM / RBAC.** Give each application identity the least it needs, scoped to the entities rather than the namespace:
+
+| Role (built-in) | Scope | For |
+| --- | --- | --- |
+| *Azure Service Bus Data Sender* | topics it publishes to, command queues it sends to | publishing, sending commands, and the retry copies it schedules back onto its own entities |
+| *Azure Service Bus Data Receiver* | its own subscriptions and command queues, and their dead-letter queues | consuming, settling, dead-lettering |
+| *Azure Service Bus Data Owner* (or custom *Manage*) | namespace | only `CreateIfMissing` and the management-API topic check; use it in development or in a provisioning job, not in production application identities |
+
+An application that consumes and retries needs **both** Sender and Receiver on its own entities: a retry copy is a send. Missing rights surface as `TransportResourceMissingException` ("Not authorized to ...") at startup, or as a *rejected* publish.
+
+**Topology migration.** Entities are never altered by the transport. To change one (a lock duration, a rule, a rename): create the new entity alongside, deploy consumers that read it, switch publishers, drain the old entity (zero active and scheduled messages, dead letters handled), then delete it. Renaming an application renames its subscription and command queue, so treat it as a migration. Never delete a subscription with messages you still need: they go with it.
+
 ## Limitations
 
 * No request/response, native scheduling, sessions, partitioned or duplicate-detection features.
@@ -83,4 +147,5 @@ The transport also drops a copy addressed to another application, so a missing r
 
 * `dotnet test dotnet/tests/PolyTransit.AzureServiceBus.Tests`: options, names, registration, capability reporting.
 * `dotnet test dotnet/tests/PolyTransit.IntegrationTests --filter "FullyQualifiedName~AzureServiceBusTransportConformance"`: the shared [conformance suite](transport-conformance.md) against the **Service Bus emulator** in a container (Docker; the emulator needs a SQL Server container, started for you, and a licence acceptance that Testcontainers sets). The emulator has no management API, so it runs `VerifyExisting` over pre-created entities.
-* `AzureServiceBusRealNamespaceTests` (`CreateIfMissing` against a real namespace) runs only when `POLYTRANSIT_ASB_CONNECTION_STRING` is set to a disposable Standard-tier namespace connection string with Manage rights; it creates and deletes a uniquely named topic.
+* `AzureServiceBusReliabilityTests` (same emulator): lock loss, native delivery counting and pacing, dead-letter reasons and diagnostics, inbox duplicate suppression. Entities in the emulator lock deliveries for 5 seconds and allow 10 deliveries.
+* `AzureServiceBusRealNamespaceTests` (`CreateIfMissing` events and commands, missing endpoint and dead-lettering against a real namespace) runs only when `POLYTRANSIT_ASB_CONNECTION_STRING` is set to a disposable Standard-tier namespace connection string with Manage rights; it creates and deletes a uniquely named topic.
