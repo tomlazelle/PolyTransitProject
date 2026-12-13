@@ -41,7 +41,7 @@ jobs:
           # Auth is disabled for this throwaway, loopback-only registry (a development-only setting, see docs/registry-security.md).
           ASPNETCORE_ENVIRONMENT=Development Auth__Mode=Disabled \
           Seeding__Directory=/tmp/base/contracts Compatibility__Mode=backward \
-          ConnectionStrings__Registry="Data Source=/tmp/registry.db" ASPNETCORE_URLS=http://127.0.0.1:5050 \
+          Registry__Storage__Provider=sqlite Registry__Storage__ConnectionString="Data Source=/tmp/registry.db" ASPNETCORE_URLS=http://127.0.0.1:5050 \
             nohup dotnet /tmp/registry/PolyTransit.ContractRegistry.Api.dll > /tmp/registry.log 2>&1 &
           for _ in $(seq 30); do curl -sf http://127.0.0.1:5050/health && exit 0; sleep 1; done
           cat /tmp/registry.log; exit 1
