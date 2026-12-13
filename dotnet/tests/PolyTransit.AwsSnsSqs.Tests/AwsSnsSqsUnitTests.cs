@@ -94,7 +94,7 @@ public class AwsSnsSqsUnitTests
     }
 
     [Fact]
-    public void The_transport_is_registered_as_the_message_transport_and_reports_events_only_capabilities()
+    public void The_transport_is_registered_as_the_message_transport_and_reports_events_and_commands_capabilities()
     {
         var services = new ServiceCollection();
         services.AddLogging();
@@ -104,9 +104,9 @@ public class AwsSnsSqsUnitTests
         var transport = provider.GetRequiredService<IMessageTransport>();
         Assert.IsType<AwsSnsSqsTransport>(transport);
         Assert.Equal("aws-sns-sqs", transport.ProviderName());
-        Assert.Equal(TransportCapabilities.Events | TransportCapabilities.Consuming | TransportCapabilities.EventRouteProvisioning
+        Assert.Equal(TransportCapabilities.Events | TransportCapabilities.Consuming | TransportCapabilities.Commands | TransportCapabilities.EventRouteProvisioning
                      | TransportCapabilities.CreatesResources | TransportCapabilities.PreprovisionedResources, transport.GetCapabilities());
-        Assert.False(transport.Supports(TransportCapabilities.Commands));        // events only: commands are refused, never fanned out
+        Assert.True(transport.Supports(TransportCapabilities.Commands));         // point-to-point commands (PT-807)
         Assert.False(transport.Supports(TransportCapabilities.RequestReply));
         Assert.False(transport.Supports(TransportCapabilities.DelayedDelivery));
         Assert.False(transport.Supports(TransportCapabilities.UnroutableDetection));   // an unsubscribed topic accepts and drops
@@ -120,12 +120,16 @@ public class AwsSnsSqsUnitTests
     }
 
     [Fact]
-    public async Task A_command_is_refused_by_the_transport_itself()
+    public void A_command_queue_is_distinct_from_every_event_queue_and_parking_queue()
     {
-        var transport = new AwsSnsSqsTransport(new MessagingOptions { ApplicationName = "orders" }, new AwsSnsSqsOptions(), Microsoft.Extensions.Logging.Abstractions.NullLogger<AwsSnsSqsTransport>.Instance);
-        var command = new OutboundTransportMessage("orders.cancel-order", System.Text.Encoding.UTF8.GetBytes("{}"), new Dictionary<string, string>(), Endpoint: "billing");
-        var ex = await Assert.ThrowsAsync<UnsupportedTransportCapabilityException>(() => transport.PublishAsync(command, CancellationToken.None));
-        Assert.Equal(TransportCapabilities.Commands, ex.Capability);
+        Assert.Equal("pt-billing__orders_pcancel-order__cmd", AwsSnsSqsNames.CommandQueueFor("pt-", "billing", "orders.cancel-order"));
+        var command = AwsSnsSqsNames.CommandQueueFor("", "app", "foo");
+        Assert.NotEqual(command, AwsSnsSqsNames.QueueFor("", "app", "foo"));
+        Assert.NotEqual(command, AwsSnsSqsNames.ParkingQueueFor(AwsSnsSqsNames.QueueFor("", "app", "foo")));
+        Assert.NotEqual(command, AwsSnsSqsNames.QueueFor("", "app", "foo__cmd"));
+        Assert.NotEqual(AwsSnsSqsNames.CommandQueueFor("", "a.b", "c"), AwsSnsSqsNames.CommandQueueFor("", "a", "b.c"));
+        Assert.Throws<TransportResourceMissingException>(() => AwsSnsSqsNames.CommandQueueFor("pt-", "billing", new string('c', 70)));
+        Assert.Throws<ArgumentException>(() => new AwsSnsSqsOptions { CommandQueueOwnerAccountId = "12" }.Validate());
     }
 
     [Fact]

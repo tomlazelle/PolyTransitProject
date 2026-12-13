@@ -69,7 +69,7 @@ public sealed class AwsSnsSqsTransportConformanceTests(LocalStackFixture localSt
         public string ExpectedProvider => "aws-sns-sqs";
 
         public TransportCapabilities ExpectedCapabilities =>
-            TransportCapabilities.Events | TransportCapabilities.Consuming | TransportCapabilities.EventRouteProvisioning
+            TransportCapabilities.Events | TransportCapabilities.Consuming | TransportCapabilities.Commands | TransportCapabilities.EventRouteProvisioning
             | TransportCapabilities.CreatesResources | TransportCapabilities.PreprovisionedResources;
 
         public TimeSpan? HoldWindowToOutlast => TimeSpan.FromSeconds(13);   // queues hold a delivery for 5 seconds
@@ -106,13 +106,14 @@ public sealed class AwsSnsSqsTransportConformanceTests(LocalStackFixture localSt
 
         public Task DeclareEventPublisherAsync(IMessageTransport transport, string contract) => ((IEventRouteTransport)transport).EnsureEventRouteAsync(contract, CancellationToken.None);
 
-        private static string QueueName(string application, string contract) => AwsSnsSqsNames.QueueFor("pt-", application, contract);
+        private static string QueueName(string application, string contract, bool command = false) =>
+            command ? AwsSnsSqsNames.CommandQueueFor("pt-", application, contract) : AwsSnsSqsNames.QueueFor("pt-", application, contract);
 
         public async Task<int> CountParkedAsync(string application, string contract, bool command, ParkedKind kind)
         {
             using var sqs = localStack.Sqs();
             string url;
-            try { url = (await sqs.GetQueueUrlAsync(AwsSnsSqsNames.ParkingQueueFor(QueueName(application, contract)))).QueueUrl; }
+            try { url = (await sqs.GetQueueUrlAsync(AwsSnsSqsNames.ParkingQueueFor(QueueName(application, contract, command)))).QueueUrl; }
             catch (QueueDoesNotExistException) { return 0; }
             var seen = new HashSet<string>();
             for (var i = 0; i < 3; i++)   // SQS has no peek: receive with no visibility hold, so nothing is consumed
@@ -127,7 +128,7 @@ public sealed class AwsSnsSqsTransportConformanceTests(LocalStackFixture localSt
         public async Task<bool> ConsumerResourceExistsAsync(string application, string contract, bool command)
         {
             using var sqs = localStack.Sqs();
-            try { await sqs.GetQueueUrlAsync(QueueName(application, contract)); return true; }
+            try { await sqs.GetQueueUrlAsync(QueueName(application, contract, command)); return true; }
             catch (QueueDoesNotExistException) { return false; }
         }
 

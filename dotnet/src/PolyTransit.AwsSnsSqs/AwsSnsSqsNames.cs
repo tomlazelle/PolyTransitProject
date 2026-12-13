@@ -45,6 +45,17 @@ public static partial class AwsSnsSqsNames
         return name;
     }
 
+    /// <summary>The suffix that marks a command queue. Event queues hold one <c>__</c> and their parking queues end in <c>__dlq</c>, so a command queue (two, ending in <c>__cmd</c>) never equals either.</summary>
+    public const string CommandSuffix = "__cmd";
+
+    /// <summary>The queue for commands of <paramref name="contractName"/> addressed to <paramref name="endpoint"/>: <c>&lt;prefix&gt;&lt;endpoint&gt;__&lt;contract&gt;__cmd</c>. SNS is not involved.</summary>
+    public static string CommandQueueFor(string prefix, string endpoint, string contractName)
+    {
+        var name = prefix + Escape(endpoint) + Separator + Escape(contractName) + CommandSuffix;
+        Check(name, MaxQueueLength - ParkingSuffix.Length, $"{endpoint} / {contractName}", "an SQS command queue (and its parking queue)");
+        return name;
+    }
+
     public static string ParkingQueueFor(string queueName) => queueName + ParkingSuffix;
 
     public static void ValidatePrefix(string prefix)

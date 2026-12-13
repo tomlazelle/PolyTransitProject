@@ -22,12 +22,13 @@ namespace PolyTransit.AwsSnsSqs;
 /// <summary>
 /// The AWS SNS/SQS event transport (docs/aws-sns-sqs.md, ADR 017): an event goes to an SNS topic named after its contract; each consuming application owns a Standard SQS queue per contract, subscribed to the
 /// topic with raw message delivery, so the canonical JSON arrives as the queue message body and the PolyTransit headers as one message attribute. Workers of one application compete on its queue. A parking
-/// queue (SQS dead-letter queue) holds failed messages. Commands, request/response, FIFO and scheduling are not supported (<see cref="UnsupportedTransportCapabilityException"/>).
+/// queue (SQS dead-letter queue) holds failed messages. Commands (PT-807) go straight to one SQS queue per endpoint and contract, <c>&lt;endpoint&gt;__&lt;contract&gt;__cmd</c>, with no SNS involved; a command to a queue that does not exist is an
+/// <see cref="EndpointNotFoundException"/>. Request/response, FIFO and scheduling are not supported (<see cref="UnsupportedTransportCapabilityException"/>).
 /// </summary>
 public sealed class AwsSnsSqsTransport(
     MessagingOptions messagingOptions,
     AwsSnsSqsOptions options,
-    ILogger<AwsSnsSqsTransport> logger) : IMessageTransport, IConsumerTransport, IEventRouteTransport, ITransportStatus, ITransportCapabilities
+    ILogger<AwsSnsSqsTransport> logger) : IMessageTransport, IConsumerTransport, ICommandTransport, IEventRouteTransport, ITransportStatus, ITransportCapabilities
 {
     /// <summary>The single message attribute that carries every PolyTransit header (SNS and SQS allow only ten attributes, and the envelope has more headers than that).</summary>
     public const string HeadersAttribute = "polytransit-headers";
@@ -38,6 +39,7 @@ public sealed class AwsSnsSqsTransport(
     public const string ParkedDetailAttribute = "polytransit-parked-detail";
 
     private readonly ConcurrentDictionary<string, string> _topicArns = new();
+    private readonly ConcurrentDictionary<string, string> _commandUrls = new();
     private volatile Task[] _loops = [];
     private readonly SemaphoreSlim _accountLock = new(1, 1);
     private AmazonSimpleNotificationServiceClient? _sns;
@@ -52,7 +54,7 @@ public sealed class AwsSnsSqsTransport(
 
     public string Provider => "aws-sns-sqs";
 
-    /// <summary>Events, consuming and route provisioning come from the interfaces. The adapter creates topics, queues and subscriptions when asked and works against pre-created ones.</summary>
+    /// <summary>Events, consuming, commands and route provisioning come from the interfaces. The adapter creates topics, queues and subscriptions when asked and works against pre-created ones.</summary>
     public TransportCapabilities Capabilities => TransportCapabilities.CreatesResources | TransportCapabilities.PreprovisionedResources;
 
     private string ApplicationName => messagingOptions.ApplicationName ?? "messaging";
@@ -131,6 +133,7 @@ public sealed class AwsSnsSqsTransport(
     private void DisposeClients()
     {
         _topicArns.Clear();
+        _commandUrls.Clear();
         _sns?.Dispose();
         _sqs?.Dispose();
         _receiver?.Dispose();
@@ -235,9 +238,9 @@ public sealed class AwsSnsSqsTransport(
     /// <summary>The queue URLs of one consumed contract: its queue and its parking queue, created or verified according to the provisioning mode.</summary>
     private sealed record ConsumerQueues(string Name, string Url, string ParkingUrl);
 
-    private async Task<ConsumerQueues> EnsureConsumerAsync(string contractName, CancellationToken cancellationToken)
+    private async Task<ConsumerQueues> EnsureConsumerAsync(string contractName, bool command, CancellationToken cancellationToken)
     {
-        try { return await EnsureConsumerCoreAsync(contractName, cancellationToken); }
+        try { return command ? await EnsureCommandQueuesAsync(contractName, cancellationToken) : await EnsureConsumerCoreAsync(contractName, cancellationToken); }
         catch (Exception ex) when (IsUnreachable(ex)) { throw new TransportUnavailableException($"AWS could not be reached while preparing the queue of '{contractName}': {ex.Message}", ex); }
     }
 
@@ -290,6 +293,32 @@ public sealed class AwsSnsSqsTransport(
             return new ConsumerQueues(queueName, url, parking);
         }
         catch (AmazonServiceException ex) when (IsDenied(ex)) { throw Unauthorized(queueName, "check", ex); }
+    }
+
+    /// <summary>The command queue of this application for <paramref name="contractName"/> and its parking queue: no topic, no subscription, no queue policy for SNS.</summary>
+    private async Task<ConsumerQueues> EnsureCommandQueuesAsync(string contractName, CancellationToken cancellationToken)
+    {
+        var sqs = _sqs ?? throw new InvalidOperationException("The AWS SNS/SQS transport has not been started.");
+        var queueName = AwsSnsSqsNames.CommandQueueFor(options.NamePrefix, ApplicationName, contractName);
+        var parkingName = AwsSnsSqsNames.ParkingQueueFor(queueName);
+        try
+        {
+            if (options.ProvisioningMode == TransportProvisioningMode.CreateIfMissing)
+            {
+                var parkingUrl = await CreateQueueAsync(sqs, parkingName, new Dictionary<string, string> { ["MessageRetentionPeriod"] = "1209600" }, cancellationToken);
+                var parkingArn = await QueueArnAsync(sqs, parkingUrl, cancellationToken);
+                var url = await CreateQueueAsync(sqs, queueName, new Dictionary<string, string>
+                {
+                    ["VisibilityTimeout"] = ((int)options.VisibilityTimeout.TotalSeconds).ToString(),
+                    ["MessageRetentionPeriod"] = ((int)options.MessageRetention.TotalSeconds).ToString(),
+                    ["RedrivePolicy"] = JsonSerializer.Serialize(new { deadLetterTargetArn = parkingArn, maxReceiveCount = options.MaxReceiveCount }),
+                }, cancellationToken);
+                logger.LogInformation("Topology ensured: command queue {Queue}", queueName);
+                return new ConsumerQueues(queueName, url, parkingUrl);
+            }
+            return new ConsumerQueues(queueName, await QueueUrlAsync(sqs, queueName, "command queue", cancellationToken), await QueueUrlAsync(sqs, parkingName, "parking queue", cancellationToken));
+        }
+        catch (AmazonServiceException ex) when (IsDenied(ex)) { throw Unauthorized(queueName, "create or check", ex); }
     }
 
     private async Task<string> CreateQueueAsync(IAmazonSQS sqs, string name, Dictionary<string, string> attributes, CancellationToken cancellationToken)
@@ -361,8 +390,11 @@ public sealed class AwsSnsSqsTransport(
 
     public async Task PublishAsync(OutboundTransportMessage message, CancellationToken cancellationToken)
     {
-        if (message.Endpoint is not null)
-            throw new UnsupportedTransportCapabilityException(Provider, TransportCapabilities.Commands, "The AWS SNS/SQS transport does not support point-to-point commands.");
+        if (message.Endpoint is { } endpoint)
+        {
+            await SendCommandAsync(endpoint, message, cancellationToken);
+            return;
+        }
         var sns = _sns ?? throw new InvalidOperationException("The AWS SNS/SQS transport has not been started.");
         var topic = AwsSnsSqsNames.TopicFor(options.NamePrefix, message.ContractName);
         try
@@ -386,8 +418,51 @@ public sealed class AwsSnsSqsTransport(
         }
     }
 
+    /// <summary>A command: straight to its endpoint's SQS queue, never through SNS. A queue that does not exist is <see cref="EndpointNotFoundException"/>.</summary>
+    private async Task SendCommandAsync(string endpoint, OutboundTransportMessage message, CancellationToken cancellationToken)
+    {
+        var sqs = _sqs ?? throw new InvalidOperationException("The AWS SNS/SQS transport has not been started.");
+        string queue;
+        try { queue = AwsSnsSqsNames.CommandQueueFor(options.NamePrefix, endpoint, message.ContractName); }
+        catch (TransportResourceMissingException ex)
+        {
+            // No queue of that name can exist, so no such endpoint does.
+            AwsSnsSqsTelemetry.PublishFailed.Add(1, new KeyValuePair<string, object?>("topic", endpoint), new KeyValuePair<string, object?>("kind", "command"), new KeyValuePair<string, object?>("outcome", "unroutable"));
+            throw new EndpointNotFoundException(endpoint, ex.Message);
+        }
+        try
+        {
+            if (!_commandUrls.TryGetValue(queue, out var url))
+            {
+                url = (await sqs.GetQueueUrlAsync(new GetQueueUrlRequest { QueueName = queue, QueueOwnerAWSAccountId = options.CommandQueueOwnerAccountId is { Length: > 0 } owner ? owner : null }, cancellationToken)).QueueUrl;
+                _commandUrls[queue] = url;
+            }
+            var response = await sqs.SendMessageAsync(new SendMessageRequest
+            {
+                QueueUrl = url,
+                MessageBody = Encoding.UTF8.GetString(message.Body.Span),
+                MessageAttributes = new Dictionary<string, SqsAttribute> { [HeadersAttribute] = new() { DataType = "String", StringValue = JsonSerializer.Serialize(message.Headers) } },
+            }, cancellationToken);
+            ClearProblem();
+            AwsSnsSqsTelemetry.Published.Add(1, new KeyValuePair<string, object?>("topic", queue), new KeyValuePair<string, object?>("kind", "command"));
+            logger.LogDebug("SQS accepted command {MessageId} for {Queue} as {SqsMessageId}", message.Headers.GetValueOrDefault(MessageHeaders.MessageId), queue, response.MessageId);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+        catch (Exception ex) when (ex is QueueDoesNotExistException or AmazonServiceException { ErrorCode: "AWS.SimpleQueueService.NonExistentQueue" or "QueueDoesNotExist" })
+        {
+            _commandUrls.TryRemove(queue, out _);   // a queue created later is found
+            AwsSnsSqsTelemetry.PublishFailed.Add(1, new KeyValuePair<string, object?>("topic", queue), new KeyValuePair<string, object?>("kind", "command"), new KeyValuePair<string, object?>("outcome", "unroutable"));
+            throw new EndpointNotFoundException(endpoint,
+                $"SQS has no queue '{queue}': the endpoint '{endpoint}' does not exist for this contract (no worker of it has provisioned it, or this identity may not see it), so the command was not sent.");
+        }
+        catch (Exception ex) when (ex is AmazonServiceException or AmazonClientException or HttpRequestException or TimeoutException or TaskCanceledException or ObjectDisposedException or System.Net.Sockets.SocketException)
+        {
+            throw Translate(queue, ex, "SQS", "queue");
+        }
+    }
+
     /// <summary>Puts an AWS failure into PolyTransit's publish-outcome vocabulary. A failure that leaves it unclear whether SNS took the message is reported as unknown.</summary>
-    private Exception Translate(string topic, Exception ex)
+    private Exception Translate(string topic, Exception ex, string service = "SNS", string kind = "topic")
     {
         string outcome;
         Exception result;
@@ -401,17 +476,17 @@ public sealed class AwsSnsSqsTransport(
                 outcome = "not_sent";
                 result = new TransportResourceMissingException(topic, $"The SNS topic '{topic}' does not exist. Create it, or set ProvisioningMode to CreateIfMissing.", ex);
                 break;
-            case AmazonServiceException service when IsDenied(service):
+            case AmazonServiceException denied when IsDenied(denied):
                 outcome = "rejected";
-                result = new PublishRejectedException($"Not authorized to publish to topic '{topic}': {ex.Message}");
+                result = new PublishRejectedException($"Not authorized to publish to '{topic}': {ex.Message}");
                 break;
             case AmazonServiceException { ErrorCode: "InvalidParameter" or "InvalidParameterValue" or "ValidationError" or "EndpointDisabled" or "KMSDisabled" or "KMSInvalidState" or "KMSNotFound" }:
                 outcome = "rejected";
-                result = new PublishRejectedException($"SNS refused the message for topic '{topic}': {ex.Message}");
+                result = new PublishRejectedException($"{service} refused the message for {kind} '{topic}': {ex.Message}");
                 break;
             case AmazonServiceException { ErrorCode: "Throttled" or "ThrottledException" or "Throttling" or "ThrottlingException" or "KMSThrottling" }:   // transient: clears with the load
                 outcome = "not_sent";
-                result = new TransportUnavailableException($"SNS did not accept the message for topic '{topic}' ({ex.Message}); try again later.", ex);
+                result = new TransportUnavailableException($"{service} did not accept the message for {kind} '{topic}' ({ex.Message}); try again later.", ex);
                 break;
             case ObjectDisposedException:
                 outcome = "not_sent";
@@ -422,7 +497,7 @@ public sealed class AwsSnsSqsTransport(
             default:   // a timeout, a connection failure or a server error: the message may or may not have been accepted
                 NoteProblem();
                 outcome = "unknown";
-                result = new PublishOutcomeUnknownException($"SNS did not confirm the message for topic '{topic}' ({ex.Message}). It may or may not have been accepted.", ex);
+                result = new PublishOutcomeUnknownException($"{service} did not confirm the message for {kind} '{topic}' ({ex.Message}). It may or may not have been accepted.", ex);
                 break;
         }
         AwsSnsSqsTelemetry.PublishFailed.Add(1, new KeyValuePair<string, object?>("topic", topic), new KeyValuePair<string, object?>("outcome", outcome));
@@ -435,13 +510,11 @@ public sealed class AwsSnsSqsTransport(
     {
         options.Validate();
         if (_sqs is null) throw new InvalidOperationException("The AWS SNS/SQS transport has not been started.");
-        if (endpoints.Any(e => e.IsCommand))
-            throw new UnsupportedTransportCapabilityException(Provider, TransportCapabilities.Commands, "The AWS SNS/SQS transport does not support point-to-point commands, so a command handler cannot be started.");
         _retry = messagingOptions.CreateRetrySchedule();   // validates the retry settings before anything starts
 
         // Phase 1 verifies or creates every queue, so a missing one fails startup before any handler runs; phase 2 starts receiving and cannot fail.
         var prepared = new List<(ConsumerEndpoint Endpoint, ConsumerQueues Queues)>();
-        foreach (var endpoint in endpoints) prepared.Add((endpoint, await EnsureConsumerAsync(endpoint.Contract.Name, cancellationToken)));
+        foreach (var endpoint in endpoints) prepared.Add((endpoint, await EnsureConsumerAsync(endpoint.Contract.Name, endpoint.IsCommand, cancellationToken)));
         foreach (var (endpoint, queues) in prepared)
         {
             var loop = Task.Run(() => PollAsync(endpoint, queues));
