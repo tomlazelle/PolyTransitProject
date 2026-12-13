@@ -1,0 +1,25 @@
+# Contract Registry only. Development use: auth is deliberately disabled and
+# the port is bound to loopback. Never expose this configuration publicly.
+# docker compose -f docker-compose.registry.yml up -d --build
+name: polytransit-registry
+
+services:
+  registry:
+    build:
+      context: .
+      dockerfile: dotnet/src/PolyTransit.ContractRegistry.Api/Dockerfile
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      Auth__Mode: Disabled
+      Catalog__Enabled: "true"
+      ConnectionStrings__Registry: "Data Source=/data/contracts.db"
+      Seeding__Directory: /contracts
+    volumes:
+      - registry-data:/data
+      - ./contracts:/contracts:ro
+    ports:
+      - "127.0.0.1:5050:8080"
+    restart: unless-stopped
+
+volumes:
+  registry-data:
