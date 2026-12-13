@@ -130,3 +130,9 @@ def read_envelope(body: bytes, headers: dict[str, str]) -> EnvelopeResult:
 
 def _fail(reason: str, path: str, message: str) -> EnvelopeResult:
     return EnvelopeResult(None, reason, [ValidationError(path, message)])
+
+
+def utc_now() -> str:
+    """The current UTC instant in the wire format (RFC 3339, milliseconds, ``Z``)."""
+    from datetime import timezone
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")

@@ -65,11 +65,12 @@ async def test_a_running_notification_handler_counts_as_in_flight_so_stop_waits_
     m = Messaging("py-notify", registry_url="http://registry", amqp_url="amqp://nowhere")
 
     async def handler(event):
-        during.append(len(m._inflight))
+        during.append(len(m.transport._inflight))
 
     m.on_contract_published(handler)
-    await m._on_notification(Msg())
-    assert during == [1] and not m._inflight
+    m.transport._on_notification_body = m.process_notification
+    await m.transport._on_notification(Msg())
+    assert during == [1] and not m.transport._inflight
 
 
 AMQP = os.environ.get("POLYTRANSIT_AMQP_URL")
