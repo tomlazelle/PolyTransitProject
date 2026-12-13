@@ -208,8 +208,8 @@ public abstract class TransportConformanceTests : IAsyncLifetime
     public async Task A_command_goes_to_the_named_endpoint_only()
     {
         if (!_h.ExpectedCapabilities.HasFlag(TransportCapabilities.Commands)) return;
-        var contract = NewContract();
         var billing = NewApp("billing"); var audit = NewApp("audit");
+        var contract = _h.AllocateCommandContract(billing);
         var billingCommands = new Recorder(); var billingEvents = new Recorder(); var auditEvents = new Recorder();
         var billingTransport = await StartAsync(new TransportAppSpec(billing));
         await ConsumeAsync(billingTransport, contract, new ScriptedHandler(billingCommands), command: true);
@@ -235,6 +235,51 @@ public abstract class TransportConformanceTests : IAsyncLifetime
         var sender = await PublisherAsync(contract);
         var ex = await Assert.ThrowsAsync<EndpointNotFoundException>(() => sender.PublishAsync(Message(contract, endpoint: NewApp("nobody")), CancellationToken.None));
         Assert.Equal(PublishOutcome.Unroutable, PublishOutcomeClassifier.Classify(ex));
+    }
+
+    [Fact]
+    public async Task Workers_of_one_endpoint_compete_for_commands_so_each_command_is_handled_once()
+    {
+        if (!_h.ExpectedCapabilities.HasFlag(TransportCapabilities.Commands)) return;
+        var app = NewApp("cmdworkers");
+        var contract = _h.AllocateCommandContract(app);
+        var one = new Recorder(); var two = new Recorder();
+        await ConsumeAsync(await StartAsync(new TransportAppSpec(app)), contract, new ScriptedHandler(one), command: true);
+        await ConsumeAsync(await StartAsync(new TransportAppSpec(app)), contract, new ScriptedHandler(two), command: true);
+        var sender = await PublisherAsync(contract);
+
+        var ids = Enumerable.Range(0, 20).Select(_ => Guid.NewGuid()).ToList();
+        foreach (var id in ids) await sender.PublishAsync(Message(contract, id, endpoint: app), CancellationToken.None);
+
+        Assert.True(await one.WaitForAsync(_ => one.Count + two.Count >= ids.Count, Wait));
+        await Task.Delay(Quiet);
+        Assert.Equal(ids.Select(i => i.ToString()).Order(), one.Ids.Concat(two.Ids).Order());   // every command exactly once across the workers, never fanned out
+    }
+
+    [Fact]
+    public async Task A_command_keeps_its_envelope_and_a_failing_one_is_retried_then_parked()
+    {
+        if (!_h.ExpectedCapabilities.HasFlag(TransportCapabilities.Commands)) return;
+        var app = NewApp("cmdsettle");
+        var contract = _h.AllocateCommandContract(app);
+        var recorder = new Recorder();
+        await ConsumeAsync(await StartAsync(new TransportAppSpec(app, Retry: Fast)), contract,
+            new ScriptedHandler(recorder, (_, attempt, _) => Task.FromResult(attempt < 2 ? new InboundResult(InboundDisposition.Retry, "again") : new InboundResult(InboundDisposition.Fault, "conformance"))), command: true);
+        var id = Guid.NewGuid();
+        await (await PublisherAsync(contract)).PublishAsync(Message(contract, id, endpoint: app), CancellationToken.None);
+
+        Assert.True(await recorder.WaitForAsync(r => r.Count >= 2, Wait));
+        var deadline = DateTime.UtcNow + Wait;
+        while (await _h.CountParkedAsync(app, contract, command: true, ParkedKind.Fault) < 1 && DateTime.UtcNow < deadline) await Task.Delay(100);
+        await Task.Delay(Quiet);
+        Assert.Equal(2, recorder.Count);
+        Assert.Equal(1, await _h.CountParkedAsync(app, contract, command: true, ParkedKind.Fault));
+        Assert.All(recorder.Messages, m =>
+        {
+            Assert.Equal(id.ToString(), m.Headers[MessageHeaders.MessageId]);
+            Assert.Equal("corr-" + id, m.Headers[MessageHeaders.CorrelationId]);
+            Assert.Equal("00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01", m.Headers[MessageHeaders.TraceParent]);
+        });
     }
 
     // ---- settlement --------------------------------------------------------------------------------------------
@@ -448,8 +493,8 @@ public abstract class TransportConformanceTests : IAsyncLifetime
     [Fact]
     public async Task The_outbox_dispatcher_delivers_events_and_commands_through_the_transport_and_recovers_from_an_unknown_outcome()
     {
-        var eventContract = NewContract(); var commandContract = NewContract();
         var app = NewApp("outbox");
+        var eventContract = NewContract(); var commandContract = _h.AllocateCommandContract(app);
         var events = new Recorder(); var commands = new Recorder();
         var consumer = await StartAsync(new TransportAppSpec(app));
         await ConsumeAsync(consumer, eventContract, new ScriptedHandler(events));

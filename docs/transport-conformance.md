@@ -59,6 +59,7 @@ which stay in place; this suite proves what the transport owes that pipeline (an
 
 ## Provider checklist (Azure, AWS)
 
+* A broker that needs a queue per endpoint and contract created ahead (an emulator) overrides `AllocateCommandContract(application)` to hand out contracts whose queues exist for the application it allocates first; the command scenarios use it.
 * Declare capabilities honestly; run `The_adapter_reports_exactly_the_capabilities_the_harness_expects`.
 * Map every `InboundDisposition` to a broker action and show the retry delay is honoured (queue, scheduled redelivery, visibility timeout).
 * Provide a pause and a connection-drop mechanism, or leave `CanPauseBroker`/`CanDropConnections` false and document why (an emulator that cannot do it).

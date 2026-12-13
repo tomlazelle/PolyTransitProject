@@ -6,7 +6,7 @@ A transport carries prepared messages between applications and a broker. PolyTra
 | Package | Status |
 | --- | --- |
 | `PolyTransit.RabbitMQ` | shipped |
-| `PolyTransit.AzureServiceBus` | events shipped ([guide](azure-service-bus.md)); commands and hardening planned (PT-804, PT-805) |
+| `PolyTransit.AzureServiceBus` | events and commands shipped ([guide](azure-service-bus.md)); hardening planned (PT-805) |
 | `PolyTransit.AwsSnsSqs` | planned (PT-806..808) |
 
 No package references another provider or a broker SDK it does not own; applications that use RabbitMQ pull in no cloud SDK.
@@ -17,7 +17,7 @@ No package references another provider or a broker SDK it does not own; applicat
 | --- | --- | --- | --- |
 | `Events` | `IMessageTransport` | yes  yes |
 | `Consuming` | `IConsumerTransport` | yes  yes |
-| `Commands` | `ICommandTransport` | yes  no (PT-804) |
+| `Commands` | `ICommandTransport` | yes  yes (queue per endpoint and contract) |
 | `RequestReply` | `IRequestTransport` | yes  no |
 | `EventRouteProvisioning` | `IEventRouteTransport` | yes  yes |
 | `UnroutableDetection` | declared | when `FailOnUnroutable` is on (commands to a missing endpoint are always reported)  no |

@@ -15,7 +15,8 @@ namespace PolyTransit.IntegrationTests;
 /// </summary>
 public sealed class ServiceBusEmulatorFixture : IAsyncLifetime
 {
-    public const int Topics = 40;   // the emulator allows at most 50 topics and queues
+    public const int Topics = 38;   // event topics; with the command topics and queues below the emulator's limit of 50 entities is reached
+    public const int CommandContracts = 6;   // topics conf.cmd0..5, each with the command queue of Apps[0]
     public static readonly string[] Apps = ["azapp1", "azapp2", "azapp3", "azapp4", "azapp5", "azapp6", "azapp7", "azapp8"];
 
     private ServiceBusContainer? _container;
@@ -24,6 +25,11 @@ public sealed class ServiceBusEmulatorFixture : IAsyncLifetime
     public string ConnectionString => _container!.GetConnectionString();
 
     public string ContainerId => _container!.Id;
+
+    private int _nextCommand = -1;
+
+    /// <summary>A contract for a scenario where the first application allocated also consumes commands: its queue exists.</summary>
+    public string NextCommandContract() => $"conf.cmd{Interlocked.Increment(ref _nextCommand)}";
 
     public string NextTopic() => $"conf.az{Interlocked.Increment(ref _nextTopic):00}";
 
@@ -35,13 +41,18 @@ public sealed class ServiceBusEmulatorFixture : IAsyncLifetime
             ["Properties"] = new { DeadLetteringOnMessageExpiration = false, DefaultMessageTimeToLive = "PT1H", LockDuration = "PT30S", MaxDeliveryCount = 10, RequiresSession = false },
             ["Rules"] = new[] { new { Name = AzureServiceBusNames.TargetRuleName, Properties = new { FilterType = "Sql", SqlFilter = new { SqlExpression = AzureServiceBusNames.TargetFilter(app) } } } },
         };
-        var topics = Enumerable.Range(0, Topics).Select(i => new
+        var topics = Enumerable.Range(0, Topics).Select(i => $"conf.az{i:00}").Concat(Enumerable.Range(0, CommandContracts).Select(i => $"conf.cmd{i}")).Select(name => new
         {
-            Name = $"conf.az{i:00}",
+            Name = name,
             Properties = new { DefaultMessageTimeToLive = "PT1H", RequiresDuplicateDetection = false },
             Subscriptions = Apps.Select(Subscription).ToArray(),
         }).ToArray();
-        return System.Text.Json.JsonSerializer.Serialize(new { UserConfig = new { Namespaces = new[] { new { Name = "sbemulatorns", Queues = Array.Empty<object>(), Topics = topics } }, Logging = new { Type = "File" } } });
+        var queues = Enumerable.Range(0, CommandContracts).Select(i => new
+        {
+            Name = AzureServiceBusNames.CommandQueueFor(Apps[0], $"conf.cmd{i}"),
+            Properties = new { DeadLetteringOnMessageExpiration = false, DefaultMessageTimeToLive = "PT1H", LockDuration = "PT30S", MaxDeliveryCount = 10, RequiresSession = false },
+        }).ToArray();
+        return System.Text.Json.JsonSerializer.Serialize(new { UserConfig = new { Namespaces = new[] { new { Name = "sbemulatorns", Queues = queues, Topics = topics } }, Logging = new { Type = "File" } } });
     }
 
     public async Task InitializeAsync()
@@ -77,7 +88,7 @@ public sealed class AzureServiceBusTransportConformanceTests(ServiceBusEmulatorF
         public string ExpectedProvider => "azure-service-bus";
 
         public TransportCapabilities ExpectedCapabilities =>
-            TransportCapabilities.Events | TransportCapabilities.Consuming | TransportCapabilities.EventRouteProvisioning
+            TransportCapabilities.Events | TransportCapabilities.Consuming | TransportCapabilities.Commands | TransportCapabilities.EventRouteProvisioning
             | TransportCapabilities.CreatesResources | TransportCapabilities.PreprovisionedResources;
 
         public bool CanPauseBroker => true;
@@ -91,6 +102,10 @@ public sealed class AzureServiceBusTransportConformanceTests(ServiceBusEmulatorF
         public string NoResourceCreationReason => "The emulator has no management API, so topics and subscriptions cannot be created at run time. CreateIfMissing is covered by the gated real-namespace smoke test.";
 
         public string AllocateContract() => emulator.NextTopic();
+
+        public string AllocateCommandContract(string application) =>
+            application == ServiceBusEmulatorFixture.Apps[0] ? emulator.NextCommandContract()
+                : throw new InvalidOperationException($"Command queues exist only for {ServiceBusEmulatorFixture.Apps[0]} in the emulator; allocate the consuming application first (got {application}).");
 
         public string AllocateApplication(string role) => ServiceBusEmulatorFixture.Apps[Math.Min(Interlocked.Increment(ref _app) - 1, ServiceBusEmulatorFixture.Apps.Length - 1)];
 
@@ -123,7 +138,9 @@ public sealed class AzureServiceBusTransportConformanceTests(ServiceBusEmulatorF
         public async Task<int> CountParkedAsync(string application, string contract, bool command, ParkedKind kind)
         {
             await using var client = new ServiceBusClient(emulator.ConnectionString);
-            await using var receiver = client.CreateReceiver(contract, application, new ServiceBusReceiverOptions { SubQueue = SubQueue.DeadLetter });
+            await using var receiver = command
+                ? client.CreateReceiver(AzureServiceBusNames.CommandQueueFor(application, contract), new ServiceBusReceiverOptions { SubQueue = SubQueue.DeadLetter })
+                : client.CreateReceiver(contract, application, new ServiceBusReceiverOptions { SubQueue = SubQueue.DeadLetter });
             var peeked = await receiver.PeekMessagesAsync(100);
             return peeked.Count(m => m.DeadLetterReason == (kind == ParkedKind.Fault ? "fault" : "invalid"));
         }

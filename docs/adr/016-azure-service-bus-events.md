@@ -1,6 +1,6 @@
 # ADR 016: Azure Service Bus event transport
 
-Status: accepted (PT-803, #122). Builds on [ADR 015](015-transport-providers.md). Follow-ups: PT-804 (commands), PT-805 (reliability, dead-letter operations, outbox conformance).
+Status: accepted (PT-803, #122). Builds on [ADR 015](015-transport-providers.md). Extended by PT-804 (commands). Follow-up: PT-805 (reliability, dead-letter operations, outbox conformance).
 
 ## Context
 
@@ -39,7 +39,9 @@ wastes deliveries). The rule is created by `CreateIfMissing` and documented for 
 the missing one; a topic is checked through the management API when `UseManagementApi` is on (needs Manage) and otherwise at the first publish. `CreateIfMissing` creates missing topics and
 subscriptions (with the target rule, lock duration and max delivery count from the options), is idempotent, never alters an existing entity, and needs Manage. Both are declared capabilities.
 
-**Not supported here:** commands, request/response, native scheduled delivery, unroutable detection (a topic with no subscription accepts and drops). These are not declared, so using them fails
+**Commands (PT-804).** One queue per (endpoint, contract), `<endpoint>/<contract>._command`; the separator `/` cannot occur in an endpoint, so the name is unambiguous (the RabbitMQ name uses `.`, which can collide, and stays untouched). The receiving application provisions or verifies its queue at startup, exactly like a subscription; a sender only needs Send and never creates a queue, so a wrong endpoint is an error. A send to a missing queue (*entity not found*) becomes `EndpointNotFoundException` (unroutable), the Azure counterpart of a returned mandatory publish; `UnroutableDetection` stays undeclared. Settlement reuses the event paths, except that retry and defer copies are not addressed to an application (the queue already is one). Request/response stays out of scope.
+
+**Not supported here:** request/response, native scheduled delivery, unroutable detection for events (a topic with no subscription accepts and drops). These are not declared, so using them fails
 deterministically at startup or at the call. Sessions, partitioning, duplicate detection and forwarding are not used; they are namespace features the adapter neither requires nor changes.
 
 **Tests.** The shared conformance suite (ADR 015) runs against the Service Bus emulator in a container with the entities pre-created (the emulator has no management API, so it exercises
