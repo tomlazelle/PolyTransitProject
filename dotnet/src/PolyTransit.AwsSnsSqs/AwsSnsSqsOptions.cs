@@ -21,6 +21,12 @@ public sealed class AwsSnsSqsOptions
     /// </summary>
     public string? AccountId { get; set; }
 
+    /// <summary>
+    /// The account that owns the command queues a sender addresses. Unset: the sender's own account. Set it when the receiving application of a command lives in another account (the queue policy there must
+    /// allow the sender to <c>sqs:SendMessage</c>).
+    /// </summary>
+    public string? CommandQueueOwnerAccountId { get; set; }
+
     /// <summary>Prefix of every topic and queue name (<c>pt-</c> by default): one prefix per environment, and the handle for IAM resource patterns.</summary>
     public string NamePrefix { get; set; } = "pt-";
 
@@ -73,6 +79,7 @@ public sealed class AwsSnsSqsOptions
         if (OperationTimeout <= TimeSpan.Zero) throw new ArgumentException("AwsSnsSqsOptions.OperationTimeout must be positive.");
         if (MaxRetries < 0) throw new ArgumentException("AwsSnsSqsOptions.MaxRetries must not be negative.");
         if (ShutdownTimeout < TimeSpan.Zero) throw new ArgumentException("AwsSnsSqsOptions.ShutdownTimeout must not be negative.");
+        if (CommandQueueOwnerAccountId is { Length: > 0 } && (CommandQueueOwnerAccountId.Length != 12 || !CommandQueueOwnerAccountId.All(char.IsAsciiDigit))) throw new ArgumentException("AwsSnsSqsOptions.CommandQueueOwnerAccountId must be a 12-digit AWS account id.");
         if (AccountId is { Length: > 0 } && (AccountId.Length != 12 || !AccountId.All(char.IsAsciiDigit))) throw new ArgumentException("AwsSnsSqsOptions.AccountId must be a 12-digit AWS account id.");
     }
 
@@ -82,6 +89,7 @@ public sealed class AwsSnsSqsOptions
         if (section["Region"] is { Length: > 0 } region) Region = region;
         if (section["ServiceUrl"] is { Length: > 0 } url) ServiceUrl = url;
         if (section["AccountId"] is { Length: > 0 } account) AccountId = account;
+        if (section["CommandQueueOwnerAccountId"] is { Length: > 0 } owner) CommandQueueOwnerAccountId = owner;
         if (section["NamePrefix"] is { } prefix) NamePrefix = prefix;
         if (section["ProvisioningMode"] is { Length: > 0 } mode)
             ProvisioningMode = Enum.TryParse<TransportProvisioningMode>(mode, true, out var parsed) ? parsed

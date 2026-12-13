@@ -156,6 +156,147 @@ public sealed class AwsSnsSqsTests(LocalStackFixture localStack)
     }
 }
 
+/// <summary>Point-to-point commands over SQS (PT-807) against LocalStack.</summary>
+[Collection("localstack")]
+public sealed class AwsSqsCommandTests(LocalStackFixture localStack)
+{
+    private static readonly TimeSpan Wait = TimeSpan.FromSeconds(60);
+
+    private AwsSnsSqsTransport Transport(string app, Action<AwsSnsSqsOptions>? tune = null) =>
+        new(new MessagingOptions { ApplicationName = app }, localStack.Options(tune), NullLogger<AwsSnsSqsTransport>.Instance);
+
+    private static string Unique(string prefix) => prefix + Guid.NewGuid().ToString("N")[..8];
+
+    private static ConsumerEndpoint Command(string contract, IInboundMessageHandler handler) => new(new PolyTransit.Contracts.ContractIdentity(contract, "1.0"), handler, IsCommand: true);
+
+    private static OutboundTransportMessage Message(string contract, string endpoint, Guid id, string body = "{\"n\":1}") => new(contract, Encoding.UTF8.GetBytes(body), new Dictionary<string, string>
+    {
+        [MessageHeaders.MessageId] = id.ToString(), [MessageHeaders.CorrelationId] = "corr-" + id, [MessageHeaders.CausationId] = "cause-" + id,
+        [MessageHeaders.TraceParent] = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01", [MessageHeaders.Endpoint] = endpoint,
+    }, endpoint);
+
+    [Fact]
+    public async Task A_command_goes_straight_to_the_endpoint_queue_with_no_sns_and_keeps_its_envelope()
+    {
+        var contract = Unique("aws.cmd"); var app = Unique("cmdapp");
+        var recorder = new Recorder();
+        var receiver = Transport(app); var sender = Transport(Unique("sender"));
+        await receiver.StartAsync(CancellationToken.None);
+        await receiver.StartConsumingAsync([Command(contract, new ScriptedHandler(recorder))], CancellationToken.None);
+        await sender.StartAsync(CancellationToken.None);
+        try
+        {
+            var id = Guid.NewGuid();
+            await sender.PublishAsync(Message(contract, app, id), CancellationToken.None);
+            Assert.True(await recorder.WaitForAsync(r => r.Count >= 1, Wait));
+            var got = Assert.Single(recorder.Messages);
+            Assert.Equal("{\"n\":1}", Encoding.UTF8.GetString(got.Body.Span));
+            Assert.Equal(id.ToString(), got.Headers[MessageHeaders.MessageId]);
+            Assert.Equal("corr-" + id, got.Headers[MessageHeaders.CorrelationId]);
+            Assert.Equal("00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01", got.Headers[MessageHeaders.TraceParent]);
+
+            using var sns = new Amazon.SimpleNotificationService.AmazonSimpleNotificationServiceClient(LocalStackFixture.Credentials, new Amazon.SimpleNotificationService.AmazonSimpleNotificationServiceConfig { ServiceURL = localStack.ServiceUrl, AuthenticationRegion = "us-east-1" });
+            var topics = (await sns.ListTopicsAsync()).Topics.Select(t => t.TopicArn);
+            Assert.DoesNotContain(topics, t => t.EndsWith(AwsSnsSqsNames.TopicFor("pt-", contract), StringComparison.Ordinal));   // never an event: no topic was ever created
+        }
+        finally { await receiver.StopAsync(CancellationToken.None); await sender.StopAsync(CancellationToken.None); }
+    }
+
+    [Fact]
+    public async Task A_command_to_a_missing_endpoint_is_reported_and_names_the_queue()
+    {
+        var contract = Unique("aws.nocmd");
+        var sender = Transport(Unique("sender"), o => o.ProvisioningMode = TransportProvisioningMode.VerifyExisting);
+        await sender.StartAsync(CancellationToken.None);
+        try
+        {
+            var ex = await Assert.ThrowsAsync<EndpointNotFoundException>(() => sender.PublishAsync(Message(contract, "nobody", Guid.NewGuid()), CancellationToken.None));
+            Assert.Equal("nobody", ex.Endpoint);
+            Assert.Contains(AwsSnsSqsNames.CommandQueueFor("pt-", "nobody", contract), ex.Message);
+            Assert.Equal(PublishOutcome.Unroutable, PublishOutcomeClassifier.Classify(ex));
+        }
+        finally { await sender.StopAsync(CancellationToken.None); }
+    }
+
+    [Fact]
+    public async Task A_command_queue_that_was_not_provisioned_fails_the_receiver_at_startup_in_verify_mode()
+    {
+        var contract = Unique("aws.cmdverify"); var app = Unique("verifyapp");
+        var receiver = Transport(app, o => o.ProvisioningMode = TransportProvisioningMode.VerifyExisting);
+        await receiver.StartAsync(CancellationToken.None);
+        try
+        {
+            var ex = await Assert.ThrowsAsync<TransportResourceMissingException>(() => receiver.StartConsumingAsync([Command(contract, new ScriptedHandler(new Recorder()))], CancellationToken.None));
+            Assert.Contains(AwsSnsSqsNames.CommandQueueFor("pt-", app, contract), ex.Message);
+        }
+        finally { await receiver.StopAsync(CancellationToken.None); }
+    }
+
+    [Fact]
+    public async Task A_duplicate_command_is_delivered_twice_with_the_same_id_and_the_inbox_runs_the_handler_once()
+    {
+        var contract = Unique("aws.cmddup"); var app = Unique("dupapp");
+        var inbox = new PolyTransit.Client.Inbox.InMemoryInboxStore();
+        var recorder = new Recorder();
+        var ran = 0; var finished = 0;
+        var handler = new ScriptedHandler(recorder, async (message, _, ct) =>
+        {
+            var key = message.Headers[MessageHeaders.MessageId];
+            if ((await inbox.TryBeginAsync(app, key, TimeSpan.FromMinutes(1), ct)).Result == PolyTransit.Inbox.InboxBeginResult.Started)
+            {
+                Interlocked.Increment(ref ran);
+                await inbox.CompleteAsync(app, key, ct);
+            }
+            Interlocked.Increment(ref finished);
+            return InboundResult.Ack;
+        });
+        var receiver = Transport(app); var sender = Transport(Unique("sender"));
+        await receiver.StartAsync(CancellationToken.None);
+        await receiver.StartConsumingAsync([Command(contract, handler)], CancellationToken.None);
+        await sender.StartAsync(CancellationToken.None);
+        try
+        {
+            var id = Guid.NewGuid();
+            await sender.PublishAsync(Message(contract, app, id), CancellationToken.None);
+            await sender.PublishAsync(Message(contract, app, id), CancellationToken.None);   // a retry after an unknown outcome: standard queues deliver both
+            var deadline = DateTime.UtcNow + Wait;
+            while (Volatile.Read(ref finished) < 2 && DateTime.UtcNow < deadline) await Task.Delay(50);
+            Assert.Equal(2, Volatile.Read(ref finished));
+            Assert.All(recorder.Ids, got => Assert.Equal(id.ToString(), got));
+            Assert.Equal(1, Volatile.Read(ref ran));
+        }
+        finally { await receiver.StopAsync(CancellationToken.None); await sender.StopAsync(CancellationToken.None); }
+    }
+
+    [Fact]
+    public async Task An_invalid_command_is_parked_with_its_errors_and_never_redelivered()
+    {
+        var contract = Unique("aws.cmdbad"); var app = Unique("badapp");
+        var recorder = new Recorder();
+        var handler = new ScriptedHandler(recorder, (_, _, _) => Task.FromResult(InboundResult.Invalid("not a valid command", [new PolyTransit.Contracts.ValidationError("$.n", "must be a string")])));
+        var receiver = Transport(app); var sender = Transport(Unique("sender"));
+        await receiver.StartAsync(CancellationToken.None);
+        await receiver.StartConsumingAsync([Command(contract, handler)], CancellationToken.None);
+        await sender.StartAsync(CancellationToken.None);
+        try
+        {
+            await sender.PublishAsync(Message(contract, app, Guid.NewGuid()), CancellationToken.None);
+            using var sqs = localStack.Sqs();
+            var parkingUrl = (await sqs.GetQueueUrlAsync(AwsSnsSqsNames.ParkingQueueFor(AwsSnsSqsNames.CommandQueueFor("pt-", app, contract)))).QueueUrl;
+            var deadline = DateTime.UtcNow + Wait;
+            Amazon.SQS.Model.Message? parked = null;
+            while (parked is null && DateTime.UtcNow < deadline)
+                parked = (await sqs.ReceiveMessageAsync(new ReceiveMessageRequest { QueueUrl = parkingUrl, WaitTimeSeconds = 1, MessageAttributeNames = ["All"] })).Messages?.FirstOrDefault();
+            Assert.NotNull(parked);
+            Assert.Equal("invalid", parked!.MessageAttributes[AwsSnsSqsTransport.ParkedReasonAttribute].StringValue);
+            Assert.Contains("must be a string", parked.MessageAttributes[AwsSnsSqsTransport.HeadersAttribute].StringValue);
+            await Task.Delay(TimeSpan.FromSeconds(7));   // longer than the visibility timeout: it must not come back to the handler
+            Assert.Equal(1, recorder.Count);
+        }
+        finally { await receiver.StopAsync(CancellationToken.None); await sender.StopAsync(CancellationToken.None); }
+    }
+}
+
 /// <summary>Runs only when <c>POLYTRANSIT_AWS_SMOKE=1</c>, against real AWS with the default credential chain and region: a disposable account is expected.</summary>
 public sealed class RealAwsFactAttribute : FactAttribute
 {
