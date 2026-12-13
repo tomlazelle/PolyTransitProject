@@ -1,0 +1,3 @@
+<Project>
+  <!-- Deliberately empty: this folder must not inherit the repository's build settings, so it behaves like an external consumer's project. -->
+</Project>

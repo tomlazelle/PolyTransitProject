@@ -49,8 +49,44 @@ jobs:
           retention-days: 14
       - name: Catalog UI script tests (node's built-in runner)
         run: node --test "dotnet/tests/PolyTransit.ContractRegistry.Tests/ui/*.test.mjs"
-      - name: Pack (verifies the four packages build)
-        run: dotnet pack dotnet/PolyTransit.slnx --configuration Release --no-build --output artifacts
+
+  # PT-906: what a user actually installs. Packs every library and builds clean external consumers against ONLY the packed output (see docs/releasing.md).
+  packages:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go/go.mod
+          cache-dependency-path: go/go.sum
+      - name: .NET (all packages, metadata, one clean consumer per transport and outbox/inbox provider)
+        run: packaging/verify-dotnet.sh
+      - name: Python (wheel into an empty virtualenv)
+        run: packaging/verify-python.sh
+      - name: TypeScript (tarball into an empty project, runtime and types)
+        run: packaging/verify-typescript.sh
+      - name: Go (external module using the public API)
+        run: packaging/verify-go.sh
+      - name: Keep the packed output and consumer logs when something fails
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: package-verification
+          path: |
+            artifacts/*.nupkg
+            artifacts/consumer/obj/*/project.assets.json
+          if-no-files-found: ignore
+          retention-days: 7
 
   compose-and-sdks:
     runs-on: ubuntu-latest

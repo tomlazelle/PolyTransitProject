@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# PT-906: build a clean external Go module that depends on the SDK (through a replace directive to this checkout) and uses its public API.
+set -euo pipefail
+root="$(cd "$(dirname "$0")/.." && pwd)"
+work="${VERIFY_WORK:-$root/artifacts}/go-verify"
+rm -rf "$work" && mkdir -p "$work"
+goversion="$(awk '/^go /{print $2}' "$root/go/go.mod")"
+cd "$work"
+cat > go.mod <<GO
+module example.com/consumer
+
+go $goversion
+
+require github.com/tomlazelle/PolyTransitProject/go v0.0.0
+
+replace github.com/tomlazelle/PolyTransitProject/go => "$root/go"
+GO
+cat > main.go <<'GO'
+package main
+
+import (
+	"fmt"
+
+	polytransit "github.com/tomlazelle/PolyTransitProject/go"
+)
+
+func main() {
+	// Construction validates the configuration without connecting to anything.
+	m, err := polytransit.New(polytransit.Config{
+		ApplicationName: "package-consumer",
+		RegistryURL:     "http://localhost:5050",
+		AMQPURL:         "amqp://guest:guest@localhost:5672/",
+	})
+	if err != nil {
+		panic(err)
+	}
+	_ = m
+	fmt.Println("go module ok")
+}
+GO
+go mod tidy
+go vet ./...
+go run .
+# The module's own manifest must be tidy, or a consumer's `go mod tidy` rewrites it.
+cd "$root/go" && go mod tidy -diff

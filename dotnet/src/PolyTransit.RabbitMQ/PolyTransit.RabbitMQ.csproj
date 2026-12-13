@@ -12,6 +12,7 @@
   <PropertyGroup>
     <IsPackable>true</IsPackable>
     <Description>RabbitMQ transport for PolyTransit: topology, confirmed publishing, consuming and invalid-message queues.</Description>
+    <PackageTags>messaging;rabbitmq;amqp;json-schema;contracts;interoperability;polyglot</PackageTags>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <NoWarn>$(NoWarn);CS1591</NoWarn>
     <ImplicitUsings>enable</ImplicitUsings>

@@ -12,3 +12,6 @@ TestResults/
 bench/results/
 e2e/catalog/test-results/
 playwright-report/
+
+# Packed output (PT-906)
+/artifacts/

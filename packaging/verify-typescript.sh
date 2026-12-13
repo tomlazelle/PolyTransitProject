@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# PT-906: build and pack the npm package, install ONLY the tarball into an empty project, and check the runtime and type surface.
+set -euo pipefail
+root="$(cd "$(dirname "$0")/.." && pwd)"
+work="${VERIFY_WORK:-$root/artifacts}/typescript-verify"
+rm -rf "$work" && mkdir -p "$work/consumer"
+# Build from a copy, so the check never depends on (or pollutes) the working tree's node_modules.
+mkdir -p "$work/src" && tar -C "$root/typescript" --exclude=node_modules --exclude=dist -cf - . | tar -C "$work/src" -xf -
+cd "$work/src"
+npm ci --silent
+npm run --silent build
+tarball="$(npm pack --silent --pack-destination "$work")"
+echo "packed $tarball"
+# Only the build output and the documents are published.
+unexpected="$(tar -tzf "$work/$tarball" | grep -Ev '^package/(dist/|README\.md$|LICENSE$|package\.json$)' || true)"
+[ -z "$unexpected" ] || { echo "::error::unexpected files in the npm tarball:"; echo "$unexpected"; exit 1; }
+
+cd "$work/consumer"
+npm init -y --silent > /dev/null
+npm pkg set type=module > /dev/null
+npm install --silent "$work/$tarball" typescript @types/node
+expected="$(node -p "require('$root/typescript/package.json').version")"
+cat > check.mjs <<JS
+import { Messaging, ContractIdentity, RetrySchedule, InMemoryInboxStore } from "polytransit";
+import * as admin from "polytransit/admin";
+import * as inbox from "polytransit/inbox";
+import { readFileSync } from "node:fs";
+const pkg = JSON.parse(readFileSync("node_modules/polytransit/package.json", "utf8"));
+if (pkg.version !== "$expected") throw new Error("version " + pkg.version);
+for (const [name, v] of Object.entries({ Messaging, ContractIdentity, RetrySchedule, InMemoryInboxStore })) if (typeof v !== "function") throw new Error(name + " is not exported");
+if (Object.keys(admin).length === 0 || Object.keys(inbox).length === 0) throw new Error("a subpath export is empty");
+console.log("typescript package ok:", pkg.version);
+JS
+node check.mjs
+cat > types.ts <<'TS'
+import { Messaging, ContractIdentity, type MessagingOptions } from "polytransit";
+const id = new ContractIdentity("orders.order-submitted", "1.0");
+const options: Partial<MessagingOptions> = {};
+void Messaging; void id; void options;
+TS
+npx --no-install tsc --noEmit --strict --module nodenext --moduleResolution nodenext --target es2022 --skipLibCheck types.ts
+echo "typescript declarations ok"

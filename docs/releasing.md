@@ -1,0 +1,50 @@
+# Releasing and verifying packages
+
+A release publishes four kinds of artifact from one tag (`v0.1.0-alpha.1`): NuGet packages, a PyPI distribution, an npm package and a Go module tag. This page says what is checked before that
+happens and how to run the checks yourself.
+
+## What ships
+
+| Ecosystem | Artifact | Version source |
+| --- | --- | --- |
+| NuGet | 19 library packages, one per `IsPackable` project under `dotnet/src` (core, three transports, four outbox providers, inbox, scheduling providers and body stores, `PolyTransit.Admin`, `PolyTransit.ContractCli`) | `<Version>` in `dotnet/Directory.Build.props` |
+| PyPI | `polytransit` (wheel and sdist) | `version` in `python/pyproject.toml` (PEP 440: `0.1.0a1` for `0.1.0-alpha.1`) |
+| npm | `polytransit` (published with provenance, tag `next`) | `typescript/package.json` |
+| Go | the module `github.com/tomlazelle/PolyTransitProject/go`, released by the tag `go/vX.Y.Z` | the git tag |
+
+The registry API and the scheduling gateway are services, not packages. A package that ships a broker or database SDK is its own package: `PolyTransit.RabbitMQ`, `PolyTransit.AzureServiceBus` and
+`PolyTransit.AwsSnsSqs` never depend on one another, and `PolyTransit.Client` depends on none of them, so an application pulls in only what it uses.
+
+## The gate
+
+`release.yml` runs when a GitHub Release is published, behind the protected `release` environment. Before anything is published:
+
+1. `verify`: the tag equals the .NET, npm and Python versions.
+2. `ci-gate`: the CI workflow has a **successful run on the released commit**. Release a commit on `main` whose CI is green; a red or missing run stops the release with the commit named.
+3. `nuget` also re-runs the full test suite; each ecosystem job then publishes with OIDC trusted publishing (no long-lived keys).
+
+The ecosystems publish independently, so a failure in one leaves the others published: fix forward with the next version rather than re-tagging.
+
+## Package verification (`packaging/`)
+
+CI's `packages` job (every pull request and push to `main`) runs these; run them locally the same way. Each one installs the *packed* artifact into an empty consumer, so a missing file, a missing
+dependency or a wrong export fails here instead of in a user's project.
+
+| Script | What it proves |
+| --- | --- |
+| `packaging/verify-dotnet.sh` | every `IsPackable` library produced a package at the repository version; each has license, description, repository and project URL; tags do not name a broker the package does not use; the core and each transport carry no other provider's SDK; then a clean consumer (restoring only from the packed output) per scenario: RabbitMQ, Azure Service Bus, AWS SNS/SQS, and RabbitMQ with the PostgreSQL, SQL Server, MongoDB and RavenDB outbox, and with the PostgreSQL inbox. Each builds the DI container, resolves the transport or store without connecting to anything, and checks that no other transport's SDK was shipped beside the app |
+| `packaging/verify-python.sh` | builds the wheel and sdist, installs only the wheel into an empty virtualenv (no optional extras), checks the version, license metadata, every name in `__all__` and the `polytransit-admin` entry point |
+| `packaging/verify-typescript.sh` | builds from a clean copy, packs, checks the tarball contains only `dist`, README, LICENSE and package.json, installs it into an empty project and checks the runtime exports, both subpath exports (`/admin`, `/inbox`) and the type declarations under `--strict` |
+| `packaging/verify-go.sh` | builds an external module that imports the SDK and calls its public API, then checks `go mod tidy` leaves `go.mod`/`go.sum` unchanged |
+
+`SKIP_PACK=1 packaging/verify-dotnet.sh` reuses an existing `artifacts/` folder; `SCENARIOS="azure aws"` selects scenarios; `VERIFY_WORK=/tmp/x` moves the Python, TypeScript and Go work folders (use it on a file
+system without symlinks).
+
+## Adding a package or provider
+
+Add `<IsPackable>true</IsPackable>` and a description to its project, then a scenario to `packaging/consumer/` (a `PackageReference` condition in `PackageConsumer.csproj`, a branch in `Program.cs`) and its name
+to the list in `verify-dotnet.sh`. The script fails when a packable project produces no package, so a new library cannot be forgotten.
+
+## Not verified here
+
+Publishing itself (it needs the real registries and your trusted-publisher setup) and installation from the public feeds are not exercised until a release is made; the checks above install from the packed files.

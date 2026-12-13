@@ -14,6 +14,7 @@
   <PropertyGroup>
     <IsPackable>true</IsPackable>
     <Description>AWS SNS/SQS event transport for PolyTransit: SNS topics fanned out to one SQS Standard queue per consuming application, confirmed publishing, long-polling consuming, visibility extension, parking queues and retry settlement.</Description>
+    <PackageTags>messaging;aws;sns;sqs;json-schema;contracts;interoperability;polyglot</PackageTags>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <NoWarn>$(NoWarn);CS1591</NoWarn>
     <ImplicitUsings>enable</ImplicitUsings>

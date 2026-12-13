@@ -109,7 +109,7 @@ dotnet test tests/PolyTransit.Client.Tests   # fast, no Docker needed
 dotnet pack -c Release -o artifacts          # all the NuGet packages
 ```
 
-The target framework, version and shared package metadata are set in one place, [`dotnet/Directory.Build.props`](dotnet/Directory.Build.props).
+The target framework, version and shared package metadata are set in one place, [`dotnet/Directory.Build.props`](dotnet/Directory.Build.props). What a release ships and how packages are verified before it: [docs/releasing.md](docs/releasing.md).
 
 ## Language SDKs
 

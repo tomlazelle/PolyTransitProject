@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    A clean, external consumer of the packed PolyTransit packages (PT-906). Scenario picks the packages it references, e.g.
+      dotnet build -p:Scenario=azure -p:PolyTransitVersion=0.1.0-alpha.1
+    The build script passes per-scenario obj, bin and package folders outside this directory. Restore uses nuget.config (the local feed only for PolyTransit.*), so a missing transitive dependency fails here.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <!-- A new advisory on a third-party dependency is not what this project verifies and must not fail unrelated builds. -->
+    <NuGetAudit>false</NuGetAudit>
+    <Scenario Condition="'$(Scenario)' == ''">rabbitmq</Scenario>
+    <PolyTransitVersion Condition="'$(PolyTransitVersion)' == ''">0.1.0-alpha.1</PolyTransitVersion>
+    <DefineConstants>$(DefineConstants);S_$(Scenario.Replace('-', '_').ToUpperInvariant())</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="PolyTransit.Client" Version="$(PolyTransitVersion)" />
+    <PackageReference Include="PolyTransit.RabbitMQ" Version="$(PolyTransitVersion)" Condition="'$(Scenario)' == 'rabbitmq' Or $(Scenario.StartsWith('outbox')) Or '$(Scenario)' == 'inbox-postgres'" />
+    <PackageReference Include="PolyTransit.AzureServiceBus" Version="$(PolyTransitVersion)" Condition="'$(Scenario)' == 'azure'" />
+    <PackageReference Include="PolyTransit.AwsSnsSqs" Version="$(PolyTransitVersion)" Condition="'$(Scenario)' == 'aws'" />
+    <PackageReference Include="PolyTransit.Outbox.Postgres" Version="$(PolyTransitVersion)" Condition="'$(Scenario)' == 'outbox-postgres'" />
+    <PackageReference Include="PolyTransit.Outbox.SqlServer" Version="$(PolyTransitVersion)" Condition="'$(Scenario)' == 'outbox-sqlserver'" />
+    <PackageReference Include="PolyTransit.Outbox.MongoDb" Version="$(PolyTransitVersion)" Condition="'$(Scenario)' == 'outbox-mongodb'" />
+    <PackageReference Include="PolyTransit.Outbox.RavenDb" Version="$(PolyTransitVersion)" Condition="'$(Scenario)' == 'outbox-ravendb'" />
+    <PackageReference Include="PolyTransit.Inbox.Postgres" Version="$(PolyTransitVersion)" Condition="'$(Scenario)' == 'inbox-postgres'" />
+  </ItemGroup>
+</Project>

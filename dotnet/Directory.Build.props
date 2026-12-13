@@ -13,7 +13,7 @@
     <Authors>PolyTransit contributors</Authors>
     <Copyright>Copyright (c) PolyTransit contributors</Copyright>
     <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
-    <PackageTags>messaging;rabbitmq;json-schema;contracts;interoperability;polyglot</PackageTags>
+    <PackageTags>messaging;json-schema;contracts;interoperability;polyglot</PackageTags>
     <PackageProjectUrl>https://github.com/tomlazelle/PolyTransitProject</PackageProjectUrl>
     <RepositoryUrl>https://github.com/tomlazelle/PolyTransitProject.git</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
