@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Fixed
+- Main-branch integration CI, PT-902 (#137): `TracingTests` failed on `main` (PT-805, PT-806) while pull requests passed, because its process-wide `ActivityListener` also saw other tests' publish spans and `Assert.Single` on producer spans found two. The test now examines only its own trace and always injects a foreign producer span from another trace, which the old assertion could not tolerate. CI now writes TRX results with a 10 minute hang blame (no memory dump) and uploads them as an artifact when the test step fails.
 - Contract publication workflow, PT-901 (#136, wiki: Contract CI): `contracts-publish.yml` was invalid YAML (an unquoted `: ` in a step name), so GitHub failed it on every push with no jobs listed. Fixed; the workflow now explains an unconfigured registry (notice) and a missing token (error) and still publishes only from `main`. CI lints every workflow file with actionlint so this cannot recur.
 
 ### Added

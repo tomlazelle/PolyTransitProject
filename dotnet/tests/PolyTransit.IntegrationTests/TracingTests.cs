@@ -58,6 +58,10 @@ public class TracingTests(TestRegistry registry, RabbitMqFixture rabbit) : IClas
                 new OrderSubmitted(Guid.NewGuid(), 10m, DateTimeOffset.UtcNow), new PublishOptions { CorrelationId = "order-42" });
         }
 
+        // A producer span from another trace in the same process, standing in for a parallel test's publish: the trace filter below must ignore it.
+        using (var foreignSource = new ActivitySource("PolyTransit.Client"))
+        using (foreignSource.StartActivity("foreign publish", ActivityKind.Producer, parentContext: default)) { }
+
         Assert.True(await Raw.UntilAsync(() => TraceRecordingConsumer.Seen.Count >= 2, TimeSpan.FromSeconds(15)));
         Assert.All(TraceRecordingConsumer.Seen.Take(2), seen =>
         {
@@ -65,7 +69,11 @@ public class TracingTests(TestRegistry registry, RabbitMqFixture rabbit) : IClas
             Assert.Equal("order-42", seen.Correlation);
         });
         // Both attempts' receive spans are children of the one publish span: the original headers are kept on retry.
-        var publish = Assert.Single(started, a => a.Kind == ActivityKind.Producer);
-        Assert.Equal(2, started.Count(a => a.Kind == ActivityKind.Consumer && a.ParentSpanId == publish.SpanId));
+        // The listener is process-wide and other test collections run in parallel (PT-902: another test's publish span made this
+        // Single() fail on main), so only this test's own trace is examined.
+        Assert.True(await Raw.UntilAsync(() => started.Count(a => a.TraceId.ToHexString() == traceId && a.Kind == ActivityKind.Consumer) >= 2, TimeSpan.FromSeconds(15)));
+        var mine = started.Where(a => a.TraceId.ToHexString() == traceId).ToArray();
+        var publish = Assert.Single(mine, a => a.Kind == ActivityKind.Producer && a.Source.Name == "PolyTransit.Client");
+        Assert.Equal(2, mine.Count(a => a.Kind == ActivityKind.Consumer && a.ParentSpanId == publish.SpanId));
     }
 }
