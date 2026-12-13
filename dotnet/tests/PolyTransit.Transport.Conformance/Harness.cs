@@ -53,6 +53,18 @@ public interface ITransportHarness : IAsyncDisposable
     /// <summary>Established connections can be dropped and must recover (<see cref="DropConnectionsAsync"/>).</summary>
     bool CanDropConnections { get; }
 
+    /// <summary>A contract name no other test uses. The default is random; a harness whose broker has fixed, pre-created entities (an emulator) hands out names from its pool.</summary>
+    string AllocateContract() => "conf." + "c" + Guid.NewGuid().ToString("N")[..10];
+
+    /// <summary>An application name no other test uses with the contracts allocated; see <see cref="AllocateContract"/>.</summary>
+    string AllocateApplication(string role) => role + Guid.NewGuid().ToString("N")[..10];
+
+    /// <summary>The environment lets the adapter create resources from nothing (false for an emulator without a management API).</summary>
+    bool CanTestResourceCreation => true;
+
+    /// <summary>When <see cref="CanTestResourceCreation"/> is false: why not. Required.</summary>
+    string? NoResourceCreationReason => null;
+
     /// <summary>A transport for <paramref name="spec"/>, constructed but not started. The test starts and stops it; the harness disposes what it created.</summary>
     Task<IMessageTransport> CreateAsync(TransportAppSpec spec);
 

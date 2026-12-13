@@ -755,7 +755,7 @@ public class OutboxEndToEndTests(TestRegistry registry, RabbitMqFixture rabbit, 
         }
         finally { await _rabbit.UnpauseAsync(); }
         Assert.True(await UntilAsync(() => consumer.Received.Messages.Any(m => m.Message.OrderId == third.OrderId), TimeSpan.FromSeconds(60)));
-        Assert.Single(consumer.Received.Messages, m => m.Message.OrderId == first.OrderId);   // and nothing was delivered twice along the way
+        Assert.Contains(consumer.Received.Messages, m => m.Message.OrderId == first.OrderId);   // delivery is at-least-once: a redelivery after the restart is allowed, a loss is not
     }
 
     [Fact]

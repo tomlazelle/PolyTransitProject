@@ -2,7 +2,7 @@
 
 Every transport adapter must behave the same where PolyTransit promises behaviour, and must say so honestly where it cannot. The shared suite lives in
 `dotnet/tests/PolyTransit.Transport.Conformance` (a library, not a test project). It is the second broker's safety net: RabbitMQ passes it first
-(PT-802), and the Azure Service Bus and AWS SNS/SQS adapters reuse it with a harness of their own. The decision record is [ADR 015](adr/015-transport-providers.md).
+(PT-802), the Azure Service Bus adapter reuses it against the emulator (PT-803), and the AWS SNS/SQS adapter will with a harness of its own. The decision record is [ADR 015](adr/015-transport-providers.md).
 
 ## Using it
 
@@ -32,6 +32,8 @@ names a broker object; everything broker-specific is in the harness. See `Rabbit
 | `ConsumerResourceExistsAsync` | whether the consumer's broker resource exists: the provider's own naming and mapping stays in the harness |
 | `CanPauseBroker` / `PauseBrokerAsync` / `ResumeBrokerAsync` | freeze the broker so a publish is sent but never answered; when false, `NoPauseReason` must say why |
 | `CanDropConnections` / `DropConnectionsAsync` | cut established connections; when false, `NoDropReason` must say why |
+| `AllocateContract` / `AllocateApplication` | unique names for a test; an adapter whose environment has fixed, pre-created entities (the Service Bus emulator) hands out names from its pool |
+| `CanTestResourceCreation` / `NoResourceCreationReason` | false when the environment cannot create resources from nothing (an emulator without a management API); the reason is required |
 | `RunPreprovisionedScenarioAsync` | only for an adapter with `PreprovisionedResources`: create resources as an administrator, run in `VerifyExisting`, prove messages flow, prove a missing resource fails with `TransportResourceMissingException` |
 
 ## What is tested
