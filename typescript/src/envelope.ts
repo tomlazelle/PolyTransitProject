@@ -115,3 +115,6 @@ export function readEnvelope(body: Uint8Array, headers: Record<string, string>):
     return { reason: "Protocol failure: malformed envelope.", errors };
   return { envelope: { messageId, contract, timestamp, correlationId, causationId, source, payload: obj["payload"] } };
 }
+
+/** The current instant as an ISO-8601 UTC string (every timestamp the SDK writes is UTC). */
+export const utcNow = (): string => new Date().toISOString();

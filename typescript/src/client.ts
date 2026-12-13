@@ -1,22 +1,25 @@
 import { randomUUID } from "node:crypto";
-import amqp from "amqplib";
-import type { ConfirmChannel, ConsumeMessage, RecoveringChannelModel } from "amqplib";
 import { ContractIdentity, SchemaValidator, type Contract } from "./contracts.js";
-import { ERROR_RESPONSE_TYPE, H, PROTOCOL_VERSION } from "./envelope.js";
+import { ERROR_RESPONSE_TYPE, H, PROTOCOL_VERSION, utcNow } from "./envelope.js";
 import {
-  ContractValidationError, PublishOutcomeUnknownError, PublishRejectedError, StartupError, TopologyConflictError, TransportUnavailableError,
-  UnroutableMessageError, EndpointNotFoundError, InvalidResponseError, RequestFailedError, RequestFailure, RequestTimeoutError, InvalidMessageError, codePointLength,
+  ContractValidationError, StartupError, TransportUnavailableError,
+  InvalidResponseError, RequestFailedError, RequestFailure, RequestTimeoutError, InvalidMessageError, codePointLength,
 } from "./errors.js";
-import { ConsumerPipeline, readRetryCount, type AcceptedVersions, type Handler, type MessageContext } from "./pipeline.js";
+import { ConsumerPipeline, type AcceptedVersions, type Handler, type InboundResult, type MessageContext } from "./pipeline.js";
 import { ContractStore, type RefreshResult } from "./refresh.js";
 import { RegistryClient, type RegistryToken } from "./registry.js";
 import {
-  NOTIFICATION_EXCHANGE, NotificationDeduper, parseNotification, type ContractPublished, type NotificationHandler, type ResyncHandler,
+  NotificationDeduper, parseNotification, type ContractPublished, type NotificationHandler, type ResyncHandler,
 } from "./notifications.js";
 import * as topology from "./topology.js";
 import * as telemetry from "./telemetry.js";
 import { RetrySchedule } from "./retry.js";
 import { InboxGuard, type InboxOptions, type InboxStore } from "./inbox.js";
+import { RabbitMqTransport } from "./rabbitmq.js";
+import {
+  TransportCapabilities, hasCapability, isConsumerTransport, isNotificationTransport, isRequestTransport, requireCapability,
+  type ConsumerEndpoint, type InboundTransportMessage, type MessageTransport, type RequestTransport,
+} from "./transport.js";
 
 export interface MessagingOptions {
   applicationName: string;
@@ -24,7 +27,10 @@ export interface MessagingOptions {
   registryUrl?: string;
   /** Bearer token for the Contract Registry, or a function returning one (called before every request, so rotation works). */
   registryToken?: RegistryToken;
-  amqpUrl: string;
+  /** RabbitMQ connection URL. Builds the RabbitMQ transport; pass `amqpUrl` or `transport`, not both. */
+  amqpUrl?: string;
+  /** Any other transport adapter (docs/transports.md). The RabbitMQ options below belong to the RabbitMQ adapter and cannot be combined with it. */
+  transport?: MessageTransport;
   /** Unacknowledged deliveries per channel, 1-65535. Default 16. */
   prefetch?: number;
   /**
@@ -86,7 +92,6 @@ export interface Logger {
 }
 
 const silent: Logger = { info() {}, warn() {}, error() {} };
-const utcNow = () => new Date().toISOString();
 /** `x-expires-at` is on the caller's clock; a few seconds of skew must not drop a live request. */
 const CLOCK_TOLERANCE_MS = 5000;
 /** Whether an `x-expires-at` instant has passed; a missing or malformed value never expires a request. */
@@ -105,15 +110,6 @@ interface PendingRequest {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-function normalizeHeaders(raw: Record<string, unknown> | undefined): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const [k, v] of Object.entries(raw ?? {})) {
-    if (v === null || v === undefined) continue;
-    out[k] = Buffer.isBuffer(v) ? v.toString("utf8") : String(v);
-  }
-  return out;
-}
-
 /**
  * One application's connection to the framework.
  *
@@ -125,9 +121,7 @@ function normalizeHeaders(raw: Record<string, unknown> | undefined): Record<stri
  */
 export class Messaging {
   readonly applicationName: string;
-  private readonly o: Required<Omit<MessagingOptions, "logger" | "inbox" | "inboxOptions" | "registryToken" | "contractQueueTypes">> & {
-    contractQueueTypes: Map<string, topology.QueueType>;   // a Map: a plain object would inherit keys such as "constructor"
-  };
+  private readonly o: Required<Omit<MessagingOptions, "logger" | "inbox" | "inboxOptions" | "registryToken" | "contractQueueTypes" | "amqpUrl" | "transport" | "queueType" | "prefetch" | "confirmTimeoutMs" | "failOnUnroutable" | "networkRecoveryIntervalMs">>;
   private readonly registryToken?: RegistryToken;
   private readonly log: Logger;
   private readonly pubs = new Map<string, ContractIdentity>();
@@ -138,20 +132,13 @@ export class Messaging {
   private readonly responders = new Map<string, ContractIdentity>();
   /** Requests waiting for their response, by request message id. */
   private readonly pending = new Map<string, PendingRequest>();
-  private replyQueue?: string;
   private readonly store: ContractStore;
   /** Extra versions a consumer was explicitly configured to accept, by contract name. */
   private readonly accepts = new Map<string, ContractIdentity[]>();
   private refreshTimer?: NodeJS.Timeout;
-  private connection?: RecoveringChannelModel;
-  private channel?: ConfirmChannel;
-  private connected = false;
+  private readonly transport: MessageTransport;
   private stopping = false;
   private started = false;
-  private readonly inflight = new Set<Promise<void>>();
-  private readonly consumerTags: string[] = [];
-  /** Message ids the broker returned as unroutable (mandatory publishes). The basic.return arrives before the ack. */
-  private readonly returned = new Set<string>();
 
   constructor(options: MessagingOptions) {
     if (!options.applicationName?.trim()) throw new Error("applicationName is required");
@@ -159,18 +146,27 @@ export class Messaging {
     this.log = options.logger ?? silent;
     this.store = new ContractStore((level, msg) => this.log[level](msg));
     this.registryToken = options.registryToken;
-    if (!topology.validPrefetch(options.prefetch ?? 16)) throw new RangeError(`prefetch must be an integer from 1 to 65535, not ${options.prefetch}`);
-    for (const contract of Object.keys(options.contractQueueTypes ?? {}))
-      if (contract !== contract.toLowerCase()) throw new RangeError(`contractQueueTypes key '${contract}' must be the lower-case contract name`);
-    for (const [where, value] of [["queueType", options.queueType ?? "classic"], ...Object.entries(options.contractQueueTypes ?? {}).map(([c, t]) => [`contractQueueTypes[${c}]`, t] as const)] as const)
-      if (!topology.validQueueType(value)) throw new RangeError(`${where} '${String(value)}' is not supported; use 'classic' or 'quorum'`);
+    if (options.transport) {
+      if (options.amqpUrl) throw new Error("Pass amqpUrl or transport, not both.");
+      if (options.prefetch !== undefined || options.queueType !== undefined || options.contractQueueTypes !== undefined || options.confirmTimeoutMs !== undefined
+        || options.failOnUnroutable !== undefined || options.networkRecoveryIntervalMs !== undefined)
+        throw new Error("prefetch, queueType, contractQueueTypes, confirmTimeoutMs, failOnUnroutable and networkRecoveryIntervalMs configure the RabbitMQ adapter; set them on the transport you pass, not on Messaging.");
+      const adapterName = (options.transport as { applicationName?: string }).applicationName;
+      if (adapterName !== undefined && adapterName !== options.applicationName)
+        throw new Error(`The transport serves application '${adapterName}' but Messaging is '${options.applicationName}'.`);
+      this.transport = options.transport;
+    } else {
+      if (!options.amqpUrl) throw new Error("A transport is required: pass amqpUrl (RabbitMQ) or transport.");
+      // RabbitMQ options (queue policy, confirms, unroutable detection) are the adapter's; it validates them (docs/topology.md).
+      this.transport = new RabbitMqTransport({
+        applicationName: options.applicationName, amqpUrl: options.amqpUrl, prefetch: options.prefetch, queueType: options.queueType,
+        contractQueueTypes: options.contractQueueTypes, confirmTimeoutMs: options.confirmTimeoutMs, failOnUnroutable: options.failOnUnroutable,
+        networkRecoveryIntervalMs: options.networkRecoveryIntervalMs, shutdownTimeoutMs: options.shutdownTimeoutMs, logger: this.log,
+      });
+    }
     this.o = {
       applicationName: options.applicationName,
       registryUrl: options.registryUrl ?? "",
-      amqpUrl: options.amqpUrl,
-      prefetch: options.prefetch ?? 16,
-      queueType: options.queueType ?? "classic",
-      contractQueueTypes: new Map(Object.entries(options.contractQueueTypes ?? {})),
       maxConsumerAttempts: options.maxConsumerAttempts ?? 5,
       discardOnFailure: options.discardOnFailure ?? false,
       retryInitialDelayMs: options.retryInitialDelayMs ?? 1_000,
@@ -179,18 +175,21 @@ export class Messaging {
       retryJitter: options.retryJitter ?? true,
       startupRetryTimeoutMs: options.startupRetryTimeoutMs ?? 0,
       shutdownTimeoutMs: options.shutdownTimeoutMs ?? 30_000,
-      networkRecoveryIntervalMs: options.networkRecoveryIntervalMs ?? 1_000,
-      confirmTimeoutMs: options.confirmTimeoutMs ?? 30_000,
-      failOnUnroutable: options.failOnUnroutable ?? false,
       contractRefreshIntervalMs: options.contractRefreshIntervalMs ?? 0,
       refreshOnNotification: options.refreshOnNotification ?? false,
       tracing: options.tracing ?? true,
     };
+    if (options.refreshOnNotification) requireCapability(this.transport, TransportCapabilities.Notifications, "Registry notifications are delivered over the broker.");
     if (this.o.contractRefreshIntervalMs < 0) throw new Error("contractRefreshIntervalMs cannot be negative");
     this.inboxGuard = options.inbox ? new InboxGuard(options.inbox, options.inboxOptions) : undefined;
     this.schedule = new RetrySchedule(
       this.o.maxConsumerAttempts, this.o.retryInitialDelayMs / 1000, this.o.retryMaxDelayMs / 1000, this.o.retryBackoffFactor, this.o.retryJitter,
     );
+  }
+
+  /** The transport in use (the RabbitMQ adapter when `amqpUrl` was given). */
+  get messageTransport(): MessageTransport {
+    return this.transport;
   }
 
   // -- declaration -----------------------------------------------------------------------------------------
@@ -207,6 +206,7 @@ export class Messaging {
    */
   publishes(contract: string, options: { validate?: boolean } = {}): void {
     const id = ContractIdentity.parse(contract);
+    requireCapability(this.transport, TransportCapabilities.Events, "Publishing events needs publish/subscribe delivery.");
     const existing = this.pubs.get(id.name);
     if (existing && !existing.equals(id)) throw new Error(`${id.name} is already registered for publishing as version ${existing.version}.`);
     this.pubs.set(id.name, id);
@@ -216,6 +216,7 @@ export class Messaging {
   /** Declare a contract this application sends as a command to a named endpoint with `send` (docs/commands.md). */
   sends(contract: string, options: { validate?: boolean } = {}): void {
     const id = ContractIdentity.parse(contract);
+    requireCapability(this.transport, TransportCapabilities.Commands, "Commands need point-to-point delivery to a named endpoint.");
     const existing = this.sendsMap.get(id.name);
     if (existing && !existing.equals(id)) throw new Error(`${id.name} is already registered for sending as version ${existing.version}.`);
     this.sendsMap.set(id.name, id);
@@ -228,6 +229,7 @@ export class Messaging {
    */
   handles(contract: string, handler: Handler, options: { validate?: boolean } = {}): void {
     const id = ContractIdentity.parse(contract);
+    requireCapability(this.transport, TransportCapabilities.Commands, "Commands need point-to-point delivery to a named endpoint.");
     if (!topology.validEndpoint(this.o.applicationName))
       throw new Error(`applicationName '${this.o.applicationName}' is not a valid endpoint name: use 1-128 ASCII letters, digits, '.', '_' or '-', starting with a letter or digit.`);
     if (this.commandHandlers.some((c) => c.identity.name === id.name)) throw new Error(`${id.name} already has a command handler in this application.`);
@@ -239,8 +241,7 @@ export class Messaging {
   /** Declare a request this application asks with `request`, and the response contract it expects back (docs/request-response.md). */
   requests(requestContract: string, responseContract: string, options: { validate?: boolean } = {}): void {
     const req = ContractIdentity.parse(requestContract), resp = ContractIdentity.parse(responseContract);
-    if (!topology.validReplyAddress(topology.replyQueueName(this.o.applicationName, "0".repeat(32))))
-      throw new Error(`applicationName '${this.o.applicationName}' cannot own a reply queue: it must be a valid endpoint name.`);
+    this.requestTransport().validateReplyOwner(this.o.applicationName);
     if (req.name === resp.name) throw new Error("A request and its response must be different contracts.");
     const existing = this.requestsMap.get(req.name);
     if (existing && !(existing.request.equals(req) && existing.response.equals(resp)))
@@ -255,10 +256,17 @@ export class Messaging {
    */
   responds(requestContract: string, responseContract: string, handler: (ctx: MessageContext) => unknown, options: { validate?: boolean } = {}): void {
     const req = ContractIdentity.parse(requestContract), resp = ContractIdentity.parse(responseContract);
+    this.requestTransport();
     if (req.name === resp.name) throw new Error("A request and its response must be different contracts.");
     this.handles(requestContract, this.responder(resp, handler), options);
     this.responders.set(req.name, resp);
     this.note(options.validate, resp);
+  }
+
+  private requestTransport(): MessageTransport & RequestTransport {
+    requireCapability(this.transport, TransportCapabilities.RequestReply, "Request/response needs a reply address on the broker.");
+    if (!isRequestTransport(this.transport)) throw new Error(`The '${this.transport.provider}' transport declares request/reply but does not implement RequestTransport.`);
+    return this.transport;
   }
 
   private requestContracts(): ContractIdentity[] {
@@ -272,6 +280,7 @@ export class Messaging {
    */
   consumes(contract: string, handler: Handler, options: { acceptVersions?: string[]; validate?: boolean } = {}): void {
     const id = ContractIdentity.parse(contract);
+    requireCapability(this.transport, TransportCapabilities.Consuming, "Consuming events needs a consumer-capable transport.");
     if (this.cons.some((c) => c.identity.name === id.name)) throw new Error(`${id.name} already has a consumer in this application.`);
     if (this.commandHandlers.some((c) => c.identity.name === id.name)) throw new Error(`${id.name} is already handled as a command in this application; use one.`);
     const extra = (options.acceptVersions ?? []).map((v) => new ContractIdentity(id.name, v));
@@ -332,7 +341,7 @@ export class Messaging {
 
   /** True while started and the broker connection is up (use for readiness probes). */
   get isReady(): boolean {
-    return this.started && this.connected && !this.stopping && this.topologyConflict === undefined;
+    return this.started && this.transport.isReady && !this.stopping;
   }
 
   // -- lifecycle -------------------------------------------------------------------------------------------
@@ -394,33 +403,20 @@ export class Messaging {
     }
     if (problems.length) throw new StartupError(`Messaging startup failed:\n  - ${problems.join("\n  - ")}`, transient);
 
-    this.firstConflict = undefined;
-    try {
-      this.connection = await amqp.connect(this.o.amqpUrl, {
-        // amqplib leaves Nagle's algorithm on; with the peer's delayed ACK a publish whose frames exceed the first segment then waits ~40 ms for
-        // its confirm (found by the benchmark harness: sequential confirmed publishes of 4 KB took 43 ms instead of 0.2 ms). Every other SDK sends without delay.
-        noDelay: true,
-        recovery: {
-          initialDelay: this.o.networkRecoveryIntervalMs,
-          maxDelay: Math.max(this.o.networkRecoveryIntervalMs, 30_000),
-          initialMaxRetries: 0, // fail fast on the first connect; the start() loop owns startup retry
-          setup: async (model: any) => this.setup(model),
-        },
-      });
-    } catch (ex) {
-      // A configuration problem, not an outage: do not retry it, however the connection layer wrapped it.
-      if (this.firstConflict && !this.started) throw this.firstConflict;
-      for (let e: unknown = ex, depth = 0; e && depth < 5; e = (e as { cause?: unknown }).cause, depth++) if (e instanceof TopologyConflictError) throw e;
-      throw new StartupError(`RabbitMQ unavailable: ${(ex as Error).message}`, true, { cause: ex });
+    for (const id of this.pubs.values()) this.transport.declarePublisher(id);
+    await this.transport.start();   // throws StartupError (transient says whether the startup retry window applies)
+    if (this.cons.length || this.commandHandlers.length) {
+      if (!isConsumerTransport(this.transport)) throw new StartupError(`The '${this.transport.provider}' transport cannot consume.`);
+      requireCapability(this.transport, TransportCapabilities.Consuming);
+      const t = this.transport;
+      const endpoints: ConsumerEndpoint[] = [
+        ...this.cons.map((c) => ({ contract: c.identity, handler: this.pipelineHandler(c.identity, c.handler, false), command: false })),
+        ...this.commandHandlers.map((c) => ({ contract: c.identity, handler: this.pipelineHandler(c.identity, c.handler, true), command: true })),
+      ];
+      await t.startConsuming(endpoints, { retry: this.schedule, shutdownTimeoutMs: this.o.shutdownTimeoutMs });
     }
-    this.connection.on("error", (e: Error) => this.log.warn(`RabbitMQ connection error: ${e.message}`));
-    this.connection.on("disconnect", (e: Error) => {
-      this.connected = false;
-      if (!this.stopping) this.log.warn(`RabbitMQ connection lost: ${e.message}; automatic recovery will reconnect`);
-    });
-    this.connection.on("connect", () => {
-      if (this.started) this.log.info("RabbitMQ connection recovered");
-    });
+    if (this.requestsMap.size) await this.requestTransport().startReplyConsumer((m) => this.onReply(m));
+    if (this.notifyHandler || this.o.refreshOnNotification) await this.startNotifications();
     this.started = true;
     if (this.o.contractRefreshIntervalMs > 0 && !this.refreshTimer) {
       this.refreshTimer = setInterval(() => {
@@ -431,43 +427,9 @@ export class Messaging {
     this.log.info(`Messaging runtime ready (${this.store.items.size} contract(s))`);
   }
 
-  /** Runs after every successful (re)connect: recreate the channel, topology and consumers. */
-  private async setup(model: { createConfirmChannel(): Promise<ConfirmChannel> }): Promise<void> {
-    const ch = await model.createConfirmChannel();
-    ch.on("error", (e: Error) => this.log.warn(`RabbitMQ channel error: ${e.message}`));
-    ch.on("return", (msg) => {
-      if (msg.properties.correlationId) this.returned.add(msg.properties.correlationId);
-    });
-    await ch.prefetch(this.o.prefetch);
-    for (const id of this.pubs.values()) await ch.assertExchange(topology.exchangeName(id.name), "fanout", { durable: true });
-    this.consumerTags.length = 0;
-    this.warnUnusedQueueOverrides();
-    // Declare every queue first, then start consuming: a conflicting queue fails startup before any handler can run.
-    const plan: { identity: ContractIdentity; handler: Handler; queue: string }[] = [];
-    for (const { identity, handler } of this.cons) plan.push({ identity, handler, queue: await this.declareConsumer(ch, identity, false) });
-    for (const { identity, handler } of this.commandHandlers) plan.push({ identity, handler, queue: await this.declareConsumer(ch, identity, true) });
-    for (const p of plan) await this.startConsumer(ch, p.identity, p.handler, p.queue);
-    if (this.requestsMap.size) await this.startReplyConsumer(ch);
-    this.channel = ch;
-    this.topologyConflict = undefined;
-    if (this.notifyHandler || this.o.refreshOnNotification) {
-      await this.startNotifications(model as any);
-      const resync = this.notifyResync;
-      if (this.started && (resync || this.o.refreshOnNotification)) {
-        void (async () => {
-          if (this.o.refreshOnNotification) await this.reconcileContracts(); // notifications may have been missed while disconnected
-          if (resync) await resync();
-        })().catch((e: unknown) => this.log.error(`Reconciling contracts after a reconnect failed: ${errorText(e)}`));
-      }
-    }
-    this.connected = true;
-  }
-
   private notifyHandler?: NotificationHandler;
   private notifyResync?: ResyncHandler;
   private readonly deduper = new NotificationDeduper();
-  private notifyChannel?: { cancel(tag: string): Promise<unknown> };
-  private notifyTag?: string;
 
   /**
    * Hear "contract published" notifications from the registry (docs/contract-notifications.md); call before `start()`.
@@ -477,6 +439,7 @@ export class Messaging {
    * broker reconnect for you to reconcile with the registry.
    */
   onContractPublished(handler: NotificationHandler, onResync?: ResyncHandler): void {
+    requireCapability(this.transport, TransportCapabilities.Notifications, "Registry notifications are delivered over the broker.");
     this.notifyHandler = handler;
     this.notifyResync = onResync;
   }
@@ -532,198 +495,45 @@ export class Messaging {
     };
   }
 
-  private async startNotifications(model: { createChannel(): Promise<any> }): Promise<void> {
-    const ch = await model.createChannel();
-    ch.on("error", (e: Error) => this.log.warn(`RabbitMQ notification channel error: ${e.message}`));
-    await ch.assertExchange(NOTIFICATION_EXCHANGE, "fanout", { durable: true });
-    // Exclusive and auto-delete: this instance's own copy of every notification (no competing consumers). A fresh name on every
-    // (re)connect, because the old queue went away with the old connection.
-    const queue = `${this.o.applicationName}.contract-events.${randomUUID().replaceAll("-", "")}`;
-    await ch.assertQueue(queue, { durable: false, exclusive: true, autoDelete: true });
-    await ch.bindQueue(queue, NOTIFICATION_EXCHANGE, "");
-    const { consumerTag } = await ch.consume(queue, (msg: ConsumeMessage | null) => {
-      if (!msg) return;
-      const running = this.processNotification(msg.content);
-      this.inflight.add(running);   // stop() waits for a running handler, like any consumer
-      void running.finally(() => this.inflight.delete(running));
-    }, { noAck: true }); // best effort: nothing is redelivered
-    this.notifyChannel = ch;
-    this.notifyTag = consumerTag;
+  private async startNotifications(): Promise<void> {
+    requireCapability(this.transport, TransportCapabilities.Notifications, "Registry notifications are delivered over the broker.");
+    const t = this.transport;
+    if (!isNotificationTransport(t)) throw new StartupError(`The '${t.provider}' transport cannot receive notifications.`);
+    if (this.notifyResync || this.o.refreshOnNotification) {
+      t.onReconnect(async () => {
+        if (this.o.refreshOnNotification) await this.reconcileContracts(); // notifications may have been missed while disconnected
+        if (this.notifyResync) await this.notifyResync();
+      });
+    }
+    await t.startNotifications((body) => this.processNotification(body));
   }
 
-  private warnedOverrides = false;
-  private firstConflict: TopologyConflictError | undefined;
-  /** Set when queues could not be restored after a reconnect because of a conflict; makes isReady false until a restart. */
-  private topologyConflict: TopologyConflictError | undefined;
   private readonly schedule: RetrySchedule;
   private readonly inboxGuard: InboxGuard | undefined;
 
-  /** Declares a durable queue. A mismatch with an existing queue is a 406 from the broker, reported as TopologyConflictError; nothing is deleted or altered. */
-  private async declareQueue(ch: ConfirmChannel, name: string, queueType: topology.QueueType, args?: Record<string, unknown>, waitQueue = false): Promise<void> {
-    const merged = args ?? topology.queueArguments(queueType);
-    try {
-      await ch.assertQueue(name, { durable: true, ...(Object.keys(merged).length ? { arguments: merged } : {}) });
-    } catch (ex) {
-      if ((ex as { code?: number }).code === 406) {
-        const conflict = new TopologyConflictError(name, queueType, (ex as Error).message, waitQueue, { cause: ex });
-        this.firstConflict ??= conflict;   // remembered so startup need not depend on how the connection layer wraps the error
-        // After startup this runs on a reconnect, where nothing awaits it: say so loudly instead of leaving only generic connection warnings.
-        if (this.started) {
-          this.topologyConflict = conflict;
-          this.channel = undefined;   // the 406 closed it: fail publishes fast instead of using a dead channel
-          this.log.error(`Topology conflict while restoring queues after a reconnect: ${conflict.message}`);
-        }
-        throw conflict;
-      }
-      throw ex;
-    }
-  }
-
-  private warnUnusedQueueOverrides(): void {
-    if (this.warnedOverrides) return;
-    this.warnedOverrides = true;
-    const used = new Set([...this.cons, ...this.commandHandlers].map((c) => c.identity.name));
-    for (const k of this.o.contractQueueTypes.keys()) if (!used.has(k)) this.log.warn(`contractQueueTypes has an entry for '${k}', which this application does not consume; the default queue type applies to its queues`);
-  }
-
-  /** Declares the consumer, invalid, error and retry wait queues of one contract and returns the consumer queue name. */
-  private async declareConsumer(ch: ConfirmChannel, identity: ContractIdentity, command: boolean): Promise<string> {
-    const exchange = topology.exchangeName(identity.name);
-    // A command handler consumes its own queue, bound to nothing: it never sees events of the same contract (docs/commands.md).
-    const queue = command ? topology.commandQueueName(this.o.applicationName, identity.name) : topology.queueName(this.o.applicationName, identity.name);
-    if (!command) await ch.assertExchange(exchange, "fanout", { durable: true });
-    const queueType = this.o.contractQueueTypes.get(identity.name) ?? this.o.queueType;
-    for (const q of [queue, topology.invalidQueueName(queue), topology.errorQueueName(queue)]) await this.declareQueue(ch, q, queueType);
-    if (!command) await ch.bindQueue(queue, exchange, "");
-    // One uniform-TTL wait queue per retry delay; expiry dead-letters back to the consumer queue (docs/adr/001).
-    for (const delayMs of this.schedule.tiers()) {
-      await this.declareQueue(ch, topology.retryQueueName(queue, delayMs), "quorum", {
-        "x-queue-type": "quorum", "x-dead-letter-strategy": "at-least-once", "x-overflow": "reject-publish",
-        "x-message-ttl": delayMs, "x-dead-letter-exchange": "", "x-dead-letter-routing-key": queue }, true);
-    }
-    return queue;
-  }
-
-  private async startConsumer(ch: ConfirmChannel, identity: ContractIdentity, handler: Handler, queue: string): Promise<void> {
+  /** Adapts the consumer pipeline to the transport's handler interface (and tells a failed request's caller). */
+  private pipelineHandler(identity: ContractIdentity, handler: Handler, command: boolean) {
+    const t = this.transport;
+    if (!isConsumerTransport(t)) throw new Error("not a consumer transport");
     const pipeline = new ConsumerPipeline(
       this.store.get(identity)!, handler, this.o.maxConsumerAttempts, this.o.discardOnFailure,
-      (level, msg) => this.log[level](msg), this.inboxGuard, queue, this.acceptedFor(identity), this.o.tracing,
+      (level, msg) => this.log[level](msg), this.inboxGuard, t.consumerName(identity, command), this.acceptedFor(identity), this.o.tracing,
     );
-    const { consumerTag } = await ch.consume(queue, (msg) => {
-      if (!msg) return;
-      const p = this.process(ch, msg, pipeline, queue).finally(() => this.inflight.delete(p));
-      this.inflight.add(p);
-    });
-    this.consumerTags.push(consumerTag);
-  }
-
-  private async process(ch: ConfirmChannel, msg: ConsumeMessage, pipeline: ConsumerPipeline, queue: string): Promise<void> {
-    const headers = normalizeHeaders(msg.properties.headers);
-    const result = await pipeline.handle(msg.content, headers);
-    let failureCode: string | undefined;   // set when a request reached its final failure: the caller is told after the settle
-    try {
-      switch (result.disposition) {
-        case "ack":
-          ch.ack(msg);
-          break;
-        case "invalid":
-          await this.republish(ch, topology.invalidQueueName(queue), queue, msg, {
-            [H.invalidReason]: result.reason ?? "invalid message",
-            [H.invalidErrors]: JSON.stringify(result.errors.map((e) => ({ path: e.path, message: e.message }))),
-            [H.invalidTimestamp]: utcNow(),
-            [H.invalidConsumer]: this.o.applicationName,
-          });
-          ch.ack(msg);
-          failureCode = "invalid-request";
-          break;
-        case "retry":
-        {
-          const failed = readRetryCount(headers) + 1;
-          const delayMs = this.schedule.delayMs(failed);
-          await this.republish(ch, delayMs === 0 ? queue : topology.retryQueueName(queue, delayMs), queue, msg, {
-            [H.retryCount]: String(failed),
-            [H.retryReason]: result.reason ?? "consumer failed",
-            [H.retryTimestamp]: utcNow(),
-          });
-        }
-          ch.ack(msg);
-          break;
-        case "defer": {
-          // Look again later without spending an attempt: same x-retry-count, parked in a wait queue.
-          const delayMs = this.schedule.delayMs(Math.max(1, readRetryCount(headers)));
-          const parked = delayMs > 0 && this.schedule.tiers().includes(delayMs);
-          if (!parked) await new Promise((r) => setTimeout(r, 1000)); // no wait queue to use: pause here instead
-          await this.republish(ch, parked ? topology.retryQueueName(queue, delayMs) : queue, queue, msg, { [H.retryReason]: result.reason ?? "deferred" });
-          ch.ack(msg);
-          break;
-        }
-        case "fault":
-          await this.republish(ch, topology.errorQueueName(queue), queue, msg, {
-            [H.errorReason]: result.reason ?? "consumer failed",
-            [H.errorTimestamp]: utcNow(),
-            [H.errorConsumer]: this.o.applicationName,
-          });
-          ch.ack(msg);
-          failureCode = "handler-failed";
-          break;
-        case "discard":
-          ch.reject(msg, false);
-          failureCode = "handler-failed";
-          break;
-      }
-    } catch (ex) {
-      // Never lose a message: give it back to the broker. If the channel is gone the broker redelivers anyway.
-      this.log.error(`Could not settle message; requeueing: ${(ex as Error).message}`);
-      await new Promise((r) => setTimeout(r, 1000)); // avoid a hot redelivery loop when the retry/error queue is broken
-      try {
-        ch.nack(msg, false, true);
-      } catch {
-        /* channel closed */
-      }
-      return;
-    }
-    if (failureCode !== undefined && headers[H.messageKind] === "request") await this.replyFailure(headers, failureCode);
-  }
-
-  /**
-   * Confirmed, mandatory copy via the default exchange: a missing target queue fails (the original is requeued), never drops.
-   * The broker's own x-death bookkeeping is dropped; x-retry-* replaces it.
-   */
-  private republish(ch: ConfirmChannel, queue: string, originalQueue: string, original: ConsumeMessage, extra: Record<string, string>): Promise<void> {
-    const p = original.properties;
-    const headers: Record<string, unknown> = { ...p.headers };
-    for (const k of Object.keys(headers)) if (k === "x-death" || k.startsWith("x-first-death-")) delete headers[k];
-    Object.assign(headers, { [H.originalQueue]: originalQueue }, extra);
-    const transferId = randomUUID();   // returns carry the properties back; correlate per transfer, not by the optional message id
-    return new Promise<void>((resolve, reject) => {
-      ch.sendToQueue(
-        queue, original.content,
-        { contentType: p.contentType, messageId: p.messageId, correlationId: transferId, persistent: true, mandatory: true, headers },
-        (err) => {
-          if (err) return reject(err);
-          if (this.returned.delete(transferId)) return reject(new Error(`queue '${queue}' does not exist (message returned)`));
-          resolve();
-        },
-      );
-    });
+    return {
+      handle: (m: InboundTransportMessage) => pipeline.handle(m.body, m.headers),
+      notifyFailure: async (m: InboundTransportMessage, result: InboundResult) => {
+        if (m.headers[H.messageKind] !== "request") return;
+        await this.replyFailure(m.headers, result.disposition === "invalid" ? "invalid-request" : "handler-failed");
+      },
+    };
   }
 
   private async closeTransport(): Promise<void> {
-    this.connected = false;
     this.started = false;
     for (const p of [...this.pending.values()])   // nobody can answer any more: fail the callers instead of leaving them to time out
       p.reject(new TransportUnavailableError("Messaging stopped, or the broker connection was closed, while waiting for a response."));
     this.pending.clear();
-    this.replyQueue = undefined;
-    const c = this.connection;
-    this.connection = undefined;
-    this.channel = undefined;
-    this.topologyConflict = undefined;
-    try {
-      await c?.close();
-    } catch {
-      /* already closed */
-    }
+    await this.transport.stop();
   }
 
   /** Stop taking deliveries, let in-flight handlers finish (bounded), then close. */
@@ -731,24 +541,7 @@ export class Messaging {
     this.stopping = true;
     if (this.refreshTimer) clearInterval(this.refreshTimer);
     this.refreshTimer = undefined;
-    if (this.notifyChannel && this.notifyTag) await this.notifyChannel.cancel(this.notifyTag).catch(() => undefined);
-    const ch = this.channel;
-    for (const tag of this.consumerTags.splice(0)) {
-      try {
-        await ch?.cancel(tag);
-      } catch {
-        /* connection already down */
-      }
-    }
-    if (this.inflight.size) {
-      let timer: NodeJS.Timeout | undefined;
-      const timedOut = await Promise.race([
-        Promise.allSettled([...this.inflight]).then(() => false),
-        new Promise<boolean>((r) => (timer = setTimeout(() => r(true), this.o.shutdownTimeoutMs))),
-      ]);
-      clearTimeout(timer);
-      if (timedOut) this.log.warn(`Shutdown timeout: ${this.inflight.size} in-flight handler(s) abandoned; their messages are redelivered`);
-    }
+    if (isConsumerTransport(this.transport)) await this.transport.stopConsuming();   // in-flight handlers finish, bounded by shutdownTimeoutMs
     await this.closeTransport();
     this.stopping = false;
     this.log.info("Messaging runtime stopped");
@@ -759,12 +552,11 @@ export class Messaging {
   async publish(
     contractName: string, payload: unknown, opts: { correlationId?: string; causationId?: string; signal?: AbortSignal } = {},
   ): Promise<string> {
-    const ch = this.channel;
-    if (!this.isReady || !ch) throw new TransportUnavailableError("Cannot publish: messaging is not ready (not started, or the broker connection is down).");
+    if (!this.isReady) throw new TransportUnavailableError("Cannot publish: messaging is not ready (not started, or the broker connection is down).");
     const identity = this.pubs.get(contractName);
     if (!identity) throw new Error(`${contractName} is not declared for publishing. Call publishes('${contractName}:<version>').`);
     return telemetry.withPublishSpan(this.o.tracing, identity, topology.exchangeName(identity.name), (span) =>
-      this.publishNow(ch, identity, payload, opts, span));
+      this.publishNow(identity, payload, opts, span));
   }
 
   /**
@@ -777,12 +569,11 @@ export class Messaging {
   ): Promise<string> {
     if (!topology.validEndpoint(endpoint))
       throw new Error(`'${String(endpoint)}' is not a valid endpoint name: use 1-128 ASCII letters, digits, '.', '_' or '-', starting with a letter or digit.`);
-    const ch = this.channel;
-    if (!this.isReady || !ch) throw new TransportUnavailableError("Cannot send: messaging is not ready (not started, or the broker connection is down).");
+    if (!this.isReady) throw new TransportUnavailableError("Cannot send: messaging is not ready (not started, or the broker connection is down).");
     const identity = this.sendsMap.get(contractName);
     if (!identity) throw new Error(`${contractName} is not declared for sending. Call sends('${contractName}:<version>').`);
     return telemetry.withPublishSpan(this.o.tracing, identity, topology.commandQueueName(endpoint, identity.name), (span) =>
-      this.publishNow(ch, identity, payload, opts, span, endpoint), true);
+      this.publishNow(identity, payload, opts, span, endpoint), true);
   }
 
   // -- request / response (docs/request-response.md) ------------------------------------------------------
@@ -804,8 +595,9 @@ export class Messaging {
     if (!(timeoutMs > 0 && timeoutMs <= 3_600_000)) throw new Error("timeoutMs must be greater than 0 and at most 3600000");
     const pair = this.requestsMap.get(contractName);
     if (!pair) throw new Error(`${contractName} is not declared as a request. Call requests('${contractName}:<version>', '<response>:<version>').`);
-    const ch = this.channel;
-    if (!this.isReady || !ch || !this.replyQueue) throw new TransportUnavailableError("Cannot request: messaging is not ready (not started, or the broker connection is down).");
+    const rt = this.requestTransport();
+    const replyAddress = rt.replyAddress;
+    if (!this.isReady || !replyAddress) throw new TransportUnavailableError("Cannot request: messaging is not ready (not started, or the broker connection is down).");
     const identity = pair.request;
     const messageId = randomUUID();
     const deadline = Date.now() + timeoutMs;
@@ -816,10 +608,10 @@ export class Messaging {
     let onAbort: (() => void) | undefined;
     try {
       const headers = {
-        [H.messageKind]: "request", [H.replyTo]: this.replyQueue, [H.expiresAt]: new Date(deadline).toISOString(),
+        [H.messageKind]: "request", [H.replyTo]: replyAddress, [H.expiresAt]: new Date(deadline).toISOString(),
       };
       await telemetry.withPublishSpan(this.o.tracing, identity, topology.commandQueueName(endpoint, identity.name), (span) =>
-        this.publishNow(ch, identity, payload, opts, span, endpoint, { messageId, headers, expirationMs: timeoutMs }), true);
+        this.publishNow(identity, payload, opts, span, endpoint, { messageId, headers, ttlMs: timeoutMs }), true);
       return await new Promise<unknown>((resolve, reject) => {
         timer = setTimeout(() => reject(new RequestTimeoutError(
           `No response for ${identity} from endpoint '${endpoint}' within ${timeoutMs / 1000}s. The request may still be processed.`,
@@ -838,16 +630,8 @@ export class Messaging {
     }
   }
 
-  private async startReplyConsumer(ch: ConfirmChannel): Promise<void> {
-    // A fresh name on every (re)connect: the old queue went away with the old connection.
-    const name = topology.replyQueueName(this.o.applicationName, randomUUID().replaceAll("-", ""));
-    await ch.assertQueue(name, { durable: false, exclusive: true, autoDelete: true });
-    await ch.consume(name, (msg) => { if (msg) this.onReply(msg); }, { noAck: true });
-    this.replyQueue = name;
-  }
-
-  private onReply(msg: ConsumeMessage): void {
-    const headers = normalizeHeaders(msg.properties.headers);
+  private onReply(msg: InboundTransportMessage): void {
+    const headers = msg.headers;
     const requestId = (headers[H.inReplyTo] ?? "").toLowerCase();
     const entry = this.pending.get(requestId);
     if (!entry) {
@@ -856,7 +640,7 @@ export class Messaging {
     }
     this.pending.delete(requestId);   // the first reply wins; a duplicate finds nothing
     try {
-      entry.resolve(this.readReply(entry.expected, headers, msg.content));
+      entry.resolve(this.readReply(entry.expected, headers, msg.body));
     } catch (ex) {
       entry.reject(ex);
     }
@@ -890,7 +674,7 @@ export class Messaging {
   private responder(resp: ContractIdentity, handler: (ctx: MessageContext) => unknown): Handler {
     return async (ctx) => {
       const replyTo = ctx.headers[H.replyTo];
-      if (ctx.headers[H.messageKind] !== "request" || !topology.validReplyAddress(replyTo))
+      if (ctx.headers[H.messageKind] !== "request" || !this.requestTransport().isValidReplyAddress(replyTo))
         throw new InvalidMessageError("A request handler received a message without a valid reply address (sent with send() instead of request()?).");
       if (expired(ctx.headers[H.expiresAt])) {
         this.log.warn(`Skipped request ${ctx.messageId}: its caller stopped waiting (or caller and responder clocks differ by more than ${CLOCK_TOLERANCE_MS / 1000}s)`);
@@ -919,7 +703,7 @@ export class Messaging {
   /** Tell the caller its request ended in the invalid / error queue. Best effort: the request is already settled. */
   private async replyFailure(headers: Record<string, string>, code: string): Promise<void> {
     const replyTo = headers[H.replyTo], requestId = headers[H.messageId];
-    if (!topology.validReplyAddress(replyTo) || !requestId) return;
+    if (!hasCapability(this.transport, TransportCapabilities.RequestReply) || !this.requestTransport().isValidReplyAddress(replyTo) || !requestId) return;
     const text = code === "invalid-request" ? "The request did not satisfy its contract." : "The request could not be processed.";
     try {
       await this.publishReply(replyTo, requestId, headers[H.correlationId] || requestId.toLowerCase(), undefined, { code, message: text });
@@ -930,8 +714,6 @@ export class Messaging {
 
   /** Non-persistent, mandatory, to the default exchange: a returned reply means the caller is gone and there is nobody to tell. */
   private async publishReply(replyTo: string, requestId: string, correlation: string, response: ContractIdentity | undefined, payload: unknown): Promise<void> {
-    const ch = this.channel;
-    if (!ch) throw new TransportUnavailableError("Cannot reply: the broker channel is closed (recovering).");
     const messageId = randomUUID();
     requestId = requestId.toLowerCase();
     const name = response ? response.name : ERROR_RESPONSE_TYPE, version = response ? response.version : "1.0";
@@ -945,29 +727,15 @@ export class Messaging {
       [H.messageKind]: "response", [H.inReplyTo]: requestId, [H.replyStatus]: response ? "ok" : "error",
     };
     telemetry.inject(this.o.tracing, headers);
-    const transferId = randomUUID();
-    let timer: NodeJS.Timeout | undefined;
-    try {
-      await new Promise<void>((resolve, reject) => {
-        timer = setTimeout(() => reject(new Error(`RabbitMQ did not confirm the response within ${this.o.confirmTimeoutMs / 1000}s`)), this.o.confirmTimeoutMs);
-        try {
-          ch.publish("", replyTo, Buffer.from(JSON.stringify(envelope), "utf8"),
-            { contentType: "application/json", messageId, correlationId: transferId, persistent: false, mandatory: true, headers },
-            (err) => (err ? reject(err) : resolve()));
-        } catch (ex) {
-          reject(new TransportUnavailableError(`Cannot reply: ${(ex as Error).message}`, { cause: ex }));
-        }
-      });
-    } finally {
-      clearTimeout(timer);
-      if (this.returned.delete(transferId)) this.log.info(`Dropped the response to request ${requestId}: its caller's reply queue no longer exists`);
-    }
+    await this.requestTransport().publishReply(replyTo, {
+      contract: response ?? new ContractIdentity(ERROR_RESPONSE_TYPE, "1.0"), body: Buffer.from(JSON.stringify(envelope), "utf8"), headers, persistent: false,
+    });
   }
 
   private async publishNow(
-    ch: ConfirmChannel, identity: ContractIdentity, payload: unknown,
+    identity: ContractIdentity, payload: unknown,
     opts: { correlationId?: string; causationId?: string; signal?: AbortSignal }, span: Parameters<typeof telemetry.describePublish>[0],
-    endpoint?: string, extra: { messageId?: string; headers?: Record<string, string>; expirationMs?: number } = {},
+    endpoint?: string, extra: { messageId?: string; headers?: Record<string, string>; ttlMs?: number } = {},
   ): Promise<string> {
     // Validate exactly the JSON that will be sent.
     const payloadJson = JSON.stringify(payload);
@@ -1001,64 +769,10 @@ export class Messaging {
     telemetry.inject(this.o.tracing, headers);
 
     opts.signal?.throwIfAborted();   // aborted before the send: nothing was sent
-    // A command goes to the default exchange, which routes by queue name; mandatory makes a missing queue come back.
-    const mandatory = this.o.failOnUnroutable || endpoint !== undefined;
-    const exchange = endpoint !== undefined ? "" : topology.exchangeName(identity.name);
-    const routingKey = endpoint !== undefined ? topology.commandQueueName(endpoint, identity.name) : "";
-    const content = Buffer.from(JSON.stringify(envelope), "utf8");
-    const transferId = randomUUID();
-    const props = {
-      contentType: "application/json", messageId, correlationId: transferId, persistent: true, headers, mandatory,
-      ...(extra.expirationMs !== undefined ? { expiration: String(Math.ceil(extra.expirationMs)) } : {}),
-    };
-
-    let returnedByBroker = false;
-    let timer: NodeJS.Timeout | undefined;
-    let onAbort: (() => void) | undefined;
-    try {
-      await new Promise<void>((resolve, reject) => {
-        try {
-          // Throws synchronously if the channel is closed: nothing was sent.
-          ch.publish(exchange, routingKey, content, props, (err) => (err ? reject(err) : resolve()));
-        } catch (ex) {
-          reject(new TransportUnavailableError(`Cannot publish: ${(ex as Error).message}; the message was not sent.`, { cause: ex }));
-          return;
-        }
-        // From here the message is on the wire: a timeout, a lost connection or an abort leaves the outcome unknown.
-        timer = setTimeout(() => reject(new PublishOutcomeUnknownError(
-          `RabbitMQ did not confirm the message for ${identity} within ${this.o.confirmTimeoutMs / 1000}s. It may or may not have been accepted.`,
-        )), this.o.confirmTimeoutMs);
-        if (opts.signal) {
-          onAbort = () => reject(opts.signal!.reason);
-          opts.signal.addEventListener("abort", onAbort, { once: true });
-        }
-      });
-    } catch (ex) {
-      if (ex instanceof TransportUnavailableError) throw ex;
-      if (opts.signal?.aborted && ex === opts.signal.reason) throw ex;
-      // amqplib's confirm callback is invoked with an error for a nack and for a channel that closed first.
-      if (/nack/i.test((ex as Error)?.message ?? "")) {
-        throw new PublishRejectedError(`RabbitMQ rejected the message for ${identity} (negative acknowledgement).`, { cause: ex });
-      }
-      throw new PublishOutcomeUnknownError(
-        `The broker connection failed before the message for ${identity} was confirmed: ${(ex as Error)?.message}. It may or may not have been accepted.`,
-        { cause: ex },
-      );
-    } finally {
-      clearTimeout(timer);
-      if (onAbort) opts.signal?.removeEventListener("abort", onAbort);
-      // A basic.return followed by a timeout, nack or cancel must not leave its entry behind.
-      returnedByBroker = mandatory && this.returned.delete(transferId);
-    }
-    if (returnedByBroker) {
-      if (endpoint !== undefined)
-        throw new EndpointNotFoundError(
-          endpoint, `RabbitMQ returned the command for ${identity}: endpoint '${endpoint}' does not exist (no worker of it has ever started), so it was not delivered.`,
-        );
-      throw new UnroutableMessageError(
-        `RabbitMQ accepted the message for ${identity} but no queue is bound to its exchange (nobody is subscribed), so it was dropped.`,
-      );
-    }
+    await this.transport.publish({
+      contract: identity, body: Buffer.from(JSON.stringify(envelope), "utf8"), headers,
+      ...(endpoint !== undefined ? { endpoint } : {}), ...(extra.ttlMs !== undefined ? { ttlMs: extra.ttlMs } : {}),
+    }, opts.signal ? { signal: opts.signal } : {});
     this.log.info(`${endpoint !== undefined ? `Sent command to ${endpoint}:` : "Published"} message ${messageId} for contract ${identity}`);
     return messageId;
   }
