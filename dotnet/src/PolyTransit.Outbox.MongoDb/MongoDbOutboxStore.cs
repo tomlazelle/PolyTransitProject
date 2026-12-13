@@ -157,7 +157,10 @@ public sealed class MongoDbOutboxStore : IOutboxStore
         var options = new FindOneAndUpdateOptions<BsonDocument> { Sort = Builders<BsonDocument>.Sort.Ascending("createdAt").Ascending("_id"), ReturnDocument = ReturnDocument.After };
         while (rows.Count < batchSize)
         {
-            var doc = await Rows().FindOneAndUpdateAsync(new BsonDocumentFilterDefinition<BsonDocument>(filter), update, options, cancellationToken);
+            // A row this call already claimed is never taken again, even if a stalled call outlives a short lease.
+            var pass = filter.DeepClone().AsBsonDocument;
+            if (rows.Count > 0) pass["_id"] = new BsonDocument("$nin", new BsonArray(rows.Select(r => r.MessageId.ToString("D"))));
+            var doc = await Rows().FindOneAndUpdateAsync(new BsonDocumentFilterDefinition<BsonDocument>(pass), update, options, cancellationToken);
             if (doc is null) break;
             var headers = doc["headers"].AsBsonDocument.ToDictionary(e => e.Name, e => e.Value.AsString);
             rows.Add(new OutboxEntry(
