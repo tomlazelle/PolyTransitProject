@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"math/rand/v2"
 	"sort"
 	"strings"
@@ -23,7 +22,11 @@ const maxWaitDelay = 24 * 24 * time.Hour
 type Config struct {
 	ApplicationName string
 	RegistryURL     string
-	AMQPURL         string
+	// AMQPURL builds the RabbitMQ transport; set it or Transport, not both.
+	AMQPURL string
+	// Transport is any other transport adapter (docs/transports.md). The RabbitMQ options below (Prefetch, QueueType,
+	// ContractQueueTypes, ConfirmTimeout, FailOnUnroutable) belong to the RabbitMQ adapter and cannot be combined with it.
+	Transport Transport
 
 	// RegistryToken is a static bearer token; RegistryTokenFunc, when set, is asked before every request and wins.
 	RegistryToken     string
@@ -53,18 +56,13 @@ type consumerDecl struct {
 	command bool
 }
 
-type declaredConsumer struct {
-	decl  consumerDecl
-	queue string
-	pipe  *ConsumerPipeline
-}
-
 // Messaging is one application's connection to the framework.
 type Messaging struct {
-	cfg      Config
-	log      *slog.Logger
-	tel      telemetry
-	schedule *RetrySchedule
+	cfg       Config
+	transport Transport
+	log       *slog.Logger
+	tel       telemetry
+	schedule  *RetrySchedule
 
 	publishes  map[string]ContractIdentity
 	sends      map[string]ContractIdentity
@@ -72,26 +70,17 @@ type Messaging struct {
 	requests   map[string][2]ContractIdentity
 	responders map[string]ContractIdentity
 
-	store    map[ContractIdentity]*Contract
-	declared []*declaredConsumer
+	store map[ContractIdentity]*Contract
 	// strict holds every contract declared WITHOUT Unvalidated(): these are loaded from the registry and enforced.
 	strict map[ContractIdentity]bool
 
-	mu      sync.RWMutex
-	sess    *session
-	ready   bool
-	started bool
-
-	runCtx      context.Context
-	runCancel   context.CancelFunc
+	mu          sync.RWMutex
+	started     bool
 	cancelStart context.CancelFunc
 	stopping    chan struct{}
-	superDone   chan struct{}
-	track       *inflightTracker
 
-	replyQueue string
-	pendingMu  sync.Mutex
-	pending    map[string]*pendingRequest
+	pendingMu sync.Mutex
+	pending   map[string]*pendingRequest
 }
 
 // New validates the configuration.
@@ -99,28 +88,32 @@ func New(cfg Config) (*Messaging, error) {
 	if strings.TrimSpace(cfg.ApplicationName) == "" {
 		return nil, errors.New("ApplicationName is required")
 	}
-	if cfg.AMQPURL == "" {
-		return nil, errors.New("AMQPURL is required")
-	}
-	if cfg.Prefetch == 0 {
-		cfg.Prefetch = 16
-	}
-	if !validPrefetch(cfg.Prefetch) {
-		return nil, fmt.Errorf("prefetch must be an integer from 1 to 65535, not %d", cfg.Prefetch)
-	}
-	if cfg.QueueType == "" {
-		cfg.QueueType = "classic"
-	}
-	if !validQueueType(cfg.QueueType) {
-		return nil, fmt.Errorf("QueueType %q is not supported; use 'classic' or 'quorum'", cfg.QueueType)
-	}
-	for contract, t := range cfg.ContractQueueTypes {
-		if !validQueueType(t) {
-			return nil, fmt.Errorf("ContractQueueTypes[%q] %q is not supported; use 'classic' or 'quorum'", contract, t)
+	var transport Transport
+	if cfg.Transport != nil {
+		if cfg.AMQPURL != "" {
+			return nil, errors.New("set AMQPURL or Transport, not both")
 		}
-		if contract != strings.ToLower(contract) {
-			return nil, fmt.Errorf("ContractQueueTypes key %q must be the lower-case contract name", contract)
+		if cfg.Prefetch != 0 || cfg.QueueType != "" || len(cfg.ContractQueueTypes) > 0 || cfg.ConfirmTimeout != 0 || cfg.FailOnUnroutable {
+			return nil, errors.New("Prefetch, QueueType, ContractQueueTypes, ConfirmTimeout and FailOnUnroutable configure the RabbitMQ adapter; set them on the transport you pass, not on Config")
 		}
+		if n, ok := cfg.Transport.(interface{ ApplicationName() string }); ok && n.ApplicationName() != "" && n.ApplicationName() != cfg.ApplicationName {
+			return nil, fmt.Errorf("the transport serves application %q but Config.ApplicationName is %q", n.ApplicationName(), cfg.ApplicationName)
+		}
+		transport = cfg.Transport
+	} else {
+		if cfg.AMQPURL == "" {
+			return nil, errors.New("a transport is required: set AMQPURL (RabbitMQ) or Transport")
+		}
+		// The RabbitMQ options (queue policy, confirms, unroutable detection) are the adapter's; it validates them (docs/topology.md).
+		logger := cfg.Logger
+		rt, err := NewRabbitMQTransport(RabbitMQConfig{
+			ApplicationName: cfg.ApplicationName, URL: cfg.AMQPURL, Prefetch: cfg.Prefetch, QueueType: cfg.QueueType, ContractQueueTypes: cfg.ContractQueueTypes,
+			ConfirmTimeout: cfg.ConfirmTimeout, ShutdownTimeout: cfg.ShutdownTimeout, FailOnUnroutable: cfg.FailOnUnroutable, Logger: logger,
+		})
+		if err != nil {
+			return nil, err
+		}
+		transport = rt
 	}
 	if cfg.MaxConsumerAttempts == 0 {
 		cfg.MaxConsumerAttempts = 5
@@ -128,10 +121,6 @@ func New(cfg Config) (*Messaging, error) {
 	if cfg.ShutdownTimeout == 0 {
 		cfg.ShutdownTimeout = 30 * time.Second
 	}
-	if cfg.ConfirmTimeout == 0 {
-		cfg.ConfirmTimeout = 30 * time.Second
-	}
-	cfg.ContractQueueTypes = maps.Clone(cfg.ContractQueueTypes)
 	retry := DefaultRetry()
 	if cfg.Retry != nil {
 		retry = *cfg.Retry
@@ -154,7 +143,7 @@ func New(cfg Config) (*Messaging, error) {
 		logger = slog.Default()
 	}
 	return &Messaging{
-		cfg: cfg, log: logger, schedule: schedule,
+		cfg: cfg, transport: transport, log: logger, schedule: schedule,
 		tel:       telemetry{enabled: !cfg.DisableTracing, provider: cfg.TracerProvider},
 		publishes: map[string]ContractIdentity{}, sends: map[string]ContractIdentity{},
 		requests: map[string][2]ContractIdentity{}, responders: map[string]ContractIdentity{},
@@ -221,6 +210,9 @@ func (m *Messaging) Publishes(contract string, opts ...DeclOption) error {
 	if err := m.checkNotStarted(); err != nil {
 		return err
 	}
+	if err := requireCapability(m.transport, CapEvents, "Publishing events needs publish/subscribe delivery."); err != nil {
+		return err
+	}
 	if existing, ok := m.publishes[id.Name]; ok && existing != id {
 		return fmt.Errorf("%s is already registered for publishing as version %s", id.Name, existing.Version)
 	}
@@ -241,6 +233,9 @@ func (m *Messaging) Consumes(contract string, handler Handler, opts ...DeclOptio
 	if err := m.checkNotStarted(); err != nil {
 		return err
 	}
+	if err := m.requireConsumer(CapEvents | CapConsuming); err != nil {
+		return err
+	}
 	if m.consumes(id.Name) {
 		return fmt.Errorf("%s already has a consumer or command handler in this application", id.Name)
 	}
@@ -258,6 +253,9 @@ func (m *Messaging) Sends(contract string, opts ...DeclOption) error {
 		return err
 	}
 	if err := m.checkNotStarted(); err != nil {
+		return err
+	}
+	if err := requireCapability(m.transport, CapCommands, "Commands need point-to-point delivery to a named endpoint."); err != nil {
 		return err
 	}
 	if existing, ok := m.sends[id.Name]; ok && existing != id {
@@ -282,6 +280,9 @@ func (m *Messaging) handles(contract string, handler Handler, opts []DeclOption)
 		return err
 	}
 	if err := m.checkNotStarted(); err != nil {
+		return err
+	}
+	if err := m.requireConsumer(CapCommands | CapConsuming); err != nil {
 		return err
 	}
 	if !ValidEndpoint(m.cfg.ApplicationName) {
@@ -310,8 +311,12 @@ func (m *Messaging) Requests(requestContract, responseContract string, opts ...D
 	if err := m.checkNotStarted(); err != nil {
 		return err
 	}
-	if !validReplyAddress(replyQueueName(m.cfg.ApplicationName, strings.Repeat("0", 32))) {
-		return fmt.Errorf("ApplicationName %q cannot own a reply queue: it must be a valid endpoint name", m.cfg.ApplicationName)
+	rt, err := m.requestTransport()
+	if err != nil {
+		return err
+	}
+	if err := rt.ValidateReplyOwner(m.cfg.ApplicationName); err != nil {
+		return err
 	}
 	if req.Name == resp.Name {
 		return errors.New("a request and its response must be different contracts")
@@ -343,6 +348,9 @@ func (m *Messaging) Responds(requestContract, responseContract string, handler R
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if _, err := m.requestTransport(); err != nil {
+		return err
+	}
 	if err := m.handles(requestContract, m.responder(resp, handler), opts); err != nil {
 		return err
 	}
@@ -380,7 +388,47 @@ func (m *Messaging) wanted() []ContractIdentity {
 func (m *Messaging) IsReady() bool {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	return m.ready && m.sess != nil && !m.sess.conn.IsClosed() && !m.sess.isBroken()
+	return m.started && m.transport.IsReady()
+}
+
+// requireConsumer checks the capability flags and that the transport implements ConsumerTransport.
+func (m *Messaging) requireConsumer(c Capabilities) error {
+	for bit := Capabilities(1); bit != 0 && bit <= CapDelayedDelivery; bit <<= 1 {
+		if c&bit != 0 {
+			if err := requireCapability(m.transport, bit, "Consuming needs a consumer-capable transport."); err != nil {
+				return err
+			}
+		}
+	}
+	if _, ok := m.transport.(ConsumerTransport); !ok {
+		return &UnsupportedCapabilityError{Provider: m.transport.Provider(), Capability: CapConsuming, Detail: "The transport does not implement ConsumerTransport."}
+	}
+	return nil
+}
+
+// Transport is the transport in use (the RabbitMQ adapter when AMQPURL was given).
+func (m *Messaging) Transport() Transport { return m.transport }
+
+func (m *Messaging) requestTransport() (RequestTransport, error) {
+	if err := requireCapability(m.transport, CapRequestReply, "Request/response needs a reply address on the broker."); err != nil {
+		return nil, err
+	}
+	rt, ok := m.transport.(RequestTransport)
+	if !ok {
+		return nil, fmt.Errorf("the '%s' transport declares request/reply but does not implement RequestTransport", m.transport.Provider())
+	}
+	return rt, nil
+}
+
+// readyCheck returns an error unless started and the transport is up.
+func (m *Messaging) readyCheck() error {
+	m.mu.RLock()
+	started := m.started
+	m.mu.RUnlock()
+	if !started || !m.transport.IsReady() {
+		return fmt.Errorf("%w: messaging is not ready (not started, or the broker connection is down): %w", ErrNotReady, ErrTransportUnavailable)
+	}
+	return nil
 }
 
 // -- lifecycle ---------------------------------------------------------------------------------------------------------------
@@ -395,10 +443,7 @@ func (m *Messaging) Start(ctx context.Context) error {
 		return errors.New("already started")
 	}
 	m.started = true
-	m.runCtx, m.runCancel = context.WithCancel(context.Background())
 	m.stopping = make(chan struct{})
-	m.superDone = nil
-	m.track = newTracker()
 	startCtx, cancelStart := context.WithCancel(ctx)
 	m.cancelStart = cancelStart
 	stopping := m.stopping
@@ -406,14 +451,10 @@ func (m *Messaging) Start(ctx context.Context) error {
 	defer cancelStart()
 
 	abort := func(err error) error {
-		m.closeTransport()
+		m.failPending(fmt.Errorf("%w: messaging stopped, or the broker connection was closed, while waiting for a response", ErrTransportUnavailable))
 		m.mu.Lock()
-		stopped := !m.started // Stop got there first and already cleaned up
 		m.started = false
 		m.mu.Unlock()
-		if !stopped {
-			m.runCancel()
-		}
 		return err
 	}
 
@@ -430,7 +471,6 @@ func (m *Messaging) Start(ctx context.Context) error {
 		}
 		wait := time.Duration(float64(min(delay, 10*time.Second)) * (0.5 + rand.Float64()))
 		m.log.Warn("startup dependency unavailable; retrying", "error", err.Error(), "in", wait.String())
-		m.closeTransport()
 		select {
 		case <-time.After(wait):
 		case <-startCtx.Done():
@@ -444,35 +484,22 @@ func (m *Messaging) Start(ctx context.Context) error {
 	m.mu.Lock()
 	if !m.started { // Stop ran while the last attempt was connecting
 		m.mu.Unlock()
-		m.closeTransport()
+		_ = m.transport.Stop(ctx)
 		return errors.New("stopped while starting")
 	}
-	m.superDone = make(chan struct{})
 	m.mu.Unlock()
-	go m.supervise()
-	m.warnUnusedQueueOverrides()
 	m.log.Info("messaging runtime ready", "contracts", len(m.store))
 	return nil
-}
-
-func (m *Messaging) warnUnusedQueueOverrides() {
-	used := map[string]bool{}
-	for _, c := range m.consumers {
-		used[c.id.Name] = true
-	}
-	for contract := range m.cfg.ContractQueueTypes {
-		if !used[contract] {
-			m.log.Warn("ContractQueueTypes has an entry for a contract this application does not consume; the default queue type applies to its queues", "contract", contract)
-		}
-	}
 }
 
 func (m *Messaging) startOnce(ctx context.Context) error {
 	if err := m.loadContracts(ctx); err != nil {
 		return err
 	}
-	m.buildConsumers()
-	return m.connectAndServe(ctx)
+	if err := m.configureTransport(); err != nil {
+		return err
+	}
+	return m.transport.Start(ctx)
 }
 
 func (m *Messaging) loadContracts(ctx context.Context) error {
@@ -526,17 +553,55 @@ func (m *Messaging) tokenFunc() TokenFunc {
 	return nil
 }
 
-func (m *Messaging) buildConsumers() {
-	m.declared = m.declared[:0]
-	for _, c := range m.consumers {
-		queue := queueName(m.cfg.ApplicationName, c.id.Name)
-		if c.command {
-			queue = CommandQueueName(m.cfg.ApplicationName, c.id.Name)
-		}
-		pipe := NewConsumerPipeline(m.store[c.id], c.handler, m.cfg.MaxConsumerAttempts, m.cfg.DiscardOnFailure)
-		pipe.Queue, pipe.telemetry, pipe.log = queue, m.tel, m.log
-		m.declared = append(m.declared, &declaredConsumer{decl: c, queue: queue, pipe: pipe})
+// pipelineHandler adapts a consumer pipeline to the transport's handler interface and tells a failed request's caller.
+type pipelineHandler struct {
+	pipe *ConsumerPipeline
+	m    *Messaging
+}
+
+func (h pipelineHandler) Handle(ctx context.Context, msg InboundMessage) InboundResult {
+	return h.pipe.Handle(ctx, msg.Body, msg.Headers)
+}
+
+func (h pipelineHandler) NotifyFailure(ctx context.Context, msg InboundMessage, result InboundResult) {
+	if msg.Headers[hMessageKind] != "request" {
+		return
 	}
+	code := "handler-failed"
+	if result.Disposition == DispositionInvalid {
+		code = "invalid-request"
+	}
+	h.m.replyFailure(ctx, msg.Headers, code)
+}
+
+// configureTransport builds the consumer pipelines and hands the transport everything it needs before Start.
+func (m *Messaging) configureTransport() error {
+	for _, id := range m.publishes {
+		m.transport.DeclarePublisher(id)
+	}
+	if len(m.consumers) > 0 {
+		ct, ok := m.transport.(ConsumerTransport)
+		if !ok {
+			return &StartupError{Message: fmt.Sprintf("the '%s' transport cannot consume", m.transport.Provider())}
+		}
+		endpoints := make([]ConsumerEndpoint, 0, len(m.consumers))
+		for _, c := range m.consumers {
+			pipe := NewConsumerPipeline(m.store[c.id], c.handler, m.cfg.MaxConsumerAttempts, m.cfg.DiscardOnFailure)
+			pipe.Queue, pipe.telemetry, pipe.log = ct.ConsumerName(c.id, c.command), m.tel, m.log
+			endpoints = append(endpoints, ConsumerEndpoint{Contract: c.id, Command: c.command, Handler: pipelineHandler{pipe, m}})
+		}
+		ct.Consume(endpoints, ConsumeSettings{Retry: m.schedule, ShutdownTimeout: m.cfg.ShutdownTimeout})
+	}
+	if len(m.requests) > 0 {
+		rt, err := m.requestTransport()
+		if err != nil {
+			return &StartupError{Message: err.Error()}
+		}
+		rt.ConfigureReplies(m.onReply, func(what string) {
+			m.failPending(fmt.Errorf("%w: %s while waiting for a response", ErrTransportUnavailable, what))
+		})
+	}
+	return nil
 }
 
 // Stop stops taking deliveries, lets running handlers finish (bounded by ShutdownTimeout), then closes.
@@ -546,47 +611,13 @@ func (m *Messaging) Stop(ctx context.Context) error {
 		m.mu.Unlock()
 		return nil
 	}
-	m.ready = false
 	m.started = false
-	sess, superDone := m.sess, m.superDone
 	m.cancelStart() // a Start still retrying gives up
 	close(m.stopping)
 	m.mu.Unlock()
 
-	if superDone != nil {
-		<-superDone
-	}
-	m.mu.RLock()
-	sess = m.sess // the supervisor may have rebuilt the session since
-	m.mu.RUnlock()
-	if sess != nil {
-		sess.cancelConsumers()
-	}
-	if !m.track.closeAndWait(m.cfg.ShutdownTimeout, ctx) {
-		m.log.Warn("shutdown timeout: cancelling in-flight handlers")
-	}
-	m.runCancel() // handlers still running are cancelled; their messages stay unacknowledged and are redelivered
-	m.closeTransport()
-	m.log.Info("messaging runtime stopped")
-	return nil
-}
-
-func (m *Messaging) closeTransport() {
-	m.mu.Lock()
-	sess := m.sess
-	m.sess, m.ready = nil, false
-	m.mu.Unlock()
+	err := m.transport.Stop(ctx) // stops taking deliveries, lets running handlers finish (bounded by ShutdownTimeout), then closes
 	m.failPending(fmt.Errorf("%w: messaging stopped, or the broker connection was closed, while waiting for a response", ErrTransportUnavailable))
-	if sess != nil {
-		sess.close()
-	}
-}
-
-func (m *Messaging) current() (*session, error) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	if !m.ready || m.sess == nil || m.sess.conn.IsClosed() || m.sess.isBroken() {
-		return nil, fmt.Errorf("%w: messaging is not ready (not started, or the broker connection is down): %w", ErrNotReady, ErrTransportUnavailable)
-	}
-	return m.sess, nil
+	m.log.Info("messaging runtime stopped")
+	return err
 }

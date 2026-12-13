@@ -4,11 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"strconv"
 	"time"
 
 	"github.com/google/uuid"
-	amqp "github.com/rabbitmq/amqp091-go"
 	"go.opentelemetry.io/otel/trace"
 )
 
@@ -40,13 +38,12 @@ func (m *Messaging) Publish(ctx context.Context, contract string, payload any, o
 	if !ok {
 		return "", fmt.Errorf("%s is not declared for publishing. Call Publishes(\"%s:<version>\")", contract, contract)
 	}
-	s, err := m.current()
-	if err != nil {
+	if err := m.readyCheck(); err != nil {
 		return "", fmt.Errorf("cannot publish: %w", err)
 	}
 	ctx, span := m.tel.startPublish(ctx, id, exchangeName(id.Name), false)
 	defer span.End()
-	messageID, err := m.publish(ctx, s, span, id, payload, "", uuid.NewString(), nil, 0, settingsFrom(opts))
+	messageID, err := m.publish(ctx, span, id, payload, "", uuid.NewString(), nil, 0, settingsFrom(opts))
 	if err != nil {
 		failSpan(span, fmt.Sprintf("%T", err))
 	}
@@ -64,20 +61,19 @@ func (m *Messaging) Send(ctx context.Context, contract, endpoint string, payload
 	if !ok {
 		return "", fmt.Errorf("%s is not declared for sending. Call Sends(\"%s:<version>\")", contract, contract)
 	}
-	s, err := m.current()
-	if err != nil {
+	if err := m.readyCheck(); err != nil {
 		return "", fmt.Errorf("cannot send: %w", err)
 	}
 	ctx, span := m.tel.startPublish(ctx, id, CommandQueueName(endpoint, id.Name), true)
 	defer span.End()
-	messageID, err := m.publish(ctx, s, span, id, payload, endpoint, uuid.NewString(), nil, 0, settingsFrom(opts))
+	messageID, err := m.publish(ctx, span, id, payload, endpoint, uuid.NewString(), nil, 0, settingsFrom(opts))
 	if err != nil {
 		failSpan(span, fmt.Sprintf("%T", err))
 	}
 	return messageID, err
 }
 
-func (m *Messaging) publish(ctx context.Context, s *session, span trace.Span, id ContractIdentity, payload any, endpoint, messageID string,
+func (m *Messaging) publish(ctx context.Context, span trace.Span, id ContractIdentity, payload any, endpoint, messageID string,
 	extraHeaders map[string]string, ttl time.Duration, st publishSettings) (string, error) {
 	contract := m.store[id]
 	body, err := marshalJSON(payload)
@@ -111,7 +107,7 @@ func (m *Messaging) publish(ctx context.Context, s *session, span trace.Span, id
 		return "", err
 	}
 
-	headers := amqp.Table{hMessageID: messageID, hMessageType: id.Name, hContractVersion: id.Version, hProtocol: ProtocolVersion, hSource: m.cfg.ApplicationName}
+	headers := map[string]string{hMessageID: messageID, hMessageType: id.Name, hContractVersion: id.Version, hProtocol: ProtocolVersion, hSource: m.cfg.ApplicationName}
 	if correlation != "" {
 		headers[hCorrelationID] = correlation
 	}
@@ -127,26 +123,11 @@ func (m *Messaging) publish(ctx context.Context, s *session, span trace.Span, id
 	th := map[string]any{}
 	m.tel.inject(ctx, th)
 	for k, v := range th {
-		headers[k] = v
+		headers[k] = fmt.Sprint(v)
 	}
 
-	pub := amqp.Publishing{ContentType: "application/json", ContentEncoding: "utf-8", MessageId: messageID, DeliveryMode: amqp.Persistent, Headers: headers, Body: envBytes}
-	if ttl > 0 {
-		pub.Expiration = strconv.FormatInt(max(1, (ttl+time.Millisecond-1).Milliseconds()), 10) // rounded up: 0 would expire it at once
-	}
-	exchange, key, mandatory := exchangeName(id.Name), "", m.cfg.FailOnUnroutable
-	if endpoint != "" { // a command goes to the default exchange, which routes by queue name; mandatory makes a missing queue come back
-		exchange, key, mandatory = "", CommandQueueName(endpoint, id.Name), true
-	}
-	returned, err := s.publish(ctx, exchange, key, mandatory, pub, m.cfg.ConfirmTimeout)
-	if err != nil {
-		return "", fmt.Errorf("publishing %s: %w", id, err)
-	}
-	if returned {
-		if endpoint != "" {
-			return "", &EndpointNotFoundError{Endpoint: endpoint, Message: fmt.Sprintf("RabbitMQ returned the command for %s: endpoint '%s' does not exist (no worker of it has ever started), so it was not delivered", id, endpoint)}
-		}
-		return "", fmt.Errorf("%w: RabbitMQ accepted the message for %s but no queue is bound to its exchange (nobody is subscribed), so it was dropped", ErrUnroutable, id)
+	if err := m.transport.Publish(ctx, OutboundMessage{Contract: id, Body: envBytes, Headers: headers, Endpoint: endpoint, TTL: ttl}); err != nil {
+		return "", err
 	}
 	m.log.Info("published message", "message", messageID, "contract", id.String())
 	return messageID, nil
