@@ -102,6 +102,24 @@ Messaging("orders", transport=my_transport)            # any adapter; pass amqp_
 adapter authors. Unlike .NET, the Python SDK ships as one wheel: `RabbitMqTransport` lives in the core package and `aio-pika` stays a core dependency (a documented exception to provider isolation; cloud adapters will be separate distributions). The wire format and the public `Messaging` API are unchanged; `RabbitMqTransport` passes the existing integration suite unmodified apart from where tests
 reached into private attributes (`m.transport` now owns the notification in-flight set).
 
+## TypeScript
+
+The TypeScript SDK has the same split (PT-926, [#152](https://github.com/tomlazelle/PolyTransitProject/issues/152)). `src/transport.ts` defines `TransportCapabilities` (bit flags),
+`PublishOutcome` with `classifyPublishOutcome`, `OutboundTransportMessage` / `InboundTransportMessage`, and the interfaces `MessageTransport`, `ConsumerTransport`,
+`RequestTransport` and `NotificationTransport`. `Messaging` owns validation, envelopes, retry policy, the inbox and handler dispatch; the adapter owns the connection, topology,
+publishing, consuming, settlement, reply queues and notifications.
+
+```ts
+new Messaging({ applicationName: "orders", amqpUrl });                 // unchanged: builds RabbitMqTransport
+new Messaging({ applicationName: "orders", transport: myTransport });  // any adapter; amqpUrl or transport, not both
+```
+
+`handles`, `sends`, `requests`, `responds`, `publishes` and `consumes` throw `UnsupportedTransportCapabilityError` when declared against a transport without that capability.
+RabbitMQ options (`prefetch`, `queueType`, `contractQueueTypes`, `confirmTimeoutMs`, `failOnUnroutable`, `networkRecoveryIntervalMs`) belong to the adapter: combined with
+`transport` they are an error, as is a transport serving a different application name. `InMemoryTransport` is a broker-free double for unit tests and a reference for adapter authors.
+As in Python, the SDK ships as one package: `RabbitMqTransport` and `amqplib` stay in the core package (a documented exception to provider isolation). The wire format and the public
+`Messaging` API are unchanged.
+
 ## Outbox and scheduling
 
 The outbox dispatcher and the scheduler publish through `IMessageTransport` only ([outbox](outbox.md), [scheduling](adr/008-scheduling-abstraction.md)); they work with any transport that

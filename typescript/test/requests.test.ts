@@ -86,7 +86,7 @@ describe.skipIf(!(amqpUrl && registryUrl))("live", () => {
   const app = (prefix: string) => `${prefix}-${randomUUID().slice(0, 8)}`;
   const messaging = (name: string, extra = {}) => new Messaging({ applicationName: name, registryUrl: registryUrl!, amqpUrl: amqpUrl!, ...extra });
   const pendingOf = (m: Messaging) => (m as unknown as { pending: Map<string, unknown> }).pending;
-  const replyQueueOf = (m: Messaging) => (m as unknown as { replyQueue: string }).replyQueue;
+  const replyQueueOf = (m: Messaging) => (m.messageTransport as unknown as { replyAddress: string }).replyAddress;
   const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
   it("a request gets its typed response", async () => {

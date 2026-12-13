@@ -1,3 +1,10 @@
+export {
+  TransportCapabilities, UnsupportedTransportCapabilityError, classifyPublishOutcome, hasCapability, requireCapability, isConsumerTransport, isRequestTransport,
+  isNotificationTransport, transportMessageId, type TransportCapability, type PublishOutcome, type MessageTransport, type ConsumerTransport, type RequestTransport,
+  type NotificationTransport, type OutboundTransportMessage, type InboundTransportMessage, type InboundHandler, type ConsumerEndpoint, type ConsumeSettings, type PublishOptions,
+} from "./transport.js";
+export { RabbitMqTransport, type RabbitMqTransportOptions } from "./rabbitmq.js";
+export { InMemoryTransport } from "./memory-transport.js";
 export { Messaging, type MessagingOptions, type Logger } from "./client.js";
 export { ContractIdentity, SchemaValidator, type Contract } from "./contracts.js";
 export { ConsumerPipeline, type Disposition, type InboundResult, type MessageContext, type Handler } from "./pipeline.js";
