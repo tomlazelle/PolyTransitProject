@@ -26,6 +26,7 @@
     <Project Path="src/PolyTransit.Outbox.MongoDb/PolyTransit.Outbox.MongoDb.csproj" />
     <Project Path="src/PolyTransit.Outbox.RavenDb/PolyTransit.Outbox.RavenDb.csproj" />
     <Project Path="src/PolyTransit.AzureServiceBus/PolyTransit.AzureServiceBus.csproj" />
+    <Project Path="src/PolyTransit.AwsSnsSqs/PolyTransit.AwsSnsSqs.csproj" />
     <Project Path="src/PolyTransit.ContractRegistry.Api/PolyTransit.ContractRegistry.Api.csproj" />
     <Project Path="src/PolyTransit.ContractRegistry.Client/PolyTransit.ContractRegistry.Client.csproj" />
     <Project Path="src/PolyTransit.RabbitMQ/PolyTransit.RabbitMQ.csproj" />
@@ -40,6 +41,7 @@
   <Folder Name="/tests/">
     <Project Path="tests/PolyTransit.Client.Tests/PolyTransit.Client.Tests.csproj" />
     <Project Path="tests/PolyTransit.AzureServiceBus.Tests/PolyTransit.AzureServiceBus.Tests.csproj" />
+    <Project Path="tests/PolyTransit.AwsSnsSqs.Tests/PolyTransit.AwsSnsSqs.Tests.csproj" />
     <Project Path="tests/PolyTransit.Outbox.Conformance/PolyTransit.Outbox.Conformance.csproj" />
     <Project Path="tests/PolyTransit.Transport.Conformance/PolyTransit.Transport.Conformance.csproj" />
     <Project Path="tests/PolyTransit.ContractRegistry.Tests/PolyTransit.ContractRegistry.Tests.csproj" />

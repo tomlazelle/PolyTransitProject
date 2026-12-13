@@ -1,0 +1,63 @@
+using System.Text;
+using System.Text.RegularExpressions;
+using PolyTransit.Transport;
+
+namespace PolyTransit.AwsSnsSqs;
+
+/// <summary>
+/// The mapping from PolyTransit's logical names to SNS topics and SQS queues, with AWS's naming limits: names are letters, digits, hyphens and underscores only (a topic up to 256 characters, a queue
+/// up to 80), so the dots and slashes of a contract name need an <b>injective escape</b>: <c>_</c> becomes <c>_u</c>, <c>.</c> becomes <c>_p</c>, <c>/</c> becomes <c>_s</c>. Two different contracts can therefore never
+/// share a topic. A configurable prefix (default <c>pt-</c>) scopes everything to one environment and lets an IAM policy name <c>arn:aws:sns:*:*:pt-*</c>.
+/// </summary>
+public static partial class AwsSnsSqsNames
+{
+    public const int MaxTopicLength = 256;
+    public const int MaxQueueLength = 80;
+
+    /// <summary>The suffix of a queue's parking queue (the SQS dead-letter queue). A queue name holds exactly one <c>__</c>, a parking queue name two, so no queue can ever be another's parking queue.</summary>
+    public const string ParkingSuffix = "__dlq";
+
+    /// <summary>The separator between the application and the contract in a queue name. An escaped name never contains two underscores in a row, so it cannot occur inside either part.</summary>
+    public const string Separator = "__";
+
+    [GeneratedRegex(@"^[A-Za-z0-9_-]+\z")]
+    private static partial Regex ValidPrefix();
+
+    public static string Escape(string name)
+    {
+        var sb = new StringBuilder(name.Length + 4);
+        foreach (var c in name)
+            sb.Append(c switch { '_' => "_u", '.' => "_p", '/' => "_s", _ => c.ToString() });
+        return sb.ToString();
+    }
+
+    public static string TopicFor(string prefix, string contractName)
+    {
+        var name = prefix + Escape(contractName);
+        Check(name, MaxTopicLength, contractName, "an SNS topic");
+        return name;
+    }
+
+    public static string QueueFor(string prefix, string applicationName, string contractName)
+    {
+        var name = prefix + Escape(applicationName) + Separator + Escape(contractName);
+        Check(name, MaxQueueLength - ParkingSuffix.Length, $"{applicationName} / {contractName}", "an SQS queue (and its parking queue)");
+        return name;
+    }
+
+    public static string ParkingQueueFor(string queueName) => queueName + ParkingSuffix;
+
+    public static void ValidatePrefix(string prefix)
+    {
+        if (prefix.Length > 0 && (!ValidPrefix().IsMatch(prefix) || prefix.Contains(Separator, StringComparison.Ordinal)))
+            throw new ArgumentException("AwsSnsSqsOptions.NamePrefix may contain only letters, digits, '-' and '_' (no two underscores in a row).");
+    }
+
+    private static void Check(string name, int max, string logical, string kind)
+    {
+        // Escaped contract and application names only contain [A-Za-z0-9_-] unless the logical name itself had something else.
+        if (name.Length > max || !ValidPrefix().IsMatch(name))
+            throw new TransportResourceMissingException(logical,
+                $"'{logical}' cannot be {kind} name here ('{name}': letters, digits, '-' and '_' only after escaping, at most {max} characters). Shorten the name or the prefix.");
+    }
+}

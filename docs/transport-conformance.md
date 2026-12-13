@@ -2,7 +2,7 @@
 
 Every transport adapter must behave the same where PolyTransit promises behaviour, and must say so honestly where it cannot. The shared suite lives in
 `dotnet/tests/PolyTransit.Transport.Conformance` (a library, not a test project). It is the second broker's safety net: RabbitMQ passes it first
-(PT-802), the Azure Service Bus adapter reuses it against the emulator (PT-803), and the AWS SNS/SQS adapter will with a harness of its own. The decision record is [ADR 015](adr/015-transport-providers.md).
+(PT-802), the Azure Service Bus adapter reuses it against the emulator (PT-803), and the AWS SNS/SQS adapter against LocalStack (PT-806). The decision record is [ADR 015](adr/015-transport-providers.md).
 
 ## Using it
 
@@ -69,4 +69,8 @@ which stay in place; this suite proves what the transport owes that pipeline (an
 
 ## Running
 
+
+
 `dotnet test dotnet/tests/PolyTransit.IntegrationTests --filter "FullyQualifiedName~RabbitMqTransportConformance"` (Docker is needed: a RabbitMQ container is started).
+
+`dotnet test dotnet/tests/PolyTransit.IntegrationTests --filter "FullyQualifiedName~AzureServiceBusTransportConformance"` runs the Azure adapter against the Service Bus emulator, and `--filter "FullyQualifiedName~AwsSnsSqsTransportConformance"` the AWS adapter against LocalStack (both need Docker).

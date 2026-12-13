@@ -1,0 +1,150 @@
+using System.Reflection;
+using Amazon.Runtime;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using PolyTransit.AwsSnsSqs;
+using PolyTransit.Client.Configuration;
+using PolyTransit.Client.Hosting;
+using PolyTransit.Transport;
+
+namespace PolyTransit.AwsSnsSqs.Tests;
+
+public class AwsSnsSqsUnitTests
+{
+    [Fact]
+    public void A_contract_becomes_a_topic_and_an_application_and_contract_become_a_queue_within_the_aws_limits()
+    {
+        Assert.Equal("pt-orders_porder-submitted", AwsSnsSqsNames.TopicFor("pt-", "orders.order-submitted"));
+        Assert.Equal("pt-billing__orders_porder-submitted", AwsSnsSqsNames.QueueFor("pt-", "billing", "orders.order-submitted"));
+        Assert.Equal("pt-billing__orders_porder-submitted__dlq", AwsSnsSqsNames.ParkingQueueFor(AwsSnsSqsNames.QueueFor("pt-", "billing", "orders.order-submitted")));
+        Assert.Throws<TransportResourceMissingException>(() => AwsSnsSqsNames.TopicFor("pt-", new string('t', 300)));
+        Assert.Throws<TransportResourceMissingException>(() => AwsSnsSqsNames.QueueFor("pt-", "billing", new string('c', 80)));   // the parking queue's suffix must fit too
+        Assert.Throws<TransportResourceMissingException>(() => AwsSnsSqsNames.TopicFor("pt-", "has space"));
+    }
+
+    [Theory]
+    [InlineData("a.b", "a_b")]
+    [InlineData("a_b", "a.b")]
+    [InlineData("a._b", "a_.b")]
+    [InlineData("a/b", "a.b")]
+    [InlineData("a-b", "a.b")]
+    public void The_name_escape_never_maps_two_contracts_to_one_topic(string left, string right)
+    {
+        Assert.NotEqual(AwsSnsSqsNames.TopicFor("", left), AwsSnsSqsNames.TopicFor("", right));
+    }
+
+    [Fact]
+    public void An_application_and_a_contract_never_run_together_into_the_same_queue()
+    {
+        Assert.NotEqual(AwsSnsSqsNames.QueueFor("", "a", "b__c"), AwsSnsSqsNames.QueueFor("", "a__b", "c"));
+        Assert.NotEqual(AwsSnsSqsNames.QueueFor("", "a.b", "c"), AwsSnsSqsNames.QueueFor("", "a", "b.c"));
+    }
+
+    [Fact]
+    public void No_queue_is_ever_another_queues_parking_queue()
+    {
+        var parking = AwsSnsSqsNames.ParkingQueueFor(AwsSnsSqsNames.QueueFor("", "app", "foo"));
+        Assert.NotEqual(parking, AwsSnsSqsNames.QueueFor("", "app", "foo-dlq"));
+        Assert.NotEqual(parking, AwsSnsSqsNames.QueueFor("", "app", "foo__dlq"));
+        Assert.NotEqual(parking, AwsSnsSqsNames.QueueFor("", "app", "foo_dlq"));
+        Assert.Throws<ArgumentException>(() => new AwsSnsSqsOptions { NamePrefix = "a__b-" }.Validate());   // a prefix may not fake a separator
+    }
+
+    [Fact]
+    public void The_default_never_assumes_permission_to_create_resources_and_prefixes_names()
+    {
+        var options = new AwsSnsSqsOptions();
+        Assert.Equal(TransportProvisioningMode.VerifyExisting, options.ProvisioningMode);
+        Assert.Equal("pt-", options.NamePrefix);
+        options.Validate();
+    }
+
+    [Theory]
+    [InlineData(0, 20, 60, 10)]
+    [InlineData(1, 21, 60, 10)]
+    [InlineData(1, 20, 1, 10)]
+    [InlineData(1, 20, 60, 0)]
+    public void Unusable_numbers_are_refused_at_configuration_time(int calls, int wait, int visibilitySeconds, int receives)
+    {
+        var options = new AwsSnsSqsOptions { MaxConcurrentCalls = calls, WaitTimeSeconds = wait, VisibilityTimeout = TimeSpan.FromSeconds(visibilitySeconds), MaxReceiveCount = receives };
+        Assert.Throws<ArgumentException>(options.Validate);
+        Assert.Throws<ArgumentException>(() => new AwsSnsSqsOptions { NamePrefix = "bad prefix!" }.Validate());
+        Assert.Throws<ArgumentException>(() => new AwsSnsSqsOptions { AccountId = "123" }.Validate());
+        new AwsSnsSqsOptions { AccountId = "123456789012", Region = "eu-west-1" }.Validate();
+    }
+
+    [Fact]
+    public void Settings_are_read_from_the_AwsSnsSqs_section_and_a_bad_value_throws_instead_of_being_ignored()
+    {
+        var good = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Region"] = "eu-west-1", ["ProvisioningMode"] = "createifmissing", ["NamePrefix"] = "prod-", ["MaxConcurrentCalls"] = "4", ["VisibilityTimeout"] = "00:00:30", ["VerifyTopics"] = "false", ["AccountId"] = "123456789012",
+        }).Build();
+        var options = new AwsSnsSqsOptions();
+        options.ReadFrom(good);
+        Assert.Equal("eu-west-1", options.Region);
+        Assert.Equal(TransportProvisioningMode.CreateIfMissing, options.ProvisioningMode);
+        Assert.Equal("prod-", options.NamePrefix);
+        Assert.Equal(4, options.MaxConcurrentCalls);
+        Assert.Equal(TimeSpan.FromSeconds(30), options.VisibilityTimeout);
+        Assert.False(options.VerifyTopics);
+
+        var bad = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["ProvisioningMode"] = "Sometimes" }).Build();
+        Assert.Throws<ArgumentException>(() => new AwsSnsSqsOptions().ReadFrom(bad));
+    }
+
+    [Fact]
+    public void The_transport_is_registered_as_the_message_transport_and_reports_events_only_capabilities()
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddMessaging(o => { o.ApplicationName = "orders"; o.UseContractRegistry("http://registry"); o.UseAwsSnsSqs(a => a.Region = "eu-west-1"); });
+        using var provider = services.BuildServiceProvider();
+
+        var transport = provider.GetRequiredService<IMessageTransport>();
+        Assert.IsType<AwsSnsSqsTransport>(transport);
+        Assert.Equal("aws-sns-sqs", transport.ProviderName());
+        Assert.Equal(TransportCapabilities.Events | TransportCapabilities.Consuming | TransportCapabilities.EventRouteProvisioning
+                     | TransportCapabilities.CreatesResources | TransportCapabilities.PreprovisionedResources, transport.GetCapabilities());
+        Assert.False(transport.Supports(TransportCapabilities.Commands));        // events only: commands are refused, never fanned out
+        Assert.False(transport.Supports(TransportCapabilities.RequestReply));
+        Assert.False(transport.Supports(TransportCapabilities.DelayedDelivery));
+        Assert.False(transport.Supports(TransportCapabilities.UnroutableDetection));   // an unsubscribed topic accepts and drops
+        Assert.False(((ITransportStatus)transport).IsConnected);                 // not started
+    }
+
+    [Fact]
+    public void Misconfiguration_fails_when_the_transport_is_configured_not_when_it_connects()
+    {
+        Assert.Throws<ArgumentException>(() => new MessagingOptions().UseAwsSnsSqs(a => a.NamePrefix = "no spaces"));
+    }
+
+    [Fact]
+    public async Task A_command_is_refused_by_the_transport_itself()
+    {
+        var transport = new AwsSnsSqsTransport(new MessagingOptions { ApplicationName = "orders" }, new AwsSnsSqsOptions(), Microsoft.Extensions.Logging.Abstractions.NullLogger<AwsSnsSqsTransport>.Instance);
+        var command = new OutboundTransportMessage("orders.cancel-order", System.Text.Encoding.UTF8.GetBytes("{}"), new Dictionary<string, string>(), Endpoint: "billing");
+        var ex = await Assert.ThrowsAsync<UnsupportedTransportCapabilityException>(() => transport.PublishAsync(command, CancellationToken.None));
+        Assert.Equal(TransportCapabilities.Commands, ex.Capability);
+    }
+
+    [Fact]
+    public void No_aws_type_leaks_through_the_public_surface_except_the_credentials()
+    {
+        var assembly = typeof(AwsSnsSqsTransport).Assembly;
+        var leaked = assembly.GetExportedTypes()
+            .SelectMany(t => t.GetMembers(BindingFlags.Public | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly).SelectMany(MemberTypes))
+            .Where(t => t.Namespace?.StartsWith("Amazon", StringComparison.Ordinal) == true && t != typeof(AWSCredentials))
+            .Distinct().ToList();
+        Assert.Empty(leaked);
+    }
+
+    private static IEnumerable<Type> MemberTypes(MemberInfo member) => member switch
+    {
+        MethodInfo m => m.GetParameters().Select(p => p.ParameterType).Append(m.ReturnType),
+        PropertyInfo p => [p.PropertyType],
+        FieldInfo f => [f.FieldType],
+        ConstructorInfo c => c.GetParameters().Select(p => p.ParameterType),
+        _ => [],
+    };
+}
