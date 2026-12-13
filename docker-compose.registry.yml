@@ -12,7 +12,8 @@ services:
       ASPNETCORE_ENVIRONMENT: Development
       Auth__Mode: Disabled
       Catalog__Enabled: "true"
-      ConnectionStrings__Registry: "Data Source=/data/contracts.db"
+      Registry__Storage__Provider: sqlite
+      Registry__Storage__ConnectionString: "Data Source=/data/contracts.db"
       Seeding__Directory: /contracts
     volumes:
       - registry-data:/data

@@ -31,19 +31,45 @@ docker run --rm --name polytransit-registry \
   -e ASPNETCORE_ENVIRONMENT=Development \
   -e Auth__Mode=Disabled \
   -e Catalog__Enabled=true \
+  -e Registry__Storage__Provider=sqlite \
+  -e Registry__Storage__ConnectionString="Data Source=/data/contracts.db" \
   -v polytransit-registry-data:/data \
   polytransit-registry:local
 ```
 
 This standalone `docker run` does not seed the repository's schema files. To seed, also mount `$(pwd)/contracts:/contracts:ro` and set `Seeding__Directory=/contracts` (or use Compose).
 
+## Storage is a parameter
+
+The image contains no storage decision. Choose the data store when you run it:
+
+| Setting | Meaning |
+| --- | --- |
+| `Registry__Storage__Provider` | `sqlite` (a database file) or `memory` (lost on restart; allowed only in Development). **Required** outside Development: the registry fails startup naming the setting. |
+| `Registry__Storage__ConnectionString` | For `sqlite`: for example `Data Source=/data/contracts.db`. **Required** outside Development. The older `ConnectionStrings__Registry` is still read. |
+
+In the Development environment only, an unset provider falls back to a local `contracts.db` so `dotnet run` works. The image provides an empty `/data` directory owned by its unprivileged user, so a volume mounted there is writable; nothing uses it unless you point a file-based provider at it, and there is no `VOLUME`, so mounting nothing creates no anonymous volume. SQLite is single-node storage: run one replica.
+
 ## Production configuration
 
 **Do not use `Auth__Mode=Disabled` outside development.** The registry refuses disabled authentication in Production. For a shared deployment, set `Auth__Mode=Jwt` with the required issuer, audience, and signing/authority configuration described in [registry security](registry-security.md). Use HTTPS through a reverse proxy or ingress and restrict which clients can publish contracts.
 
-The image deliberately does not embed development credentials, JWT secrets, or repository contracts. It runs as the unprivileged .NET `app` user, exposes port 8080, and stores its SQLite database under `/data`. Mount durable storage; ensure permissions match the runtime UID when using a bind mount.
+The image deliberately does not embed development credentials, JWT secrets, or repository contracts. It runs as the unprivileged .NET `app` user, exposes port 8080, and keeps its data wherever `Registry__Storage__ConnectionString` points. Mount durable storage; ensure permissions match the runtime UID when using a bind mount.
 
 Schema seeding is a local bootstrap convenience. For production, publish versioned contracts through the governed contract CI lifecycle instead. RabbitMQ notifications are optional and disabled unless `Notifications__AmqpUrl` is set.
+
+A production-shaped run (Jwt, durable storage; `Auth__Jwt__*` as in [registry security](registry-security.md)):
+
+```sh
+docker run -d --name polytransit-registry -p 8080:8080 \
+  -e Auth__Mode=Jwt -e Auth__Jwt__Authority=https://idp.example -e Auth__Jwt__Audience=polytransit-registry \
+  -e Registry__Storage__Provider=sqlite \
+  -e Registry__Storage__ConnectionString="Data Source=/data/contracts.db" \
+  -v polytransit-registry-data:/data \
+  polytransit-registry:local
+```
+
+**Upgrading from an image that baked in the storage default:** a container that mounted `/data` and set nothing else must now add the two `Registry__Storage__*` settings (or set `ConnectionStrings__Registry`, which alone still selects sqlite).
 
 ## Existing full-stack Compose
 
