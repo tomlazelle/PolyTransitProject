@@ -57,6 +57,12 @@ public interface ITransportHarness : IAsyncDisposable
     string AllocateContract() => "conf." + "c" + Guid.NewGuid().ToString("N")[..10];
 
     /// <summary>
+    /// How long a handler must run to outlast the broker's hold on a delivery (a lock or visibility window the adapter has to extend while the handler works). Null when the broker
+    /// has no such window (RabbitMQ holds an unacknowledged message until the channel closes), which skips the scenario.
+    /// </summary>
+    TimeSpan? HoldWindowToOutlast => null;
+
+    /// <summary>
     /// A contract name for a scenario in which <paramref name="application"/> consumes commands as well as events. The default is <see cref="AllocateContract"/>; a harness whose broker needs one queue
     /// per endpoint and contract created ahead (an emulator) hands out names whose queues it created for the application <see cref="AllocateApplication"/> returns first.
     /// </summary>

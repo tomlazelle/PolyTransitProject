@@ -38,7 +38,7 @@ public sealed class ServiceBusEmulatorFixture : IAsyncLifetime
         static object Subscription(string app) => new Dictionary<string, object>
         {
             ["Name"] = app,
-            ["Properties"] = new { DeadLetteringOnMessageExpiration = false, DefaultMessageTimeToLive = "PT1H", LockDuration = "PT30S", MaxDeliveryCount = 10, RequiresSession = false },
+            ["Properties"] = new { DeadLetteringOnMessageExpiration = false, DefaultMessageTimeToLive = "PT1H", LockDuration = "PT5S", MaxDeliveryCount = 10, RequiresSession = false },
             ["Rules"] = new[] { new { Name = AzureServiceBusNames.TargetRuleName, Properties = new { FilterType = "Sql", SqlFilter = new { SqlExpression = AzureServiceBusNames.TargetFilter(app) } } } },
         };
         var topics = Enumerable.Range(0, Topics).Select(i => $"conf.az{i:00}").Concat(Enumerable.Range(0, CommandContracts).Select(i => $"conf.cmd{i}")).Select(name => new
@@ -50,7 +50,7 @@ public sealed class ServiceBusEmulatorFixture : IAsyncLifetime
         var queues = Enumerable.Range(0, CommandContracts).Select(i => new
         {
             Name = AzureServiceBusNames.CommandQueueFor(Apps[0], $"conf.cmd{i}"),
-            Properties = new { DeadLetteringOnMessageExpiration = false, DefaultMessageTimeToLive = "PT1H", LockDuration = "PT30S", MaxDeliveryCount = 10, RequiresSession = false },
+            Properties = new { DeadLetteringOnMessageExpiration = false, DefaultMessageTimeToLive = "PT1H", LockDuration = "PT5S", MaxDeliveryCount = 10, RequiresSession = false },
         }).ToArray();
         return System.Text.Json.JsonSerializer.Serialize(new { UserConfig = new { Namespaces = new[] { new { Name = "sbemulatorns", Queues = queues, Topics = topics } }, Logging = new { Type = "File" } } });
     }
@@ -90,6 +90,8 @@ public sealed class AzureServiceBusTransportConformanceTests(ServiceBusEmulatorF
         public TransportCapabilities ExpectedCapabilities =>
             TransportCapabilities.Events | TransportCapabilities.Consuming | TransportCapabilities.Commands | TransportCapabilities.EventRouteProvisioning
             | TransportCapabilities.CreatesResources | TransportCapabilities.PreprovisionedResources;
+
+        public TimeSpan? HoldWindowToOutlast => TimeSpan.FromSeconds(13);   // the emulator entities lock a delivery for 5 seconds
 
         public bool CanPauseBroker => true;
 

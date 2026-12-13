@@ -374,6 +374,22 @@ public abstract class TransportConformanceTests : IAsyncLifetime
         Assert.Equal(0, await _h.CountParkedAsync(app, contract, false, ParkedKind.Invalid));
     }
 
+    [Fact]
+    public async Task A_handler_that_outlives_the_brokers_hold_window_keeps_its_message_and_is_not_redelivered_while_it_runs()
+    {
+        if (_h.HoldWindowToOutlast is not { } running) return;
+        var contract = NewContract(); var app = NewApp("longrun");
+        var recorder = new Recorder();
+        await ConsumeAsync(await StartAsync(new TransportAppSpec(app)), contract,
+            new ScriptedHandler(recorder, async (_, _, ct) => { await Task.Delay(running, ct); return InboundResult.Ack; }));
+        var id = Guid.NewGuid();
+        await (await PublisherAsync(contract)).PublishAsync(Message(contract, id), CancellationToken.None);
+
+        Assert.True(await recorder.WaitForAsync(r => r.Count >= 1, Wait));
+        await Task.Delay(running + Quiet);   // the handler finishes and settles; the message must not have come back meanwhile or afterwards
+        Assert.Equal(id.ToString(), Assert.Single(recorder.Ids));
+    }
+
     // ---- shutdown, redelivery, concurrency -----------------------------------------------------------------------
 
     [Fact]

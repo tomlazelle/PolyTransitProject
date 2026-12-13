@@ -1,6 +1,6 @@
 # ADR 016: Azure Service Bus event transport
 
-Status: accepted (PT-803, #122). Builds on [ADR 015](015-transport-providers.md). Extended by PT-804 (commands). Follow-up: PT-805 (reliability, dead-letter operations, outbox conformance).
+Status: accepted (PT-803, #122). Builds on [ADR 015](015-transport-providers.md). Extended by PT-804 (commands) and PT-805 (reliability).
 
 ## Context
 
@@ -40,6 +40,8 @@ the missing one; a topic is checked through the management API when `UseManageme
 subscriptions (with the target rule, lock duration and max delivery count from the options), is idempotent, never alters an existing entity, and needs Manage. Both are declared capabilities.
 
 **Commands (PT-804).** One queue per (endpoint, contract), `<endpoint>/<contract>._command`; the separator `/` cannot occur in an endpoint, so the name is unambiguous (the RabbitMQ name uses `.`, which can collide, and stays untouched). The receiving application provisions or verifies its queue at startup, exactly like a subscription; a sender only needs Send and never creates a queue, so a wrong endpoint is an error. A send to a missing queue (*entity not found*) becomes `EndpointNotFoundException` (unroutable), the Azure counterpart of a returned mandatory publish; `UnroutableDetection` stays undeclared. Settlement reuses the event paths, except that retry and defer copies are not addressed to an application (the queue already is one). Request/response stays out of scope.
+
+**Reliability (PT-805).** The settlement mapping, the two counters (PolyTransit's retry count for handler failures, the broker's delivery count for infrastructure failures, each ending in a dead-letter queue) and the operations policy (DLQ recovery and replay, monitoring, RBAC, topology migration) are specified in the guide. No behaviour changed: the story added the scenarios that prove it (long handlers, lock loss, delivery-count dead-lettering with a bounded redelivery rate, dead-letter reasons and diagnostics, inbox duplicate suppression) and runs the outbox scenarios for events and commands. Native scheduled messages stay out: they are not the scheduling API.
 
 **Not supported here:** request/response, native scheduled delivery, unroutable detection for events (a topic with no subscription accepts and drops). These are not declared, so using them fails
 deterministically at startup or at the call. Sessions, partitioning, duplicate detection and forwarding are not used; they are namespace features the adapter neither requires nor changes.
