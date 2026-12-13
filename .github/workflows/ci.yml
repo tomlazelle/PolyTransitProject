@@ -37,7 +37,16 @@ jobs:
       - name: Build
         run: dotnet build dotnet/PolyTransit.slnx --configuration Release
       - name: Test (unit, registry, conformance, integration with Testcontainers)
-        run: dotnet test dotnet/PolyTransit.slnx --configuration Release --no-build
+        run: dotnet test dotnet/PolyTransit.slnx --configuration Release --no-build --logger "trx;LogFileName=results.trx" --blame-hang-timeout 10m --blame-hang-dump-type none
+      - name: Upload test results (failure diagnostics)
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: dotnet-test-results
+          path: |
+            dotnet/**/TestResults/**
+          if-no-files-found: ignore
+          retention-days: 14
       - name: Catalog UI script tests (node's built-in runner)
         run: node --test "dotnet/tests/PolyTransit.ContractRegistry.Tests/ui/*.test.mjs"
       - name: Pack (verifies the four packages build)
