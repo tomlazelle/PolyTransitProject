@@ -13,6 +13,19 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # An invalid workflow file is not rejected on push: GitHub runs it as a failed run with no jobs (PT-901), so lint them all.
+  workflows:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - name: Lint workflow files (YAML and expression syntax)
+        run: |
+          set -euo pipefail
+          curl -fsSL -o download-actionlint.bash https://raw.githubusercontent.com/rhysd/actionlint/v1.7.7/scripts/download-actionlint.bash
+          bash download-actionlint.bash 1.7.7
+          ./actionlint -color
+
   dotnet:
     runs-on: ubuntu-latest
     timeout-minutes: 20
