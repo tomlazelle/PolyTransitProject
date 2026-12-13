@@ -66,4 +66,4 @@ The dispatcher refuses a command row (one with an endpoint) on a transport witho
 
 `TransportCapabilityTests` (a configurable fake transport: capability detection, refusal, provisioning-mode refusal, outcome classification, outbox dispatch of events and commands
 including an unknown outcome that keeps the message id) and the RabbitMQ adapter test that its declared capabilities are exact; the architecture tests keep every package
-free of other providers' SDKs. The reusable per-provider conformance harness arrives with PT-802.
+free of other providers' SDKs. The reusable per-provider conformance suite is described in [transport conformance](transport-conformance.md); RabbitMQ passes it in `RabbitMqTransportConformanceTests`.

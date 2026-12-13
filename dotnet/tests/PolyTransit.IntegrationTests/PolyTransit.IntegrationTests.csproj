@@ -41,6 +41,7 @@
     <ProjectReference Include="..\..\src\PolyTransit.Outbox.SqlServer\PolyTransit.Outbox.SqlServer.csproj" />
     <ProjectReference Include="..\..\src\PolyTransit.Outbox.MongoDb\PolyTransit.Outbox.MongoDb.csproj" />
     <ProjectReference Include="..\..\src\PolyTransit.Outbox.RavenDb\PolyTransit.Outbox.RavenDb.csproj" />
+    <ProjectReference Include="..\PolyTransit.Transport.Conformance\PolyTransit.Transport.Conformance.csproj" />
     <ProjectReference Include="..\..\src\PolyTransit.Scheduling.Postgres\PolyTransit.Scheduling.Postgres.csproj" />
     <ProjectReference Include="..\..\src\PolyTransit.Scheduling.Hangfire\PolyTransit.Scheduling.Hangfire.csproj" />
     <ProjectReference Include="..\..\samples\Sample.Contracts\Sample.Contracts.csproj" />

@@ -39,6 +39,7 @@
   <Folder Name="/tests/">
     <Project Path="tests/PolyTransit.Client.Tests/PolyTransit.Client.Tests.csproj" />
     <Project Path="tests/PolyTransit.Outbox.Conformance/PolyTransit.Outbox.Conformance.csproj" />
+    <Project Path="tests/PolyTransit.Transport.Conformance/PolyTransit.Transport.Conformance.csproj" />
     <Project Path="tests/PolyTransit.ContractRegistry.Tests/PolyTransit.ContractRegistry.Tests.csproj" />
     <Project Path="tests/PolyTransit.IntegrationTests/PolyTransit.IntegrationTests.csproj" />
     <Project Path="tests/PolyTransit.RabbitMQ.Tests/PolyTransit.RabbitMQ.Tests.csproj" />

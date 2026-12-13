@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- PT-802: the reusable transport conformance suite. Not a test project itself: a provider's test project references it, subclasses
+       TransportConformanceTests and supplies an ITransportHarness for its broker. See docs/transport-conformance.md. -->
+  <PropertyGroup>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>false</IsTestProject>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="xunit" Version="2.9.3" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="Xunit" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\PolyTransit.Client\PolyTransit.Client.csproj" />
+    <ProjectReference Include="..\..\src\PolyTransit.Abstractions\PolyTransit.Abstractions.csproj" />
+  </ItemGroup>
+
+</Project>
