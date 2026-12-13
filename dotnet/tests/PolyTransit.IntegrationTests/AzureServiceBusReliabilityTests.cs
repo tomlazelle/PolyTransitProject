@@ -27,6 +27,13 @@ public sealed class AzureServiceBusReliabilityTests(ServiceBusEmulatorFixture em
         return new AzureServiceBusTransport(new MessagingOptions { ApplicationName = app }, bus, NullLogger<AzureServiceBusTransport>.Instance);
     }
 
+    private const string TraceParent = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01";
+
+    private static OutboundTransportMessage Rich(string contract, Guid id) => new(contract, Encoding.UTF8.GetBytes("{\"n\":1}"), new Dictionary<string, string>
+    {
+        [MessageHeaders.MessageId] = id.ToString(), [MessageHeaders.CorrelationId] = "corr-" + id, [MessageHeaders.CausationId] = "cause-" + id, [MessageHeaders.Source] = "billing", [MessageHeaders.TraceParent] = TraceParent,
+    });
+
     private static OutboundTransportMessage Event(string contract, Guid id) => new(contract, Encoding.UTF8.GetBytes("{\"n\":1}"), new Dictionary<string, string>
     {
         [MessageHeaders.MessageId] = id.ToString(),
@@ -160,5 +167,66 @@ public sealed class AzureServiceBusReliabilityTests(ServiceBusEmulatorFixture em
             Assert.Equal(2, Volatile.Read(ref finished));
             Assert.Equal(1, Volatile.Read(ref ran));
         });
+    }
+
+    /// <summary>
+    /// The identity policy (docs/transports.md): the canonical identity is the <c>x-message-id</c> property; the broker's MessageId is bookkeeping. A replay made with the documented recipe in
+    /// docs/azure-service-bus.md uses a fresh broker id, keeps the canonical one, drops retry and failure state, and reaches only the failing application.
+    /// </summary>
+    [Fact]
+    public async Task A_replay_made_with_the_documented_recipe_keeps_the_canonical_id_uses_a_fresh_broker_id_and_reaches_only_the_failing_application()
+    {
+        var contract = emulator.NextTopic();
+        var failing = new Recorder(); var bystander = new Recorder();
+        var id = Guid.NewGuid();
+        var handler = new ScriptedHandler(failing, (_, attempt, _) => Task.FromResult(attempt == 1 ? InboundResult.Faulted("dependency was down") : InboundResult.Ack));
+        var other = Transport(ServiceBusEmulatorFixture.Apps[1]);
+        await other.StartAsync(CancellationToken.None);
+        await other.StartConsumingAsync([new ConsumerEndpoint(new PolyTransit.Contracts.ContractIdentity(contract, "1.0"), new ScriptedHandler(bystander))], CancellationToken.None);
+        try
+        {
+            await WithAsync(Transport(App), contract, handler, async publisher =>
+            {
+                await publisher.PublishAsync(Rich(contract, id), CancellationToken.None);
+                var parked = Assert.Single(await UntilDeadLetteredAsync(contract, App, Wait));
+                Assert.Equal(id.ToString(), parked.ApplicationProperties[MessageHeaders.MessageId]);
+
+                // The recipe, as documented.
+                await using var client = new ServiceBusClient(emulator.ConnectionString);
+                await using var dead = client.CreateReceiver(contract, App, new ServiceBusReceiverOptions { SubQueue = SubQueue.DeadLetter });
+                await using var sender = client.CreateSender(contract);
+                var batch = await dead.ReceiveMessagesAsync(50, TimeSpan.FromSeconds(5));
+                var original = Assert.Single(batch);
+                var copy = new ServiceBusMessage(original.Body) { ContentType = original.ContentType, MessageId = Guid.NewGuid().ToString("N"), CorrelationId = original.CorrelationId };
+                foreach (var (key, value) in original.ApplicationProperties)
+                    if (key is not ("x-retry-count" or "x-retry-reason" or "x-retry-timestamp" or "DeadLetterReason" or "DeadLetterErrorDescription") && !key.StartsWith("x-error-") && !key.StartsWith("x-invalid-"))
+                        copy.ApplicationProperties[key] = value;
+                copy.ApplicationProperties["x-target-application"] = App;
+                var replays = original.ApplicationProperties.TryGetValue("x-replay-count", out var n) && int.TryParse(n?.ToString(), out var c) ? c : 0;
+                copy.ApplicationProperties["x-replay-count"] = (replays + 1).ToString();
+                copy.ApplicationProperties["x-replayed-at"] = DateTimeOffset.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'");
+                copy.ApplicationProperties["x-replayed-from"] = contract + "/Subscriptions/" + App + "/$deadletterqueue";
+                await sender.SendMessageAsync(copy);
+                await dead.CompleteMessageAsync(original);
+
+                Assert.True(await failing.WaitForAsync(r => r.Count >= 2, Wait), "the replay is delivered");
+                Assert.NotEqual(original.MessageId, copy.MessageId);                                   // broker identity: fresh, so duplicate detection cannot drop the replay
+                Assert.All(failing.Ids, got => Assert.Equal(id.ToString(), got));                        // canonical identity: unchanged, so the inbox can suppress a message that was in fact processed
+                var replayed = failing.Messages.Last();
+                Assert.False(replayed.Headers.ContainsKey(MessageHeaders.RetryCount));
+                Assert.DoesNotContain(replayed.Headers.Keys, k => k.StartsWith("x-error-", StringComparison.OrdinalIgnoreCase));
+                Assert.Equal("corr-" + id, replayed.Headers[MessageHeaders.CorrelationId]);
+                Assert.Equal("cause-" + id, replayed.Headers[MessageHeaders.CausationId]);               // identity, causation, trace and source survive a replay
+                Assert.Equal("billing", replayed.Headers[MessageHeaders.Source]);
+                Assert.Equal(TraceParent, replayed.Headers[MessageHeaders.TraceParent]);
+                Assert.DoesNotContain(replayed.Headers.Keys, k => k.StartsWith("DeadLetter", StringComparison.OrdinalIgnoreCase));
+                Assert.Equal("1", replayed.Headers[MessageHeaders.ReplayCount]);                          // the audit trail
+                Assert.True(DateTimeOffset.TryParse(replayed.Headers[MessageHeaders.ReplayedAt], out var at) && at.Offset == TimeSpan.Zero, "replay time is UTC");
+                Assert.Empty(await DeadLettersAsync(contract, App));
+                await Task.Delay(TimeSpan.FromSeconds(2));
+                Assert.Equal(1, bystander.Count);                                                      // the original publish only: the replay was addressed to the failing application
+            });
+        }
+        finally { await other.StopAsync(CancellationToken.None); }
     }
 }

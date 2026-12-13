@@ -180,4 +180,45 @@ public class FailedMessageAdminTests(RabbitMqFixture rabbit) : IAsyncLifetime
         Assert.Single(r.Replayed);
         Assert.Single(await DrainAsync($"{b}._error"));
     }
+
+    /// <summary>PT-905 audit: what a replay must keep (identity, correlation, causation, trace, source, body) and where it goes (only the queue the message failed in).</summary>
+    [Fact]
+    public async Task A_replay_keeps_identity_correlation_causation_trace_and_body_and_targets_the_failing_queue()
+    {
+        var failing = Base();
+        await using (var ch = await _raw.CreateChannelAsync())
+        {
+            await ch.QueueDeclareAsync(failing, durable: true, exclusive: false, autoDelete: false);
+            await ch.QueueDeclareAsync($"{failing}._error", durable: true, exclusive: false, autoDelete: false);
+        }
+        var id = Guid.NewGuid().ToString();
+        const string traceParent = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01";
+        await using (var ch = await _raw.CreateChannelAsync())
+            await ch.BasicPublishAsync(string.Empty, $"{failing}._error", mandatory: false, new BasicProperties
+            {
+                MessageId = id, ContentType = "application/json",
+                Headers = new Dictionary<string, object?>
+                {
+                    ["x-message-id"] = id, ["x-message-type"] = "orders.order-submitted", ["x-correlation-id"] = "corr-42", ["x-causation-id"] = "cause-7",
+                    ["x-source"] = "billing", ["traceparent"] = traceParent, ["x-error-reason"] = "boom", ["x-error-consumer"] = failing, ["x-retry-count"] = "4", ["x-original-queue"] = failing,
+                },
+            }, Encoding.UTF8.GetBytes("{\"n\":9}"));
+
+        var report = await Admin.ReplayAsync($"{failing}._error", [id]);
+        Assert.Equal(failing, Assert.Single(report.Replayed).Target);   // recipient targeting: only the queue it failed in
+
+        var back = Assert.Single(await DrainAsync(failing));
+        Assert.Equal(id, back.BasicProperties.MessageId);
+        var h = back.BasicProperties.Headers!;
+        string Text(string key) => Encoding.UTF8.GetString((byte[])h[key]!);
+        Assert.Equal(id, Text("x-message-id"));             // canonical identity: the inbox suppresses it if it was in fact processed
+        Assert.Equal("corr-42", Text("x-correlation-id"));
+        Assert.Equal("cause-7", Text("x-causation-id"));
+        Assert.Equal("billing", Text("x-source"));
+        Assert.Equal(traceParent, Text("traceparent"));
+        Assert.Equal("{\"n\":9}", Encoding.UTF8.GetString(back.Body.ToArray()));
+        Assert.False(h.ContainsKey("x-retry-count"));       // a full set of attempts
+        Assert.False(h.ContainsKey("x-error-reason"));
+        Assert.False(h.ContainsKey("x-error-consumer"));
+    }
 }

@@ -55,6 +55,36 @@ renewal and dead-letter configuration are adapter features documented with the a
 nothing, needs no create permission, and fails at startup naming any missing resource (`TransportResourceMissingException`). An adapter refuses a mode it does not support. The
 adapter's page lists the exact permissions each mode needs.
 
+## Message identity and replay
+
+**Policy.** A message's *canonical identity* is the envelope `messageId`, carried in the `x-message-id` header on every transport. It is what consumers, the inbox, the outbox and operators use, and it never changes
+across publish retries, delayed retries, parking and replay. A broker's own message id is *transport bookkeeping* and is not part of the contract: it may be reused or fresh, and nothing may depend on it.
+
+| | RabbitMQ | Azure Service Bus | AWS SNS/SQS |
+| --- | --- | --- | --- |
+| Canonical id | `x-message-id` header (and the AMQP `message-id`) | `x-message-id` application property | `x-message-id` inside `polytransit-headers` |
+| Broker id of the original publish | AMQP `message-id` = canonical id | `MessageId` = canonical id (so a duplicate-detecting topic drops a publisher retry) | SNS/SQS ids, always new |
+| Broker id of a retry or replay copy | the same (a republish) | **fresh**, so duplicate detection cannot drop it | new SQS message |
+| Where identity is read from on receipt | headers | `x-message-id` property | `polytransit-headers` |
+
+The Azure replay recipe therefore sets a new `MessageId` on purpose and keeps `x-message-id`: this is the policy, not a mismatch. It is tested for Azure and AWS (`A_replay_made_with_the_documented_recipe...`).
+
+**Replay audit.** What a replay must do, and what each provider does today:
+
+| Property | RabbitMQ (`polytransit-admin`) | Azure Service Bus (operator recipe) | AWS SNS/SQS (operator recipe) |
+| --- | --- | --- | --- |
+| Correlation, causation, trace, source | kept (tested) | kept (tested for an event replay) | kept (tested for an event replay) |
+| Retry and failure metadata | `x-retry-*`, `x-error-*`, `x-invalid-*`, `x-death*` dropped: a full set of attempts | `x-retry-*`, `x-error-*`, `x-invalid-*` dropped | the same |
+| Recipient targeting | republished to the one queue it failed in (`x-original-queue`; the target is asserted by a test) | an event: to the topic with `x-target-application` = the failing application (tested); a command: to the command queue directly (documented, not separately tested) | to the failing application's queue, not the topic (tested) |
+| Duplicate suppression | same canonical id: the inbox acknowledges a message that was in fact processed | same | same |
+| Audit trail | `x-replay-count`, `x-replayed-at` (UTC), `x-replayed-from` | the same three, written by the recipe | the same three, written by the recipe |
+| Copy confirmed before the original is removed | yes (confirmed, mandatory) | yes (complete the dead-letter copy after the send) | yes (delete the parked copy after the send) |
+| Who may replay | whoever holds AMQP credentials with read/ack on `_error`/`_invalid` and write on the target queue | `Listen` on the entity's dead-letter queue and `Send` on the topic or queue | `sqs:ReceiveMessage`/`DeleteMessage` on the parking queue and `sqs:SendMessage` on the queue |
+
+**Unauthorized replay.** PolyTransit has no access control of its own for replay: the broker's permissions are the control. Give operators a separate identity from the services (a service needs neither read access to
+its parking queue nor send access to a peer's queue), grant the rights in the last row only to that identity, and rely on the `x-replay-*` headers plus the broker's own audit log (RabbitMQ management audit, Service Bus
+diagnostic logs, CloudTrail) to see who replayed what. Replaying cannot bypass contract validation: a replayed message goes through the same consumer pipeline, so an invalid body is parked again.
+
 ## Outbox and scheduling
 
 The outbox dispatcher and the scheduler publish through `IMessageTransport` only ([outbox](outbox.md), [scheduling](adr/008-scheduling-abstraction.md)); they work with any transport that

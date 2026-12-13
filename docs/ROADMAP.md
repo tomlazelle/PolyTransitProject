@@ -2,7 +2,7 @@
 
 The backlog lives in [GitHub issues](https://github.com/tomlazelle/PolyTransitProject/issues), grouped into four milestones.
 This page records the **order** and why. Each story ships as: protocol and docs (and conformance vectors if the wire changes)
-first, then .NET, Python and TypeScript, then a cross-language test. PT-303 is .NET-only.
+first, then .NET, Python and TypeScript (Go from PT-405), then a cross-language test. PT-303 is .NET-only.
 
 ## Order
 
@@ -48,4 +48,15 @@ first, then .NET, Python and TypeScript, then a cross-language test. PT-303 is .
 * PT-301: ADR for command routing and logical endpoint addressing.
 * PT-302: RFC for request/response (request id, correlation, reply address, timeout, error response).
 
-Delivered so far: PT-104, see [delivery-semantics.md](delivery-semantics.md).
+## Delivered
+
+The ordered stories above (PT-101 to PT-405) are delivered; the issues are the record. After them:
+
+* **Outbox providers (PT-7xx):** PostgreSQL, SQL Server, MongoDB and RavenDB behind one storage contract and conformance suite, plus a standalone dispatcher ([outbox](outbox.md)).
+* **Cloud transports (PT-8xx):** the provider-neutral transport contract ([ADR 015](adr/015-transport-providers.md)), the shared transport conformance suite, Azure Service Bus ([ADR 016](adr/016-azure-service-bus-events.md)) and AWS SNS/SQS ([ADR 017](adr/017-aws-sns-sqs-events.md)) for events and commands, with reliability and operations guidance. .NET only.
+* **Stabilization (PT-9xx), in progress:** workflow and CI repair, the cross-provider recovery matrix ([transport conformance](transport-conformance.md)), opt-in live-cloud tests ([live cloud](live-cloud.md)), the provider documentation and replay-identity audit; release-pipeline verification is next.
+
+## Next
+
+Tracked as open issues, in this order: the release pipeline check; the pluggable transport abstraction in Python, TypeScript and Go, then Azure Service Bus and AWS SNS/SQS adapters for each; Go parity (contract refresh and notifications, inbox, failed-message replay, generated models); PostgreSQL outbox for Python, TypeScript and Go; and a machine-readable SDK x transport x feature parity matrix. The README's table is the current, honest state until then.
+

@@ -110,7 +110,7 @@ SNS subscription     protocol sqs, endpoint <queue ARN>, attribute RawMessageDel
 **Recovery and replay policy.**
 1. Alert on parking depth above zero: the `polytransit.aws.parking_depth{queue}` gauge (polled every `ParkingDepthInterval`, one minute by default, needs `sqs:GetQueueAttributes` on the parking queues), or the CloudWatch metric `ApproximateNumberOfMessagesVisible` of the parking queue.
 2. Read the reason and headers (SQS console *Poll for messages*, or `ReceiveMessage` with `MessageAttributeNames=["All"]`). For `invalid`, fix the producer or the contract; for `fault`, fix the consumer or its dependency.
-3. Replay by sending the parked body and headers again to the *same queue* (the queue, not the topic: a topic would fan it out to every application) with the same `x-message-id`, minus the retry and failure state (`x-retry-*`, `x-error-*`, `x-invalid-*`), so the replay gets a full set of attempts and the inbox suppresses a message that was in fact processed. Delete the parked copy only after the send succeeded. SQS's own *Start DLQ redrive* (console or `StartMessageMoveTask`) moves messages back to the source queue unchanged, which is right for redriven messages and wrong for `fault`/`invalid` ones (their headers carry failure state). Do not replay in bulk before the cause is fixed: the messages park again.
+3. Replay by sending the parked body and headers again to the *same queue* (the queue, not the topic: a topic would fan it out to every application) with the same canonical `x-message-id` (the SQS message id is always new; see [message identity](transports.md#message-identity-and-replay)), minus the retry and failure state (`x-retry-*`, `x-error-*`, `x-invalid-*`), so the replay gets a full set of attempts and the inbox suppresses a message that was in fact processed. Delete the parked copy only after the send succeeded. SQS's own *Start DLQ redrive* (console or `StartMessageMoveTask`) moves messages back to the source queue unchanged, which is right for redriven messages and wrong for `fault`/`invalid` ones (their headers carry failure state). Do not replay in bulk before the cause is fixed: the messages park again.
 
 ```csharp
 var parkingUrl = (await sqs.GetQueueUrlAsync("pt-billing__orders_porder-submitted__dlq")).QueueUrl;
@@ -123,6 +123,10 @@ while (true)
     {
         var headers = JsonSerializer.Deserialize<Dictionary<string, string>>(parked.MessageAttributes["polytransit-headers"].StringValue)!;
         foreach (var key in headers.Keys.Where(k => k.StartsWith("x-retry-") || k.StartsWith("x-error-") || k.StartsWith("x-invalid-")).ToList()) headers.Remove(key);
+        var replays = headers.TryGetValue("x-replay-count", out var n) && int.TryParse(n, out var c) ? c : 0;
+        headers["x-replay-count"] = (replays + 1).ToString();                                                         // the audit trail the RabbitMQ admin tool also writes (protocol 6.4)
+        headers["x-replayed-at"] = DateTimeOffset.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'");
+        headers["x-replayed-from"] = "pt-billing__orders_porder-submitted__dlq";
         await sqs.SendMessageAsync(new SendMessageRequest
         {
             QueueUrl = queueUrl, MessageBody = parked.Body,
