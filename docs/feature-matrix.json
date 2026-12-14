@@ -7,7 +7,7 @@
         "docs/live-cloud.md"
       ],
       "tests": [],
-      "note": "TypeScript and Go have no shipped Azure/AWS adapters, and Python has no AWS adapter. Protocol interoperability and a pluggable transport interface do not provide native cloud SDK parity. No successful real-cloud runs are recorded here."
+      "note": "TypeScript and Go have no shipped Azure/AWS adapters, and Python's AWS adapter carries events only (commands, inbox and outbox are separate stories). Protocol interoperability and a pluggable transport interface do not provide native cloud SDK parity. No successful real-cloud runs are recorded here."
     },
     "net-cloud-limits": {
       "sources": [
@@ -469,6 +469,17 @@
         "python/tests/test_azure_servicebus_reliability.py"
       ],
       "note": "Optional azure extra (polytransit.azure_servicebus): contract-governed events over Service Bus topics and subscriptions with the .NET entity names and wire format, one copy per subscribed application, competing workers per application, schema validation, VERIFY_EXISTING and CREATE_IF_MISSING, publish-outcome classification, health. Tested against the Service Bus emulator in CI; the real-namespace CREATE_IF_MISSING test is gated and no real-cloud run is recorded. Events and commands (queues, missing endpoint unroutable): no request/reply, notifications or native scheduling; settlement, lock renewal and loss, the broker's delivery limit, dead-lettering, replay identity and the Python outbox dispatching through the adapter are tested against the emulator (PT-932); the .NET standalone outbox dispatcher is not run against it. The core inbox suppresses a duplicate delivery on Azure commands (tested with the in-memory store)."
+    },
+    "python-aws-events": {
+      "sources": [
+        "python/src/polytransit/aws_sns_sqs.py",
+        "docs/aws-sns-sqs-python.md",
+        "docs/aws-sns-sqs.md"
+      ],
+      "tests": [
+        "python/tests/test_aws_sns_sqs.py"
+      ],
+      "note": "Optional aws extra (polytransit.aws_sns_sqs): contract-governed events over SNS topics fanned out to SQS queues with the .NET names, raw message delivery and polytransit-headers wire format, one copy per subscribed application, competing workers per queue, schema validation, VERIFY_EXISTING and CREATE_IF_MISSING, publish-outcome classification, health, visibility extension, parking queue. Tested against LocalStack 4.4 in CI; the real-AWS CREATE_IF_MISSING test is gated and no real-cloud run is recorded. Events only: commands, request/reply, notifications and native scheduling raise UnsupportedTransportCapabilityError; the inbox, outbox and failure/recovery on AWS are separate stories (PT-941, PT-942)."
     }
   },
   "rows": [
@@ -862,9 +873,9 @@
       },
       "features": {
         "pubsub": {
-          "implementation": "unsupported",
+          "implementation": "native",
           "evidence": [
-            "cloud-gaps"
+            "python-aws-events"
           ]
         },
         "commands": {
@@ -880,9 +891,9 @@
           ]
         },
         "validation": {
-          "implementation": "unsupported",
+          "implementation": "native",
           "evidence": [
-            "cloud-gaps"
+            "python-aws-events"
           ]
         },
         "inbox": {
