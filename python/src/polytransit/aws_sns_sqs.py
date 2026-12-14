@@ -1,4 +1,4 @@
-"""The AWS SNS/SQS Standard transport adapter for events (PT-940, docs/aws-sns-sqs-python.md).
+"""The AWS SNS/SQS Standard transport adapter for events (PT-940, PT-941, docs/aws-sns-sqs-python.md).
 
 Events over SNS topics fanned out to SQS queues, with the same names and wire format as the .NET adapter (``PolyTransit.AwsSnsSqs``): one **SNS topic per event
 contract** and one **SQS queue per consuming application and contract**, subscribed to the topic with raw message delivery. Workers of one application share its
@@ -7,7 +7,7 @@ queue; two applications each get their own copy. A Python producer and a .NET co
 The queue message body is the canonical JSON envelope; every header travels in one message attribute (``polytransit-headers``, a JSON object, because AWS allows ten
 attributes per message). Messages a handler gave up on are moved to the queue's parking queue (``<queue>__dlq``) with a reason attribute.
 
-This module needs the optional ``aws`` extra (``pip install "polytransit[aws]"``); importing ``polytransit`` itself never loads it. Commands, request/response,
+This module needs the optional ``aws`` extra (``pip install "polytransit[aws]"``); importing ``polytransit`` itself never loads it. Point-to-point commands (PT-941) go straight to one SQS queue per endpoint and contract. Request/response,
 notifications and native scheduling are not supported here and fail deterministically
 (:class:`~polytransit.transport.UnsupportedTransportCapabilityError`).
 
@@ -34,17 +34,18 @@ try:
 except ImportError as _ex:   # pragma: no cover - exercised only without the extra
     raise ImportError('The AWS SNS/SQS transport needs the optional dependencies: pip install "polytransit[aws]"') from _ex
 
+from . import topology
 from .contracts import ContractIdentity
 from .envelope import (
     H_ERROR_CONSUMER, H_ERROR_TIMESTAMP, H_INVALID_CONSUMER, H_INVALID_ERRORS, H_INVALID_TIMESTAMP, H_MESSAGE_ID, H_RETRY_COUNT, H_RETRY_REASON, H_RETRY_TIMESTAMP,
     utc_now,
 )
-from .errors import PublishOutcomeUnknownError, PublishRejectedError, StartupError, TransportUnavailableError
+from .errors import EndpointNotFoundError, PublishOutcomeUnknownError, PublishRejectedError, StartupError, TransportUnavailableError
 from .pipeline import Disposition, InboundResult, read_retry_count
 from .retry import RetrySchedule
 from .transport import (
     ConsumeSettings, ConsumerEndpoint, InboundFailureNotifier, InboundTransportMessage, MessageTransport, OutboundTransportMessage, TransportCapabilities,
-    TransportProvisioningMode, TransportResourceMissingError, UnsupportedTransportCapabilityError, classify_publish_outcome,
+    TransportProvisioningMode, TransportResourceMissingError, classify_publish_outcome,
 )
 
 log = logging.getLogger("polytransit")
@@ -53,6 +54,7 @@ PROVIDER = "aws-sns-sqs"
 MAX_TOPIC_LENGTH = 256
 MAX_QUEUE_LENGTH = 80
 PARKING_SUFFIX = "__dlq"
+COMMAND_SUFFIX = "__cmd"
 SEPARATOR = "__"
 HEADERS_ATTRIBUTE = "polytransit-headers"
 PARKED_REASON_ATTRIBUTE = "polytransit-parked-reason"
@@ -99,6 +101,13 @@ def queue_for(prefix: str, application_name: str, contract_name: str) -> str:
                   "an SQS queue (and its parking queue)")
 
 
+def command_queue_for(prefix: str, endpoint: str, contract_name: str) -> str:
+    """The SQS queue of commands of ``contract_name`` for ``endpoint``: ``<prefix><endpoint>__<contract><__cmd>`` (the .NET name; SNS is not involved). Raises ``ValueError``
+    for names that can never be a queue."""
+    return _check(prefix + escape(endpoint) + SEPARATOR + escape(contract_name) + COMMAND_SUFFIX, MAX_QUEUE_LENGTH - len(PARKING_SUFFIX), f"{endpoint} / {contract_name}",
+                  "an SQS command queue (and its parking queue)")
+
+
 def parking_queue_for(queue: str) -> str:
     return queue + PARKING_SUFFIX
 
@@ -135,6 +144,8 @@ class AwsSnsSqsOptions:
     profile: str | None = None
     #: The account that owns the topics. Unset: the caller's account (STS ``GetCallerIdentity``, once).
     account_id: str | None = None
+    #: The account that owns the command queues this application sends to, when it is not the caller's (that queue's policy must allow ``sqs:GetQueueUrl`` and ``sqs:SendMessage``).
+    command_queue_owner_account_id: str | None = None
     #: Prefix of every topic and queue; scopes one environment and lets an IAM policy name ``arn:aws:sns:*:*:pt-*``. Empty for none.
     name_prefix: str = "pt-"
     #: ``VERIFY_EXISTING`` (default): create nothing, fail at startup naming anything missing. ``CREATE_IF_MISSING``: create topics, queues and subscriptions (never altered afterwards).
@@ -165,6 +176,8 @@ class AwsSnsSqsOptions:
             raise ValueError("region is required.")
         if bool(self.access_key_id) != bool(self.secret_access_key):
             raise ValueError("Set access_key_id and secret_access_key together (or neither, to use the default AWS credential chain).")
+        if self.command_queue_owner_account_id is not None and not re.fullmatch(r"\d{12}", self.command_queue_owner_account_id):
+            raise ValueError("command_queue_owner_account_id must be a 12-digit AWS account id.")
         if self.max_concurrent_calls < 1:
             raise ValueError("max_concurrent_calls must be at least 1.")
         if not 0 <= self.wait_time_seconds <= 20:
@@ -213,7 +226,7 @@ class AwsSnsSqsTransport(MessageTransport):
             raise ValueError("application_name is required")
         self.application_name = application_name
         self._options = options
-        self.capabilities = (TransportCapabilities.EVENTS | TransportCapabilities.CONSUMING | TransportCapabilities.EVENT_ROUTE_PROVISIONING
+        self.capabilities = (TransportCapabilities.EVENTS | TransportCapabilities.CONSUMING | TransportCapabilities.COMMANDS | TransportCapabilities.EVENT_ROUTE_PROVISIONING
                              | TransportCapabilities.CREATES_RESOURCES | TransportCapabilities.PREPROVISIONED_RESOURCES)
         self._publishes: list[ContractIdentity] = []
         self._stack: AsyncExitStack | None = None
@@ -222,6 +235,7 @@ class AwsSnsSqsTransport(MessageTransport):
         self._sts_factory: Any = None
         self._caller: str | None = None
         self._topic_arns: dict[str, str] = {}
+        self._command_urls: dict[str, str] = {}
         self._workers: list[asyncio.Task[None]] = []
         self._retry = RetrySchedule(5, 0.0, 0.0, 1.0, False)
         self._stopping = asyncio.Event()
@@ -291,6 +305,7 @@ class AwsSnsSqsTransport(MessageTransport):
     async def _dispose_clients(self) -> None:
         self._started = False
         self._topic_arns.clear()
+        self._command_urls.clear()
         stack, self._stack = self._stack, None
         self._sns = self._sqs = None
         if stack is not None:
@@ -400,6 +415,33 @@ class AwsSnsSqsTransport(MessageTransport):
                 raise TransportUnavailableError(f"AWS could not be reached while preparing the queue of '{contract.name}': {ex}") from ex
             raise
 
+    async def _ensure_command_queues(self, endpoint: str, contract: ContractIdentity) -> tuple[str, str, str]:
+        """The command queue of this application for a contract and its parking queue: no topic, no subscription, no queue policy for SNS."""
+        opts = self._options
+        queue = command_queue_for(opts.name_prefix, endpoint, contract.name)
+        parking = parking_queue_for(queue)
+        try:
+            try:
+                if opts.provisioning_mode is TransportProvisioningMode.CREATE_IF_MISSING:
+                    parking_url = await self._create_queue(parking, {"MessageRetentionPeriod": "1209600"})
+                    parking_arn = await self._queue_arn(parking_url)
+                    url = await self._create_queue(queue, {
+                        "VisibilityTimeout": str(int(opts.visibility_timeout)),
+                        "MessageRetentionPeriod": str(int(opts.message_retention)),
+                        "RedrivePolicy": json.dumps({"deadLetterTargetArn": parking_arn, "maxReceiveCount": opts.max_receive_count}),
+                    })
+                    log.info("Topology ensured: command queue %s", queue)
+                    return queue, url, parking_url
+                return queue, await self._queue_url(queue, "command queue"), await self._queue_url(parking, "parking queue")
+            except ClientError as ex:
+                if _is_denied(ex):
+                    raise self._unauthorized(queue, "create or check", ex) from ex
+                raise
+        except (ClientError, BotoCoreError) as ex:
+            if self.is_unreachable(ex):
+                raise TransportUnavailableError(f"AWS could not be reached while preparing the command queue of '{contract.name}': {ex}") from ex
+            raise
+
     async def _create_queue(self, name: str, attributes: dict[str, str]) -> str:
         try:
             return (await self._sqs.create_queue(QueueName=name, Attributes=attributes))["QueueUrl"]
@@ -464,10 +506,11 @@ class AwsSnsSqsTransport(MessageTransport):
             raise
 
     async def _publish(self, message: OutboundTransportMessage) -> None:
-        if message.endpoint is not None:
-            raise UnsupportedTransportCapabilityError(PROVIDER, TransportCapabilities.COMMANDS, "Commands over AWS SQS are a separate capability (PT-941); a command is never sent as an event.")
         if self._sns is None or not self._started:
             raise TransportUnavailableError("Cannot publish: the transport is not started (or was stopped).")
+        if message.endpoint is not None:
+            await self._send_command(message.endpoint, message)
+            return
         try:
             topic = topic_for(self._options.name_prefix, message.contract.name)
         except ValueError as ex:   # it can never be sent: refused at once, not retried as if a resource were missing
@@ -485,45 +528,78 @@ class AwsSnsSqsTransport(MessageTransport):
                 raise
             raise self._translate(topic, ex) from ex
 
-    def _translate(self, topic: str, ex: Exception) -> Exception:
+    async def _send_command(self, endpoint: str, message: OutboundTransportMessage) -> None:
+        """A command: straight to its endpoint's SQS queue, never through SNS and never creating the queue. A queue that does not exist is ``EndpointNotFoundError``."""
+        try:
+            queue = command_queue_for(self._options.name_prefix, endpoint, message.contract.name)
+        except ValueError as ex:   # no queue of that name can exist, so no such endpoint does
+            raise EndpointNotFoundError(endpoint, str(ex)) from ex
+        sqs = self._sqs
+        if sqs is None:
+            raise TransportUnavailableError("Cannot publish: the transport is not started (or was stopped).")
+        try:
+            url = self._command_urls.get(queue)
+            if url is None:   # a failed lookup sent nothing: not "unknown"
+                owner = self._options.command_queue_owner_account_id
+                try:
+                    url = self._command_urls[queue] = (await sqs.get_queue_url(QueueName=queue, **({"QueueOwnerAWSAccountId": owner} if owner else {})))["QueueUrl"]
+                except Exception as ex:  # noqa: BLE001
+                    if isinstance(ex, (asyncio.CancelledError, GeneratorExit)) or (isinstance(ex, ClientError) and _code(ex) in _NO_QUEUE):
+                        raise
+                    if isinstance(ex, ClientError) and _is_denied(ex):
+                        raise PublishRejectedError(f"Not authorized to look up the command queue '{queue}': {ex}") from ex
+                    raise TransportUnavailableError(f"AWS could not look up the command queue '{queue}' ({ex}); nothing was sent.") from ex
+            await sqs.send_message(QueueUrl=url, MessageBody=message.body.decode("utf-8"),
+                                         MessageAttributes={HEADERS_ATTRIBUTE: {"DataType": "String", "StringValue": json.dumps(dict(message.headers))}})
+            self._last_problem = 0.0
+            self.stats.published += 1
+        except Exception as ex:  # noqa: BLE001
+            if isinstance(ex, (asyncio.CancelledError, GeneratorExit)):
+                raise
+            if isinstance(ex, ClientError) and _code(ex) in _NO_QUEUE:
+                self._command_urls.pop(queue, None)   # a queue created later is found
+                raise EndpointNotFoundError(endpoint, f"SQS has no queue '{queue}': the endpoint '{endpoint}' does not exist for this contract (no worker of it has provisioned it, "
+                                                      "or this identity may not see it), so the command was not sent.") from ex
+            if isinstance(ex, TransportUnavailableError | PublishRejectedError):
+                raise
+            raise self._translate(queue, ex, "SQS", "queue") from ex
+
+    def _translate(self, topic: str, ex: Exception, service: str = "SNS", kind: str = "topic") -> Exception:
         """Puts an AWS failure into PolyTransit's publish-outcome vocabulary. A failure that leaves it unclear whether SNS took the message is unknown."""
         if isinstance(ex, (TransportResourceMissingError, TransportUnavailableError, PublishRejectedError, PublishOutcomeUnknownError)):
             return ex
         code = _code(ex)
         if isinstance(ex, ClientError):
-            if code in _NO_TOPIC:
+            if code in _NO_TOPIC and service == "SNS":
                 self._topic_arns.pop(topic, None)
                 return TransportResourceMissingError(topic, f"The SNS topic '{topic}' does not exist. Create it, or set provisioning_mode to CREATE_IF_MISSING.")
             if _is_denied(ex):
                 return PublishRejectedError(f"Not authorized to publish to '{topic}': {ex}")
             if code in _REFUSED:
-                return PublishRejectedError(f"SNS refused the message for topic '{topic}': {ex}")
+                return PublishRejectedError(f"{service} refused the message for {kind} '{topic}': {ex}")
             if code in _THROTTLED:   # transient: clears with the load
-                return TransportUnavailableError(f"SNS did not accept the message for topic '{topic}' ({ex}); try again later.")
+                return TransportUnavailableError(f"{service} did not accept the message for {kind} '{topic}' ({ex}); try again later.")
             if 400 <= _status(ex) < 500:   # a definite answer (expired credentials, a malformed request): SNS did not take it
-                return PublishRejectedError(f"SNS refused the message for topic '{topic}': {ex}")
+                return PublishRejectedError(f"{service} refused the message for {kind} '{topic}': {ex}")
         self._note_problem()   # a timeout, a connection failure or a server error: the message may or may not have been accepted
-        return PublishOutcomeUnknownError(f"SNS did not confirm the message for topic '{topic}' ({ex}). It may or may not have been accepted.")
+        return PublishOutcomeUnknownError(f"{service} did not confirm the message for {kind} '{topic}' ({ex}). It may or may not have been accepted.")
 
     # -- consuming ------------------------------------------------------------------------------------------
     def consumer_name(self, contract: ContractIdentity, command: bool) -> str:
-        """The consumer's identity (what the inbox keys on), the same as every SDK: ``<application>.<contract>`` for an event."""
-        if command:
-            raise UnsupportedTransportCapabilityError(PROVIDER, TransportCapabilities.COMMANDS, "Commands over AWS SQS are a separate capability (PT-941).")
-        return f"{self.application_name}.{contract.name}"
+        """The consumer's identity (what the inbox keys on), the same as every SDK: ``<application>.<contract>`` for an event, ``<application>.<contract>._command`` for a command."""
+        return topology.command_queue_name(self.application_name, contract.name) if command else f"{self.application_name}.{contract.name}"
 
     async def start_consuming(self, endpoints: list[ConsumerEndpoint], settings: ConsumeSettings) -> None:
         if self._sqs is None or not self._started:
             raise StartupError("The AWS SNS/SQS transport has not been started.")
-        if any(e.command for e in endpoints):
-            raise UnsupportedTransportCapabilityError(PROVIDER, TransportCapabilities.COMMANDS, "Commands over AWS SQS are a separate capability (PT-941).")
         self._retry = settings.retry
         self._shutdown_timeout = settings.shutdown_timeout
         prepared: list[tuple[ConsumerEndpoint, str, str, str]] = []
         try:
             # Phase 1 verifies or creates every queue, so a missing one fails startup before any handler runs; phase 2 starts receiving.
             for endpoint in endpoints:
-                queue, url, parking_url = await self._ensure_queues(endpoint.contract)
+                queue, url, parking_url = (await self._ensure_command_queues(self.application_name, endpoint.contract) if endpoint.command
+                                           else await self._ensure_queues(endpoint.contract))
                 prepared.append((endpoint, queue, url, parking_url))
         except (TransportResourceMissingError, ValueError):
             raise
@@ -731,5 +807,5 @@ class AwsSnsSqsTransport(MessageTransport):
         await self._delete(url, original)
 
 
-__all__ = ["AwsSnsSqsOptions", "AwsSnsSqsTransport", "TransportStats", "topic_for", "queue_for", "parking_queue_for", "escape", "HEADERS_ATTRIBUTE",
+__all__ = ["AwsSnsSqsOptions", "AwsSnsSqsTransport", "TransportStats", "command_queue_for", "topic_for", "queue_for", "parking_queue_for", "escape", "HEADERS_ATTRIBUTE",
            "PARKED_REASON_ATTRIBUTE", "PARKED_DETAIL_ATTRIBUTE"]

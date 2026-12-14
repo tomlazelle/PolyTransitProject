@@ -61,7 +61,7 @@ python3 -m venv "$work/aws-env"
 from polytransit import TransportCapabilities
 from polytransit.aws_sns_sqs import AwsSnsSqsOptions, AwsSnsSqsTransport
 t = AwsSnsSqsTransport("app", AwsSnsSqsOptions(region="eu-west-1"))
-assert t.provider == "aws-sns-sqs" and TransportCapabilities.EVENTS in t.capabilities and TransportCapabilities.COMMANDS not in t.capabilities and TransportCapabilities.REQUEST_REPLY not in t.capabilities
+assert t.provider == "aws-sns-sqs" and TransportCapabilities.EVENTS in t.capabilities and TransportCapabilities.COMMANDS in t.capabilities and TransportCapabilities.REQUEST_REPLY not in t.capabilities
 print("python aws extra ok")
 PY
 "$work/clean-env/bin/polytransit-admin" --help > /dev/null && echo "polytransit-admin entry point ok"

@@ -53,7 +53,7 @@ first, then .NET, Python and TypeScript (Go from PT-405), then a cross-language 
 The ordered stories above (PT-101 to PT-405) are delivered; the issues are the record. After them:
 
 * **Outbox providers (PT-7xx):** PostgreSQL, SQL Server, MongoDB and RavenDB behind one storage contract and conformance suite, plus a standalone dispatcher ([outbox](outbox.md)).
-* **Cloud transports (PT-8xx):** the provider-neutral transport contract ([ADR 015](adr/015-transport-providers.md)), the shared transport conformance suite, Azure Service Bus ([ADR 016](adr/016-azure-service-bus-events.md)) and AWS SNS/SQS ([ADR 017](adr/017-aws-sns-sqs-events.md)) for events and commands, with reliability and operations guidance. .NET, plus Python Azure Service Bus (PT-930–932) and AWS SNS/SQS events (PT-940) adapters; the other SDK adapters follow.
+* **Cloud transports (PT-8xx):** the provider-neutral transport contract ([ADR 015](adr/015-transport-providers.md)), the shared transport conformance suite, Azure Service Bus ([ADR 016](adr/016-azure-service-bus-events.md)) and AWS SNS/SQS ([ADR 017](adr/017-aws-sns-sqs-events.md)) for events and commands, with reliability and operations guidance. .NET, plus Python Azure Service Bus (PT-930–932) and AWS SNS/SQS events and commands (PT-940, PT-941) adapters; the other SDK adapters follow.
 * **Stabilization (PT-9xx), in progress:** workflow and CI repair, the cross-provider recovery matrix ([transport conformance](transport-conformance.md)), opt-in live-cloud tests ([live cloud](live-cloud.md)), the provider documentation and replay-identity audit; release-pipeline verification is next.
 
 ## Next
