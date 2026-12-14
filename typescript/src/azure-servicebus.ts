@@ -1,0 +1,538 @@
+/**
+ * The Azure Service Bus transport adapter for events (PT-933, docs/azure-service-bus-typescript.md, ADR 016).
+ *
+ * One **topic per event contract** (named exactly like the contract) and one **subscription per consuming application** on it (named exactly like the application), with the
+ * same wire format as the .NET adapter (`PolyTransit.AzureServiceBus`): the broker `MessageId` is `x-message-id`, every header an application property, the body the canonical
+ * envelope JSON. Workers of one application compete on that application's subscription; two applications each get their own copy.
+ *
+ * This is a separate entry point (`polytransit/azure-servicebus`) with `@azure/service-bus` as an optional peer dependency, so importing `polytransit` never loads an Azure SDK.
+ * Commands, request/response, notifications and native scheduling are not supported and fail deterministically (`UnsupportedTransportCapabilityError`).
+ */
+import {
+  ServiceBusAdministrationClient, ServiceBusClient, type ProcessErrorArgs, type ServiceBusMessage, type ServiceBusReceivedMessage, type ServiceBusReceiver, type ServiceBusSender,
+} from "@azure/service-bus";
+import type { ContractIdentity } from "./contracts.js";
+import { H } from "./envelope.js";
+import { PublishOutcomeUnknownError, PublishRejectedError, StartupError, TransportUnavailableError } from "./errors.js";
+import { readRetryCount, type InboundResult } from "./pipeline.js";
+import {
+  TransportCapabilities, TransportProvisioningMode, TransportResourceMissingError, UnsupportedTransportCapabilityError, classifyPublishOutcome,
+  type ConsumeSettings, type ConsumerEndpoint, type ConsumerTransport, type EventRouteTransport, type InboundTransportMessage, type MessageTransport, type OutboundTransportMessage,
+  type PublishOptions,
+} from "./transport.js";
+
+export const PROVIDER = "azure-service-bus";
+export const MAX_TOPIC_LENGTH = 260;
+export const MAX_SUBSCRIPTION_LENGTH = 50;
+/** Addresses a redelivered copy to one application's subscription (a subscription rule uses it; the transport also enforces it on receive). */
+export const TARGET_APPLICATION_PROPERTY = "x-target-application";
+export const TARGET_RULE_NAME = "polytransit-target";
+/** Milliseconds after a connection problem during which the transport reports itself not ready (the SDK reconnects by itself and gives no positive signal; a publish in the window is "not sent"). */
+export const PROBLEM_WINDOW_MS = 10_000;
+
+const TOPIC = /^[A-Za-z0-9]([A-Za-z0-9._/-]*[A-Za-z0-9])?$/;
+const SUBSCRIPTION = /^[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?$/;
+/** The longest dead-letter description kept (Service Bus limits it). */
+const DESCRIPTION_LIMIT = 4096;
+
+/** The topic of an event contract: its name (letters, digits, `. _ - /`, at most 260 characters, starting and ending with a letter or digit). Throws `RangeError` for a name that can never be a topic. */
+export function topicFor(contractName: string): string {
+  if (contractName.length > MAX_TOPIC_LENGTH || !TOPIC.test(contractName))
+    throw new RangeError(`The contract name '${contractName}' cannot be a Service Bus topic name (letters, digits, '.', '_', '-', '/', at most ${MAX_TOPIC_LENGTH} characters, starting and ending with a letter or digit).`);
+  return contractName;
+}
+
+/** The subscription of a consuming application: its name (letters, digits, `. _ -`, at most 50 characters, starting and ending with a letter or digit). Throws `RangeError` for a name that can never be one. */
+export function subscriptionFor(applicationName: string): string {
+  if (applicationName.length > MAX_SUBSCRIPTION_LENGTH || !SUBSCRIPTION.test(applicationName))
+    throw new RangeError(`The application name '${applicationName}' cannot be a Service Bus subscription name (letters, digits, '.', '_', '-', at most ${MAX_SUBSCRIPTION_LENGTH} characters, starting and ending with a letter or digit). Shorten the application name.`);
+  return applicationName;
+}
+
+/** The SQL filter of the target rule: untargeted messages and copies addressed to this application. */
+export function targetFilter(applicationName: string): string {
+  return `[${TARGET_APPLICATION_PROPERTY}] IS NULL OR [${TARGET_APPLICATION_PROPERTY}] = '${applicationName.replaceAll("'", "''")}'`;
+}
+
+/** Counters the transport keeps (the .NET adapter's meter, as plain numbers): read `transport.stats`, or export them yourself. */
+export interface TransportStats {
+  published: number;
+  /** By neutral outcome: `not-sent`, `rejected`, `unknown`. */
+  publishFailed: Record<string, number>;
+  /** By disposition: `ack`, `retry`, `defer`, `fault`, `invalid`, `discard`. */
+  settled: Record<string, number>;
+  /** Deliveries the broker accepted back after a failure or a shutdown. */
+  abandoned: number;
+  /** Settlements the broker refused because the lock had expired. */
+  lockLost: number;
+}
+
+/** An Azure credential (anything from `@azure/identity`, such as `DefaultAzureCredential`). */
+export interface TokenCredential {
+  getToken(scopes: string | string[], options?: any): Promise<{ token: string; expiresOnTimestamp: number } | null>;
+}
+
+export interface AzureServiceBusOptions {
+  /** Set `connectionString` (a shared access key, or the development emulator) **or** `fullyQualifiedNamespace` with a `credential` (for example `new DefaultAzureCredential()` from `@azure/identity`). */
+  connectionString?: string;
+  fullyQualifiedNamespace?: string;
+  credential?: TokenCredential;
+  /** `verify-existing` (default): create nothing, fail at startup naming anything missing; needs Send and Listen only. `create-if-missing`: create missing topics and subscriptions (needs Manage). */
+  provisioningMode?: TransportProvisioningMode;
+  /** Use the management API to create resources and to check a topic at startup. The development emulator has none: set false there. Default true. */
+  useManagementApi?: boolean;
+  /** Messages one subscription may handle at once. Default 1. */
+  maxConcurrentCalls?: number;
+  /** Milliseconds the message lock is renewed while a handler runs. Default 300000. */
+  maxAutoLockRenewalMs?: number;
+  /** Lock duration of subscriptions this transport creates, in seconds (5-300). Default 60. */
+  lockDurationSeconds?: number;
+  /** Deliveries before the broker dead-letters a message, on subscriptions this transport creates. Default 10. */
+  maxDeliveryCount?: number;
+  /** Milliseconds one send may take; past it the outcome is unknown. Default 30000. */
+  operationTimeoutMs?: number;
+  /** Retries of a broker operation inside the SDK before the failure is reported. Default 3. */
+  maxRetries?: number;
+  logger?: { info(msg: string): void; warn(msg: string): void; error(msg: string): void };
+}
+
+const silent = { info() {}, warn() {}, error() {} };
+
+/** The code of a Service Bus SDK error (`ServiceBusError.code`), the HTTP status of a management error, or undefined. */
+const codeOf = (e: unknown): string | undefined => (e as { code?: string } | null)?.code;
+const statusOf = (e: unknown): number | undefined => (e as { statusCode?: number } | null)?.statusCode;
+const isDenied = (e: unknown): boolean => codeOf(e) === "UnauthorizedAccess" || statusOf(e) === 401 || statusOf(e) === 403;
+/** A credential could not produce a token (`@azure/identity`): often a passing problem with the token endpoint, so a publish is not sent rather than rejected. */
+const isCredentialFailure = (e: unknown): boolean => ["AuthenticationError", "CredentialUnavailableError", "AggregateAuthenticationError"].includes((e as Error | null)?.name ?? "");
+const isNotFound = (e: unknown): boolean => codeOf(e) === "MessagingEntityNotFound" || statusOf(e) === 404;
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+/** The application properties as text. */
+function headersOf(properties: Record<string, unknown> | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(properties ?? {})) if (v !== null && v !== undefined) out[k] = typeof v === "string" ? v : String(v);
+  return out;
+}
+
+function bodyOf(message: ServiceBusReceivedMessage): Buffer {
+  const b = message.body as unknown;
+  if (Buffer.isBuffer(b)) return b;
+  if (b instanceof Uint8Array) return Buffer.from(b);
+  if (typeof b === "string") return Buffer.from(b, "utf8");
+  return Buffer.from(JSON.stringify(b), "utf8");   // an AMQP value body that was a JSON object: re-serialised
+}
+
+const describe = (reason: string, pairs: Record<string, string>): string => {
+  const text = reason + Object.entries(pairs).map(([k, v]) => `; ${k}=${v}`).join("");
+  return text.length <= DESCRIPTION_LIMIT ? text : text.slice(0, DESCRIPTION_LIMIT - 1) + "…";
+};
+
+/** Events over Azure Service Bus. Pass it as `new Messaging({ applicationName, transport })`; it serves one application (its subscription name). */
+export class AzureServiceBusTransport implements MessageTransport, ConsumerTransport, EventRouteTransport {
+  readonly provider = PROVIDER;
+  readonly capabilities: number;
+  readonly stats: TransportStats = { published: 0, publishFailed: {}, settled: {}, abandoned: 0, lockLost: 0 };
+  private readonly o: Required<Omit<AzureServiceBusOptions, "connectionString" | "fullyQualifiedNamespace" | "credential" | "logger">> & Pick<AzureServiceBusOptions, "connectionString" | "fullyQualifiedNamespace" | "credential">;
+  private readonly log: NonNullable<AzureServiceBusOptions["logger"]>;
+  private readonly publishes: ContractIdentity[] = [];
+  private client?: ServiceBusClient;
+  private admin?: ServiceBusAdministrationClient;
+  private readonly senders = new Map<string, ServiceBusSender>();
+  private readonly topics = new Set<string>();
+  private receivers: { receiver: ServiceBusReceiver; subscription: { close(): Promise<void> } }[] = [];
+  private readonly inflight = new Set<Promise<void>>();
+  private retry?: ConsumeSettings["retry"];
+  private shutdownTimeoutMs = 30_000;
+  private stopping = false;
+  private started = false;
+  private sendProblem = 0;      // Date.now() of the last sender connection problem; 0 = none
+  private receiveProblem = 0;   // the same for receivers: a healthy sender must not hide a broken consumer
+  private receiverFailed = false;   // a receiver hit a permanent problem (a deleted subscription, a lost role)
+
+  constructor(readonly applicationName: string, options: AzureServiceBusOptions) {
+    const hasCs = !!options.connectionString?.trim(), hasNs = !!options.fullyQualifiedNamespace?.trim();
+    if (hasCs === hasNs) throw new RangeError("Set either connectionString or fullyQualifiedNamespace with a credential (exactly one).");
+    if (hasNs && !options.credential) throw new RangeError("fullyQualifiedNamespace needs a credential (for example new DefaultAzureCredential() from @azure/identity).");
+    if (hasCs && options.credential) throw new RangeError("credential is only used with fullyQualifiedNamespace; do not set it together with connectionString.");
+    if (!applicationName?.trim()) throw new RangeError("applicationName is required");
+    this.o = {
+      provisioningMode: options.provisioningMode ?? TransportProvisioningMode.VerifyExisting, useManagementApi: options.useManagementApi ?? true, maxConcurrentCalls: options.maxConcurrentCalls ?? 1,
+      maxAutoLockRenewalMs: options.maxAutoLockRenewalMs ?? 300_000, lockDurationSeconds: options.lockDurationSeconds ?? 60,
+      maxDeliveryCount: options.maxDeliveryCount ?? 10, operationTimeoutMs: options.operationTimeoutMs ?? 30_000, maxRetries: options.maxRetries ?? 3,
+      connectionString: options.connectionString, fullyQualifiedNamespace: options.fullyQualifiedNamespace, credential: options.credential,
+    };
+    const o = this.o;
+    if (o.provisioningMode === TransportProvisioningMode.CreateIfMissing && !o.useManagementApi) throw new RangeError("create-if-missing needs the management API (useManagementApi: true); with no management API (the emulator) use verify-existing.");
+    if (!Number.isInteger(o.maxConcurrentCalls) || o.maxConcurrentCalls < 1) throw new RangeError("maxConcurrentCalls must be at least 1.");
+    if (o.maxAutoLockRenewalMs < 0) throw new RangeError("maxAutoLockRenewalMs must not be negative.");
+    if (!(o.lockDurationSeconds >= 5 && o.lockDurationSeconds <= 300)) throw new RangeError("lockDurationSeconds must be between 5 seconds and 5 minutes (Service Bus limit).");
+    if (!Number.isInteger(o.maxDeliveryCount) || o.maxDeliveryCount < 1) throw new RangeError("maxDeliveryCount must be at least 1.");
+    if (!(o.operationTimeoutMs > 0)) throw new RangeError("operationTimeoutMs must be positive.");
+    if (!Number.isInteger(o.maxRetries) || o.maxRetries < 0) throw new RangeError("maxRetries must not be negative.");
+    this.log = options.logger ?? silent;
+    this.capabilities = TransportCapabilities.Events | TransportCapabilities.Consuming | TransportCapabilities.EventRouteProvisioning | TransportCapabilities.PreprovisionedResources
+      | (o.useManagementApi ? TransportCapabilities.CreatesResources : 0);
+  }
+
+  // -- lifecycle ------------------------------------------------------------------------------------------
+  /** False before start, after stop, while a receiver reports a permanent problem, and for 10 seconds after the last connection problem a sender or receiver reported. */
+  get isReady(): boolean {
+    if (!this.started || !this.client || this.stopping || this.receiverFailed) return false;
+    const now = Date.now();
+    return (this.sendProblem === 0 || now - this.sendProblem > PROBLEM_WINDOW_MS) && (this.receiveProblem === 0 || now - this.receiveProblem > PROBLEM_WINDOW_MS);
+  }
+
+  declarePublisher(contract: ContractIdentity): void {
+    if (!this.publishes.some((c) => c.equals(contract))) this.publishes.push(contract);
+  }
+
+  /** A failure that says the namespace could not be reached right now (a startup may retry it). */
+  isUnreachable(error: unknown): boolean {
+    const code = codeOf(error);
+    if (code && ["ServiceCommunicationProblem", "ServiceTimeout", "ServerBusy", "ServiceUnavailable", "GeneralError"].includes(code)) return true;
+    if (code && ["ECONNREFUSED", "ECONNRESET", "ETIMEDOUT", "ENOTFOUND", "EAI_AGAIN", "EPIPE", "ECONNABORTED"].includes(code)) return true;
+    if (isCredentialFailure(error)) return true;
+    const name = (error as Error | null)?.name;
+    return name === "TimeoutError" || name === "OperationTimeoutError" || name === "ServiceBusError" && !isNotFound(error) && !isDenied(error) && code === undefined;
+  }
+
+  async start(): Promise<void> {
+    await this.closeReceivers();
+    await this.disposeClients();
+    this.stopping = false;
+    const o = this.o;
+    try {
+      const clientOptions = { retryOptions: { maxRetries: o.maxRetries, timeoutInMs: o.operationTimeoutMs } };
+      if (o.connectionString) {
+        this.client = new ServiceBusClient(o.connectionString, clientOptions);
+        if (o.useManagementApi) this.admin = new ServiceBusAdministrationClient(o.connectionString);
+      } else {
+        this.client = new ServiceBusClient(o.fullyQualifiedNamespace!, o.credential!, clientOptions);
+        if (o.useManagementApi) this.admin = new ServiceBusAdministrationClient(o.fullyQualifiedNamespace!, o.credential!);
+      }
+      for (const identity of this.publishes) await this.ensureEventRoute(identity);   // a publisher declares its topics when it starts
+    } catch (ex) {
+      await this.disposeClients();
+      if (ex instanceof TransportResourceMissingError || ex instanceof RangeError) throw ex;
+      throw new StartupError(`Azure Service Bus unavailable: ${(ex as Error).message}`, this.isUnreachable(ex), { cause: ex });
+    }
+    this.started = true;
+  }
+
+  private async disposeClients(): Promise<void> {
+    this.started = false;
+    this.topics.clear();
+    this.receiverFailed = false;
+    this.sendProblem = this.receiveProblem = 0;
+    const senders = [...this.senders.values()];
+    this.senders.clear();
+    const { admin, client } = this;
+    this.admin = this.client = undefined;
+    for (const closer of [...senders.map((s) => () => s.close()), ...(client ? [() => client.close()] : [])]) await closer().catch(() => {});
+    void admin;   // the management client holds no connection
+  }
+
+  async stop(): Promise<void> {
+    await this.stopConsuming();
+    await this.disposeClients();
+  }
+
+  // -- provisioning ---------------------------------------------------------------------------------------
+  private unauthorized(resource: string, action: string, ex: unknown): TransportResourceMissingError {
+    return new TransportResourceMissingError(resource, `Not authorized to ${action} '${resource}'. create-if-missing needs Manage rights; verify-existing needs Send and Listen (and Manage only to check topics through the management API). (${(ex as Error).message})`, { cause: ex });
+  }
+
+  /** Creates (`create-if-missing`) or verifies (`verify-existing`, with the management API) the topic of an event contract. Idempotent. */
+  async ensureEventRoute(contract: ContractIdentity): Promise<void> {
+    if (!this.client) throw new TransportUnavailableError("The transport is not started.");
+    const topic = topicFor(contract.name);
+    if (this.topics.has(topic)) return;
+    if (this.admin) {
+      try {
+        if (this.o.provisioningMode === TransportProvisioningMode.CreateIfMissing) {
+          try {
+            await this.admin.createTopic(topic);
+            this.log.info(`Topology created: topic ${topic}`);
+          } catch (ex) {
+            if (statusOf(ex) !== 409) throw ex;   // already exists
+          }
+        } else {
+          try {
+            await this.admin.getTopic(topic);
+          } catch (ex) {
+            if (statusOf(ex) === 404) throw new TransportResourceMissingError(topic, `The Service Bus topic '${topic}' does not exist. Create it (and a subscription per consuming application), or set provisioningMode to create-if-missing.`, { cause: ex });
+            throw ex;
+          }
+        }
+      } catch (ex) {
+        if (ex instanceof TransportResourceMissingError) throw ex;
+        if (!isDenied(ex)) throw ex;
+        if (this.o.provisioningMode === TransportProvisioningMode.CreateIfMissing) throw this.unauthorized(topic, "create", ex);
+        // A Send-only identity cannot look at the topic through the management API; the publish itself will name a missing topic.
+        this.log.warn(`Not authorized to check that topic '${topic}' exists (Manage rights, or useManagementApi: false); the first publish will report it if it is missing`);
+      }
+    }
+    this.topics.add(topic);
+  }
+
+  private async ensureSubscription(topic: string, subscription: string): Promise<void> {
+    const o = this.o;
+    if (o.provisioningMode === TransportProvisioningMode.CreateIfMissing) {
+      const admin = this.admin!;
+      try {
+        try {
+          await admin.createTopic(topic);
+          this.log.info(`Topology created: topic ${topic}`);
+        } catch (ex) {
+          if (statusOf(ex) !== 409) throw ex;
+        }
+        try {
+          await admin.createSubscription(topic, subscription, { lockDuration: `PT${o.lockDurationSeconds}S`, maxDeliveryCount: o.maxDeliveryCount });
+        } catch (ex) {
+          if (statusOf(ex) === 409) return;   // never altered afterwards
+          throw ex;
+        }
+        try {
+          // The target rule replaces the default match-everything rule: untargeted events and redelivery copies addressed to this application only.
+          await admin.createRule(topic, subscription, TARGET_RULE_NAME, { sqlExpression: targetFilter(this.applicationName) });
+          await admin.deleteRule(topic, subscription, "$Default").catch((ex) => { if (statusOf(ex) !== 404) throw ex; });
+        } catch (ex) {
+          // Never leave a subscription we created without its rule: the next start would find it and, never altering it, keep it that way.
+          await admin.deleteSubscription(topic, subscription).catch(() => {});
+          throw ex;
+        }
+        this.log.info(`Topology created: subscription ${topic}/${subscription}`);
+      } catch (ex) {
+        if (isDenied(ex)) throw this.unauthorized(`${topic}/${subscription}`, "create", ex);
+        throw ex;
+      }
+      return;
+    }
+    // verify-existing: a read-only look at the subscription on the data plane (Listen is enough); nothing is created.
+    const probe = this.client!.createReceiver(topic, subscription);
+    try {
+      await probe.peekMessages(1);
+    } catch (ex) {
+      if (isNotFound(ex))
+        throw new TransportResourceMissingError(`${topic}/${subscription}`, `The Service Bus subscription '${subscription}' on topic '${topic}' does not exist. Create it (with the '${TARGET_RULE_NAME}' rule from docs/azure-service-bus.md), or set provisioningMode to create-if-missing.`, { cause: ex });
+      if (isDenied(ex)) throw this.unauthorized(`${topic}/${subscription}`, "listen on", ex);
+      throw ex;
+    } finally {
+      await probe.close().catch(() => {});
+    }
+  }
+
+  // -- publishing -----------------------------------------------------------------------------------------
+  private sender(topic: string): ServiceBusSender {
+    let s = this.senders.get(topic);
+    if (!s) this.senders.set(topic, (s = this.client!.createSender(topic)));
+    return s;
+  }
+
+  private async dropSender(topic: string): Promise<void> {
+    const s = this.senders.get(topic);
+    this.senders.delete(topic);
+    await s?.close().catch(() => {});
+  }
+
+  async publish(message: OutboundTransportMessage, options?: PublishOptions): Promise<void> {
+    try {
+      await this.publishCore(message, options);
+    } catch (ex) {
+      try {
+        const outcome = classifyPublishOutcome(ex);
+        this.stats.publishFailed[outcome] = (this.stats.publishFailed[outcome] ?? 0) + 1;
+      } catch { /* not a publish outcome (an abort, a bug): nothing to count */ }
+      throw ex;
+    }
+  }
+
+  private async publishCore(message: OutboundTransportMessage, options?: PublishOptions): Promise<void> {
+    if (message.endpoint !== undefined) throw new UnsupportedTransportCapabilityError(PROVIDER, TransportCapabilities.Commands, "Commands over Service Bus are a separate capability (PT-934); a command is never sent as an event.");
+    if (!this.client || !this.started) throw new TransportUnavailableError("Cannot publish: the transport is not started (or was stopped).");
+    options?.signal?.throwIfAborted();
+    let topic: string;
+    try {
+      topic = topicFor(message.contract.name);
+    } catch (ex) {   // it can never be sent: refused at once, not retried as if a resource were missing
+      throw new PublishRejectedError((ex as Error).message);
+    }
+    const headers = { ...message.headers };
+    const sb: ServiceBusMessage = {
+      body: message.body, contentType: "application/json", messageId: message.headers[H.messageId], correlationId: headers[H.correlationId], applicationProperties: headers,
+      ...(message.ttlMs ? { timeToLive: message.ttlMs } : {}),   // persistent=false has no Service Bus meaning: always durable
+    };
+    try {
+      await this.sender(topic).sendMessages(sb, { abortSignal: options?.signal });
+      this.sendProblem = 0;
+      this.stats.published++;
+    } catch (ex) {
+      if (options?.signal?.aborted) throw options.signal.reason ?? ex;   // an abort is not a neutral outcome
+      const code = codeOf(ex);
+      if (isNotFound(ex)) {
+        await this.dropSender(topic);
+        throw new TransportResourceMissingError(topic, `The Service Bus topic '${topic}' does not exist. Create it, or set provisioningMode to create-if-missing.`, { cause: ex });
+      }
+      if (isCredentialFailure(ex)) throw new TransportUnavailableError(`Could not get a token to send to '${topic}' (${(ex as Error).message}); try again later.`, { cause: ex });
+      if (isDenied(ex)) throw new PublishRejectedError(`Not authorized to send to '${topic}': ${(ex as Error).message}`, { cause: ex });
+      if (code === "MessageSizeExceeded" || code === "MessagingEntityDisabled") throw new PublishRejectedError(`Service Bus refused the message for '${topic}': ${(ex as Error).message}`, { cause: ex });
+      if (code === "ServerBusy" || code === "QuotaExceeded") throw new TransportUnavailableError(`Service Bus did not accept the message for '${topic}' (${(ex as Error).message}); try again later.`, { cause: ex });
+      this.sendProblem = Date.now();   // a timeout or a communication problem: the message may or may not have been accepted
+      throw new PublishOutcomeUnknownError(`Service Bus did not confirm the message for '${topic}' (${(ex as Error).message}). It may or may not have been accepted.`, { cause: ex });
+    }
+  }
+
+  // -- consuming ------------------------------------------------------------------------------------------
+  /** The consumer's identity (what the inbox keys on), the same as every SDK: `<application>.<contract>` for an event. */
+  consumerName(contract: ContractIdentity, command: boolean): string {
+    if (command) throw new UnsupportedTransportCapabilityError(PROVIDER, TransportCapabilities.Commands, "Commands over Service Bus are a separate capability (PT-934).");
+    return `${this.applicationName}.${contract.name}`;
+  }
+
+  async startConsuming(endpoints: ConsumerEndpoint[], settings: ConsumeSettings): Promise<void> {
+    if (!this.client || !this.started) throw new StartupError("The Azure Service Bus transport has not been started.");
+    if (endpoints.some((e) => e.command)) throw new UnsupportedTransportCapabilityError(PROVIDER, TransportCapabilities.Commands, "Commands over Service Bus are a separate capability (PT-934).");
+    this.retry = settings.retry;
+    this.shutdownTimeoutMs = settings.shutdownTimeoutMs;
+    const subscription = subscriptionFor(this.applicationName);
+    const entities = endpoints.map((e) => ({ endpoint: e, topic: topicFor(e.contract.name) }));
+    try {
+      // Phase 1 verifies or creates every subscription, so a missing one fails startup before any handler runs; phase 2 starts receiving.
+      for (const { topic } of entities) await this.ensureSubscription(topic, subscription);
+    } catch (ex) {
+      if (ex instanceof TransportResourceMissingError || ex instanceof RangeError) throw ex;
+      throw new StartupError(`Azure Service Bus unavailable: ${(ex as Error).message}`, this.isUnreachable(ex), { cause: ex });
+    }
+    try {
+      for (const { endpoint, topic } of entities) {
+        const receiver = this.client.createReceiver(topic, subscription, { receiveMode: "peekLock", maxAutoLockRenewalDurationInMs: this.o.maxAutoLockRenewalMs, skipParsingBodyAsJson: true });
+        const handle = receiver.subscribe({
+          processMessage: (message) => this.track(this.onMessage(receiver, message, endpoint, topic, subscription)),
+          processError: async (args: ProcessErrorArgs) => this.onError(args, topic, subscription),
+        }, { autoCompleteMessages: false, maxConcurrentCalls: this.o.maxConcurrentCalls });
+        this.receivers.push({ receiver, subscription: handle });
+        this.log.info(`Consumer started on ${topic}/${subscription} for contract ${endpoint.contract}`);
+      }
+    } catch (ex) {
+      await this.closeReceivers();   // never leave the receivers of a failed start delivering to handlers
+      throw new StartupError(`Azure Service Bus unavailable: ${(ex as Error).message}`, this.isUnreachable(ex), { cause: ex });
+    }
+  }
+
+  private track(work: Promise<void>): Promise<void> {
+    const tracked = work.finally(() => this.inflight.delete(tracked));
+    this.inflight.add(tracked);
+    return tracked;
+  }
+
+  private async onError(args: ProcessErrorArgs, topic: string, subscription: string): Promise<void> {
+    if (this.stopping) return;
+    this.receiveProblem = Date.now();
+    const label = `${topic}/${subscription}`;
+    if (isNotFound(args.error) || isDenied(args.error)) {
+      this.receiverFailed = true;   // a deleted subscription or a lost role does not heal by itself: stay unhealthy
+      this.log.error(`Cannot receive from ${label}: ${args.error.message}`);
+    } else this.log.warn(`Service Bus receive error on ${label} (${args.errorSource}): ${args.error.message}`);
+  }
+
+  /** Stops taking deliveries, lets in-flight handlers finish within the shutdown timeout, then abandons the rest (their messages are delivered again). */
+  async stopConsuming(): Promise<void> {
+    this.stopping = true;
+    await Promise.all(this.receivers.map((r) => r.subscription.close().catch(() => {})));   // stops new deliveries; the links stay open so running handlers can still settle
+    if (this.inflight.size) {
+      const drained = Promise.allSettled([...this.inflight]);
+      let timer: NodeJS.Timeout | undefined;
+      const timedOut = await Promise.race([drained.then(() => false), new Promise<boolean>((r) => { timer = setTimeout(() => r(true), this.shutdownTimeoutMs); })]);
+      clearTimeout(timer);
+      if (timedOut) this.log.warn(`Shutdown timeout: ${this.inflight.size} handler(s) still running; their messages will be delivered again`);
+    }
+    await this.closeReceivers();
+  }
+
+  private async closeReceivers(): Promise<void> {
+    const receivers = this.receivers;
+    this.receivers = [];
+    await Promise.all(receivers.map(async (r) => { await r.subscription.close().catch(() => {}); await r.receiver.close().catch(() => {}); }));
+  }
+
+  private async onMessage(receiver: ServiceBusReceiver, message: ServiceBusReceivedMessage, endpoint: ConsumerEndpoint, topic: string, subscription: string): Promise<void> {
+    this.receiveProblem = 0;
+    const headers = headersOf(message.applicationProperties);
+    const label = `${topic}/${subscription}`;
+    try {
+      // A redelivery copy addressed to another application (the subscription rule normally keeps these out): not ours, drop our copy.
+      const target = headers[TARGET_APPLICATION_PROPERTY];
+      delete headers[TARGET_APPLICATION_PROPERTY];   // routing only: never shown to the handler
+      if (target !== undefined && target !== this.applicationName) {
+        await receiver.completeMessage(message);
+        return;
+      }
+      const inbound: InboundTransportMessage = { body: bodyOf(message), headers, messageId: headers[H.messageId] ?? (message.messageId === undefined ? undefined : String(message.messageId)) };
+      const result = await endpoint.handler.handle(inbound);
+      await this.settle(receiver, message, headers, result, topic, label);
+      this.stats.settled[result.disposition] = (this.stats.settled[result.disposition] ?? 0) + 1;   // only a settlement the broker accepted
+      if (["invalid", "fault", "discard"].includes(result.disposition) && endpoint.handler.notifyFailure) {
+        try { await endpoint.handler.notifyFailure(inbound, result); } catch (ex) { this.log.warn(`Could not notify the handler of a failed delivery: ${(ex as Error).message}`); }
+      }
+    } catch (ex) {
+      // Includes a lost lock or connection mid-flight: the broker delivers it again. Pause so a broken dependency cannot cause a hot redelivery loop.
+      if (codeOf(ex) === "MessageLockLost") {
+        this.stats.lockLost++;
+        this.log.warn(`The lock on a message from ${label} was lost; it will be delivered again`);
+      } else this.log.error(`Failed to complete a delivery from ${label}; it will be delivered again: ${(ex as Error).message}`);
+      await receiver.abandonMessage(message).then(() => { this.stats.abandoned++; }, () => this.log.warn("Could not abandon a delivery (its lock is probably lost); the broker delivers it again"));
+      if (!this.stopping) await sleep(1000);   // after the abandon, so a shutdown has already given the message back
+    }
+  }
+
+  private async settle(receiver: ServiceBusReceiver, message: ServiceBusReceivedMessage, headers: Record<string, string>, result: InboundResult, topic: string, label: string): Promise<void> {
+    const retry = this.retry!;
+    switch (result.disposition) {
+      case "ack":
+      case "discard":
+        await receiver.completeMessage(message);
+        return;
+      case "retry": {
+        // Wait in the broker, not here: a copy addressed to this application's subscription is scheduled for the delay, then the original is completed.
+        const failed = readRetryCount(headers) + 1;
+        await this.redeliver(topic, message, headers, { [H.retryCount]: String(failed), [H.retryReason]: result.reason ?? "consumer failed", [H.retryTimestamp]: new Date().toISOString() }, retry.delayMs(failed));
+        await receiver.completeMessage(message);
+        return;
+      }
+      case "defer": {
+        const delay = retry.delayMs(Math.max(1, readRetryCount(headers)));
+        await this.redeliver(topic, message, headers, { [H.retryReason]: result.reason ?? "deferred" }, delay > 0 ? delay : 1000);
+        await receiver.completeMessage(message);
+        return;
+      }
+      case "invalid": {
+        const errors = JSON.stringify(result.errors.map((e) => ({ path: e.path, message: e.message })));
+        const stamp = { [H.invalidErrors]: errors, [H.invalidTimestamp]: new Date().toISOString(), [H.invalidConsumer]: this.applicationName };
+        await receiver.deadLetterMessage(message, { deadLetterReason: "invalid", deadLetterErrorDescription: describe(result.reason ?? "invalid message", stamp), ...stamp });
+        this.log.warn(`Invalid message dead-lettered on ${label}: ${result.reason}`);
+        return;
+      }
+      case "fault": {
+        const stamp = { [H.errorTimestamp]: new Date().toISOString(), [H.errorConsumer]: this.applicationName };
+        await receiver.deadLetterMessage(message, { deadLetterReason: "fault", deadLetterErrorDescription: describe(result.reason ?? "consumer failed", stamp), ...stamp });
+        this.log.error(`Message dead-lettered on ${label} after repeated consumer failures: ${result.reason}`);
+        return;
+      }
+    }
+  }
+
+  /** A copy of the delivery, addressed to this application's subscription only, becoming visible after `delayMs`. */
+  private async redeliver(topic: string, original: ServiceBusReceivedMessage, headers: Record<string, string>, extra: Record<string, string>, delayMs: number): Promise<void> {
+    // A fresh broker message id: a topic with duplicate detection would drop a copy that reused the original's. The PolyTransit id stays in x-message-id.
+    const copy: ServiceBusMessage = {
+      body: bodyOf(original), contentType: original.contentType, messageId: crypto.randomUUID().replaceAll("-", ""), correlationId: original.correlationId,
+      applicationProperties: { ...headers, ...extra, [TARGET_APPLICATION_PROPERTY]: this.applicationName },
+      // The copy expires when the original would have, not later.
+      ...(original.expiresAtUtc ? { timeToLive: Math.max(1, original.expiresAtUtc.getTime() - Date.now()) } : {}),
+    };
+    const sender = this.sender(topic);
+    if (delayMs <= 0) await sender.sendMessages(copy);
+    else await sender.scheduleMessages(copy, new Date(Date.now() + delayMs));
+  }
+}
+

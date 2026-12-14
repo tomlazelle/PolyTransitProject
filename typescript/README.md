@@ -57,3 +57,10 @@ handling (at-least-once, same message id). Same table and stored functions as th
 Status: alpha. Node 20+, ESM only.
 
 **Scheduling (PT-630).** `Scheduler` delivers an event or command later, at a UTC instant, through a pluggable `ScheduleProvider` (idempotent create, status, cancel, reschedule, explicit `tooLate` races, `AbortSignal` support). `FakeScheduleProvider` is the in-memory test double; the first-party PostgreSQL scheduler is reached through the scheduling gateway with `createProvider("native", { baseUrl })` ([`examples/scheduling-gateway.mjs`](examples/scheduling-gateway.mjs)); Hangfire is `createProvider("hangfire", { baseUrl })` against a gateway on the Hangfire backend; Quartz is `createProvider("quartz", { baseUrl })`. See [`examples/scheduling-fake.mjs`](examples/scheduling-fake.mjs) and the [Scheduling wiki](https://github.com/tomlazelle/PolyTransitProject/wiki/Scheduling).
+
+## Azure Service Bus (optional, events)
+
+`npm install @azure/service-bus`, then ``new Messaging({ applicationName, transport: new AzureServiceBusTransport(app, { connectionString }) })` from `polytransit/azure-servicebus`: events over Service Bus topics and
+subscriptions with the .NET adapter's entity names and wire format, `verify-existing` or `create-if-missing` provisioning, and the neutral publish outcomes. Commands, request/response and notifications are not supported
+and fail explicitly. See [`docs/azure-service-bus-typescript.md`](../docs/azure-service-bus-typescript.md).
+

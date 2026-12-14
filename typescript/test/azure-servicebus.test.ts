@@ -1,0 +1,441 @@
+// PT-933: the Azure Service Bus event transport (docs/azure-service-bus-typescript.md).
+// The first group needs no broker. The rest run against the Service Bus **emulator** (`docker compose -f docker-compose.servicebus.yml up -d --wait`,
+// POLYTRANSIT_ASB_CONNECTION_STRING): its entities come from conformance/servicebus/emulator-config.json (topics conf.az00.., subscriptions azapp1..azapp4 with the target rule),
+// so the adapter runs verify-existing without the management API, exactly how a production namespace managed by infrastructure code is used.
+// The real-namespace test runs only with POLYTRANSIT_ASB_REAL_CONNECTION_STRING (a disposable Standard-tier namespace with Manage rights; docs/live-cloud.md).
+import { randomUUID } from "node:crypto";
+import { ServiceBusClient, ServiceBusAdministrationClient } from "@azure/service-bus";
+import { describe, expect, it } from "vitest";
+import {
+  ContractIdentity, ContractValidationError, InMemoryInboxStore, Messaging, PublishOutcomeUnknownError, PublishRejectedError, SchemaValidator, StartupError, TransportCapabilities,
+  TransportProvisioningMode, TransportResourceMissingError, TransportUnavailableError, UnsupportedTransportCapabilityError, classifyPublishOutcome, type MessageContext,
+  type OutboundTransportMessage,
+} from "../src/index.js";
+import { AzureServiceBusTransport, subscriptionFor, targetFilter, topicFor, type AzureServiceBusOptions } from "../src/azure-servicebus.js";
+
+const EMULATOR = process.env.POLYTRANSIT_ASB_CONNECTION_STRING;
+const REAL = process.env.POLYTRANSIT_ASB_REAL_CONNECTION_STRING;
+const emulator = EMULATOR ? describe : describe.skip;
+const real = REAL ? describe : describe.skip;
+
+const SCHEMA = { $schema: "https://json-schema.org/draft/2020-12/schema", type: "object", required: ["text"], properties: { text: { type: "string" } }, additionalProperties: false };
+const APPS = ["azapp1", "azapp2", "azapp3", "azapp4"];   // the subscriptions the emulator configuration creates on every topic
+let topicCounter = 0;
+const nextTopic = () => {
+  const n = topicCounter++;
+  if (n >= 40) throw new Error("the emulator configuration has 40 topics; add more to conformance/servicebus/emulator-config.json");
+  return `conf.az${String(n).padStart(2, "0")}`;
+};
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+async function until(predicate: () => boolean, timeoutMs = 30_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!predicate()) {
+    if (Date.now() > deadline) throw new Error("timed out waiting");
+    await wait(100);
+  }
+}
+
+const options = (extra: Partial<AzureServiceBusOptions> = {}): AzureServiceBusOptions => ({ connectionString: EMULATOR!, useManagementApi: false, operationTimeoutMs: 10_000, maxRetries: 1, ...extra });
+
+function bus(app: string, topic: string, handler?: (ctx: MessageContext) => void | Promise<void>, o: { validate?: boolean; publish?: boolean; attempts?: number; inbox?: boolean; transport?: Partial<AzureServiceBusOptions> } = {}): Messaging {
+  const m = new Messaging({
+    applicationName: app, transport: new AzureServiceBusTransport(app, options(o.transport)), retryInitialDelayMs: 0, retryJitter: false, maxConsumerAttempts: o.attempts ?? 5,
+    shutdownTimeoutMs: 5000, logger: process.env.TS_DEBUG ? console : undefined, ...(o.inbox ? { inbox: new InMemoryInboxStore() } : {}),
+  } as any);
+  if (o.publish !== false) m.publishes(`${topic}:1.0`, { validate: o.validate ?? false });
+  if (handler) m.consumes(`${topic}:1.0`, handler, { validate: o.validate ?? false });
+  if (o.validate) (m as any).store.add({ identity: ContractIdentity.parse(`${topic}:1.0`), hash: "sha256:x", validator: new SchemaValidator(SCHEMA) });
+  return m;
+}
+
+/** Everything on a dead-letter queue, taken off it. */
+async function deadLetters(topic: string, app: string, waitMs = 10_000) {
+  const client = new ServiceBusClient(EMULATOR!);
+  try {
+    const receiver = client.createReceiver(topic, app, { subQueueType: "deadLetter", receiveMode: "peekLock", skipParsingBodyAsJson: true });
+    const messages = await receiver.receiveMessages(10, { maxWaitTimeInMs: waitMs });
+    for (const m of messages) await receiver.completeMessage(m);
+    await receiver.close();
+    return messages;
+  } finally {
+    await client.close();
+  }
+}
+
+describe("the Azure Service Bus transport: no broker needed", () => {
+  it("names entities like the .NET adapter", () => {
+    expect(topicFor("orders.order-submitted")).toBe("orders.order-submitted");
+    expect(subscriptionFor("billing")).toBe("billing");
+    expect(targetFilter("billing")).toBe("[x-target-application] IS NULL OR [x-target-application] = 'billing'");
+    expect(targetFilter("o'brien")).toBe("[x-target-application] IS NULL OR [x-target-application] = 'o''brien'");
+  });
+
+  it.each(["", "-a", "a-", "a b", "a".repeat(261), "a/"])("names the rule when a contract name cannot be a topic: %j", (name) => {
+    expect(() => topicFor(name)).toThrow(/topic name/);
+  });
+
+  it.each(["", "a/b", "-a", "a".repeat(51), "a b"])("names the rule when an application name cannot be a subscription: %j", (name) => {
+    expect(() => subscriptionFor(name)).toThrow(/subscription name/);
+  });
+
+  it.each<[Partial<AzureServiceBusOptions>, RegExp]>([
+    [{}, /exactly one/],
+    [{ connectionString: "x", fullyQualifiedNamespace: "y" }, /exactly one/],
+    [{ fullyQualifiedNamespace: "ns.servicebus.windows.net" }, /needs a credential/],
+    [{ connectionString: "x", credential: { getToken: async () => null } }, /only used with/],
+    [{ connectionString: "x", provisioningMode: TransportProvisioningMode.CreateIfMissing, useManagementApi: false }, /needs the management API/],
+    [{ connectionString: "x", maxConcurrentCalls: 0 }, /maxConcurrentCalls/],
+    [{ connectionString: "x", lockDurationSeconds: 1 }, /lockDurationSeconds/],
+    [{ connectionString: "x", maxDeliveryCount: 0 }, /maxDeliveryCount/],
+    [{ connectionString: "x", operationTimeoutMs: 0 }, /operationTimeoutMs/],
+    [{ connectionString: "x", maxRetries: -1 }, /maxRetries/],
+  ])("refuses options that cannot work before any connection: %j", (o, message) => {
+    expect(() => new AzureServiceBusTransport("app", o)).toThrow(message);
+  });
+
+  it("creates nothing by default and declares exactly what it supports", () => {
+    const t = new AzureServiceBusTransport("app", { connectionString: "x" });
+    expect(t.provider).toBe("azure-service-bus");
+    for (const c of ["Events", "Consuming", "EventRouteProvisioning", "CreatesResources", "PreprovisionedResources"] as const) expect(t.capabilities & TransportCapabilities[c]).toBe(TransportCapabilities[c]);
+    for (const c of ["Commands", "RequestReply", "Notifications", "DelayedDelivery", "UnroutableDetection"] as const) expect(t.capabilities & TransportCapabilities[c]).toBe(0);
+    expect(new AzureServiceBusTransport("app", { connectionString: "x", useManagementApi: false }).capabilities & TransportCapabilities.CreatesResources).toBe(0);
+    const m = new Messaging({ applicationName: "app", transport: t });
+    expect(() => m.sends("scratch.do:1.0", { validate: false })).toThrow(UnsupportedTransportCapabilityError);
+    expect(() => m.requests("a.ask:1.0", "a.answer:1.0", { validate: false })).toThrow(UnsupportedTransportCapabilityError);
+  });
+
+  it("keys the inbox on <application>.<contract> and refuses a command consumer name", () => {
+    const t = new AzureServiceBusTransport("billing", { connectionString: "x" });
+    expect(t.consumerName(ContractIdentity.parse("orders.order-submitted:1.0"), false)).toBe("billing.orders.order-submitted");
+    expect(() => t.consumerName(ContractIdentity.parse("orders.cancel-order:1.0"), true)).toThrow(UnsupportedTransportCapabilityError);
+  });
+
+  it("classifies a missing resource as not sent and a rejection as rejected", () => {
+    expect(classifyPublishOutcome(new TransportResourceMissingError("t"))).toBe("not-sent");
+    expect(classifyPublishOutcome(new PublishRejectedError("x"))).toBe("rejected");
+    expect(classifyPublishOutcome(new PublishOutcomeUnknownError("x"))).toBe("unknown");
+  });
+
+  const message = (name: string, extra: Partial<OutboundTransportMessage> = {}): OutboundTransportMessage =>
+    ({ contract: ContractIdentity.parse(`${name}:1.0`), body: Buffer.from("{}"), headers: { "x-message-id": randomUUID() }, ...extra });
+
+  it("refuses a command and never sends it as an event", async () => {
+    const t = new AzureServiceBusTransport("app", { connectionString: "x" });
+    (t as any).client = {};
+    (t as any).started = true;
+    await expect(t.publish(message("a.b", { endpoint: "billing" }))).rejects.toBeInstanceOf(UnsupportedTransportCapabilityError);
+  });
+
+  it("rejects a name that can never be a topic, not retried as a missing resource", async () => {
+    const t = new AzureServiceBusTransport("app", { connectionString: "x" });
+    (t as any).client = {};
+    (t as any).started = true;
+    const error = await t.publish(message(`${"a.".repeat(130)}a`)).catch((e) => e);
+    expect(error).toBeInstanceOf(PublishRejectedError);
+    expect(error.message).toMatch(/topic name/);
+    expect(classifyPublishOutcome(error)).toBe("rejected");
+  });
+
+  it("sends the time to live and counts a publish", async () => {
+    const sent: any[] = [];
+    const t = new AzureServiceBusTransport("app", { connectionString: "x" });
+    (t as any).client = {};
+    (t as any).started = true;
+    (t as any).senders.set("a.b", { sendMessages: async (m: unknown) => void sent.push(m) });
+    await t.publish(message("a.b", { ttlMs: 30_000 }));
+    expect(sent[0].timeToLive).toBe(30_000);
+    expect(sent[0].contentType).toBe("application/json");
+    expect(t.stats.published).toBe(1);
+  });
+
+  it("maps a credential failure to not sent, not rejected", async () => {
+    const t = new AzureServiceBusTransport("app", { connectionString: "x" });
+    (t as any).client = {};
+    (t as any).started = true;
+    const failure = Object.assign(new Error("token endpoint unreachable"), { name: "AuthenticationError" });
+    (t as any).senders.set("a.b", { sendMessages: async () => { throw failure; } });
+    const error = await t.publish(message("a.b")).catch((e) => e);
+    expect(error).toBeInstanceOf(TransportUnavailableError);
+    expect(error).not.toBeInstanceOf(PublishOutcomeUnknownError);
+    expect(classifyPublishOutcome(error)).toBe("not-sent");
+  });
+
+  it("is not sent before start", async () => {
+    const t = new AzureServiceBusTransport("app", { connectionString: "x" });
+    await expect(t.publish(message("a.b"))).rejects.toBeInstanceOf(TransportUnavailableError);
+    expect(t.isReady).toBe(false);
+  });
+
+  it("fails a consumer's startup with a transient cause and a publish is unknown, when the namespace is unreachable", async () => {
+    const cs = "Endpoint=sb://127.0.0.1:1;SharedAccessKeyName=k;SharedAccessKey=v;UseDevelopmentEmulator=true;";
+    const t = new AzureServiceBusTransport("app", { connectionString: cs, useManagementApi: false, maxRetries: 0, operationTimeoutMs: 3000 });
+    const m = new Messaging({ applicationName: "app", transport: t });
+    m.consumes("a.b:1.0", () => {}, { validate: false });
+    const error = await m.start().catch((e) => e);
+    expect(error).toBeInstanceOf(StartupError);
+    expect(error.transient).toBe(true);
+    expect(t.isReady).toBe(false);
+    const p = new Messaging({ applicationName: "app", transport: new AzureServiceBusTransport("app", { connectionString: cs, useManagementApi: false, maxRetries: 0, operationTimeoutMs: 3000 }) });
+    p.publishes("a.b:1.0", { validate: false });
+    await p.start();   // the SDK connects on first use: a publisher starts, and its first publish says what happened
+    try {
+      await expect(p.publish("a.b", { text: "x" })).rejects.toBeInstanceOf(PublishOutcomeUnknownError);
+      expect(p.messageTransport.isReady).toBe(false);
+    } finally {
+      await p.stop();
+    }
+  }, 30_000);
+});
+
+emulator("the Azure Service Bus transport against the emulator", () => {
+  it("gives every subscribed application one copy with the envelope intact", async () => {
+    const topic = nextTopic();
+    const got: Record<string, MessageContext[]> = { azapp1: [], azapp2: [], azapp3: [] };
+    const consumers = Object.keys(got).map((app) => bus(app, topic, (ctx) => void got[app]!.push(ctx), { publish: false }));
+    const producer = bus("azproducer", topic);
+    for (const m of [...consumers, producer]) await m.start();
+    try {
+      await producer.publish(topic, { text: "hello" }, { correlationId: "corr-1" });
+      await until(() => Object.values(got).every((v) => v.length === 1));
+      await wait(2000);   // nobody gets a second copy
+    } finally {
+      for (const m of [producer, ...consumers]) await m.stop();
+    }
+    const contexts = Object.values(got).map((v) => v[0]!);
+    expect(Object.values(got).every((v) => v.length === 1)).toBe(true);
+    expect(new Set(contexts.map((c) => c.messageId)).size).toBe(1);   // one message, the same id everywhere
+    for (const c of contexts) {
+      expect(c.payload).toEqual({ text: "hello" });
+      expect(c.correlationId).toBe("corr-1");
+      expect(c.contract.toString()).toBe(`${topic}:1.0`);
+      expect(c.source).toBe("azproducer");
+    }
+  }, 60_000);
+
+  it("shares the work among the workers of one application", async () => {
+    const topic = nextTopic();
+    const got: [number, string][] = [];
+    const worker = (n: number) => async (ctx: MessageContext) => { await wait(50); got.push([n, ctx.payload.text]); };
+    const workers = [1, 2, 3].map((n) => bus("azapp1", topic, worker(n), { publish: false }));
+    const producer = bus("azproducer", topic);
+    for (const m of [...workers, producer]) await m.start();
+    try {
+      for (let i = 0; i < 30; i++) await producer.publish(topic, { text: String(i) });
+      await until(() => got.length >= 30);
+      await wait(2000);
+    } finally {
+      for (const m of [producer, ...workers]) await m.stop();
+    }
+    expect(got.map(([, t]) => t).sort()).toEqual(Array.from({ length: 30 }, (_, i) => String(i)).sort());   // every message once: no duplicates, none lost
+    expect(new Set(got.map(([n]) => n)).size).toBeGreaterThan(1);                                           // and more than one worker took part
+  }, 90_000);
+
+  it("writes and reads the wire format of the .NET adapter", async () => {
+    const topic = nextTopic();
+    const got: MessageContext[] = [];
+    const consumer = bus("azapp1", topic, (ctx) => void got.push(ctx), { publish: false });
+    const producer = bus("azproducer", topic);
+    await consumer.start();
+    await producer.start();
+    const client = new ServiceBusClient(EMULATOR!);
+    try {
+      await producer.publish(topic, { text: "from typescript" }, { correlationId: "c-9" });
+      await until(() => got.length === 1);
+      // What a raw receiver of another SDK sees on a second subscription: the broker id, content type, correlation id and every header as an application property.
+      const receiver = client.createReceiver(topic, "azapp2", { skipParsingBodyAsJson: true });
+      const [raw] = await receiver.receiveMessages(1, { maxWaitTimeInMs: 10_000 });
+      await receiver.completeMessage(raw!);
+      await receiver.close();
+      const props = raw!.applicationProperties as Record<string, string>;
+      expect(raw!.messageId).toBe(props["x-message-id"]);
+      expect(raw!.messageId).toBe(got[0]!.messageId);
+      expect(raw!.contentType).toBe("application/json");
+      expect(raw!.correlationId).toBe("c-9");
+      expect(props["x-message-type"]).toBe(topic);
+      expect(props["x-contract-version"]).toBe("1.0");
+      expect(props["x-source"]).toBe("azproducer");
+      expect(props["x-correlation-id"]).toBe("c-9");
+      expect(JSON.parse(Buffer.from(raw!.body).toString()).payload).toEqual({ text: "from typescript" });
+
+      // A message written the way the .NET transport writes one (broker id = x-message-id, every header an application property) is consumed unchanged.
+      const netId = randomUUID();
+      const envelope = { messageId: netId, messageType: topic, contractVersion: "1.0", timestamp: "2026-01-01T00:00:00.000Z", source: "dotnet-app", correlationId: "net-corr", payload: { text: "from dotnet" } };
+      const headers = { "x-message-id": netId, "x-message-type": topic, "x-contract-version": "1.0", "x-messaging-protocol-version": "1", "x-source": "dotnet-app", "x-correlation-id": "net-corr" };
+      const sender = client.createSender(topic);
+      await sender.sendMessages({ body: Buffer.from(JSON.stringify(envelope)), contentType: "application/json", messageId: netId, correlationId: "net-corr", applicationProperties: headers });
+      await sender.close();
+      await until(() => got.length === 2);
+      expect(got[1]!.messageId).toBe(netId);
+      expect(got[1]!.payload).toEqual({ text: "from dotnet" });
+      expect(got[1]!.source).toBe("dotnet-app");
+      expect(got[1]!.correlationId).toBe("net-corr");
+    } finally {
+      await client.close();
+      await producer.stop();
+      await consumer.stop();
+    }
+  }, 60_000);
+
+  it("refuses a payload that breaks the contract before anything is sent, and dead-letters a bad message", async () => {
+    const topic = nextTopic();
+    const got: MessageContext[] = [];
+    const consumer = bus("azapp1", topic, (ctx) => void got.push(ctx), { publish: false, validate: true });
+    const producer = bus("azproducer", topic, undefined, { validate: true });
+    await consumer.start();
+    await producer.start();
+    try {
+      await expect(producer.publish(topic, { unexpected: 1 })).rejects.toBeInstanceOf(ContractValidationError);
+      // A producer that does not validate (or another SDK) sends a message that breaks the schema: the consumer parks it, it never reaches the handler.
+      const lax = bus("azlax", topic);
+      await lax.start();
+      try { await lax.publish(topic, { unexpected: 1 }); } finally { await lax.stop(); }
+      await wait(4000);
+    } finally {
+      await producer.stop();
+      await consumer.stop();
+    }
+    expect(got).toEqual([]);
+    const parked = await deadLetters(topic, "azapp1");
+    expect(parked.map((m) => m.deadLetterReason)).toEqual(["invalid"]);
+    expect(parked[0]!.deadLetterErrorDescription?.toLowerCase()).toContain("validation");
+    expect((parked[0]!.applicationProperties as Record<string, string>)["x-invalid-consumer"]).toBe("azapp1");   // the diagnostics are properties, as in .NET
+  }, 60_000);
+
+  it("fails startup naming a missing subscription and creates nothing", async () => {
+    const topic = nextTopic();
+    const consumer = bus("no-such-app", topic, () => {}, { publish: false });
+    const error = await consumer.start().catch((e) => e);
+    expect(error).toBeInstanceOf(TransportResourceMissingError);
+    expect(error.resource).toBe(`${topic}/no-such-app`);
+    expect(error.message).toContain("'no-such-app'");
+    expect(error.message).toContain("polytransit-target");
+  }, 30_000);
+
+  it("reports a missing topic as not sent and never creates it", async () => {
+    const topic = "conf.nosuchtopic";
+    const producer = bus("azproducer", topic);
+    await producer.start();
+    try {
+      const error = await producer.publish(topic, { text: "x" }).catch((e) => e);
+      expect(error).toBeInstanceOf(TransportResourceMissingError);
+      expect(classifyPublishOutcome(error)).toBe("not-sent");
+      expect(error.message).toContain(topic);
+    } finally {
+      await producer.stop();
+    }
+  }, 30_000);
+
+  it("retries a failing handler with the attempt counted, then succeeds", async () => {
+    const topic = nextTopic();
+    const attempts: string[] = [];
+    const consumer = bus("azapp1", topic, (ctx) => {
+      attempts.push(ctx.headers["x-retry-count"] ?? "0");
+      if (attempts.length < 3) throw new Error("boom");
+    }, { publish: false });
+    const producer = bus("azproducer", topic);
+    await consumer.start();
+    await producer.start();
+    try {
+      await producer.publish(topic, { text: "x" });
+      await until(() => attempts.length === 3);
+      await wait(2000);
+    } finally {
+      await producer.stop();
+      await consumer.stop();
+    }
+    expect(attempts).toEqual(["0", "1", "2"]);
+  }, 60_000);
+
+  it("dead-letters a message that keeps failing, with the fault reason, only for that application", async () => {
+    const topic = nextTopic();
+    const seen = { azapp1: 0, azapp2: 0 };
+    const failing = bus("azapp1", topic, () => { seen.azapp1++; throw new Error("always"); }, { publish: false, attempts: 2 });
+    const healthy = bus("azapp2", topic, () => { seen.azapp2++; }, { publish: false });
+    const producer = bus("azproducer", topic);
+    for (const m of [failing, healthy, producer]) await m.start();
+    try {
+      await producer.publish(topic, { text: "x" });
+      await until(() => seen.azapp1 === 2 && seen.azapp2 >= 1);
+      await wait(2000);
+    } finally {
+      for (const m of [producer, healthy, failing]) await m.stop();
+    }
+    expect(seen).toEqual({ azapp1: 2, azapp2: 1 });   // the retry copy was addressed to the failing application only
+    const parked = await deadLetters(topic, "azapp1");
+    expect(parked.map((m) => m.deadLetterReason)).toEqual(["fault"]);
+    expect((parked[0]!.applicationProperties as Record<string, string>)["x-error-consumer"]).toBe("azapp1");
+    expect(await deadLetters(topic, "azapp2", 3000)).toEqual([]);
+  }, 90_000);
+
+  it("lets a running handler finish and settle during a graceful stop, so the message is not delivered again", async () => {
+    const topic = nextTopic();
+    let started = false;
+    const handled: string[] = [];
+    const consumer = bus("azapp1", topic, async (ctx) => { started = true; await wait(2000); handled.push(ctx.payload.text); }, { publish: false });
+    const producer = bus("azproducer", topic);
+    await consumer.start();
+    await producer.start();
+    try {
+      await producer.publish(topic, { text: "finishes" });
+      await until(() => started, 20_000);
+      await consumer.stop();   // the shutdown timeout (5 s) outlasts the handler: it completes and settles
+      expect(handled).toEqual(["finishes"]);
+      expect((consumer.messageTransport as AzureServiceBusTransport).stats.settled).toEqual({ ack: 1 });
+      expect((consumer.messageTransport as AzureServiceBusTransport).stats.abandoned).toBe(0);
+    } finally {
+      await producer.stop();
+    }
+  }, 60_000);
+
+  it("gives a message back when a stop interrupts its handler, for another worker", async () => {
+    const topic = nextTopic();
+    let started = false;
+    const finished: string[] = [];
+    const first = bus("azapp1", topic, async () => { started = true; await wait(60_000); }, { publish: false });
+    (first.messageTransport as any).shutdownTimeoutMs = 1000;
+    const producer = bus("azproducer", topic);
+    await first.start();
+    await producer.start();
+    try {
+      await producer.publish(topic, { text: "survives" });
+      await until(() => started, 20_000);
+      await first.stop();   // the handler outlives the shutdown timeout: the message is abandoned, not lost
+      const second = bus("azapp1", topic, (ctx) => void finished.push(ctx.payload.text), { publish: false });
+      await second.start();
+      try { await until(() => finished[0] === "survives", 30_000); } finally { await second.stop(); }
+    } finally {
+      await producer.stop();
+    }
+  }, 120_000);
+});
+
+real("the Azure Service Bus transport against a real namespace (gated; docs/live-cloud.md)", () => {
+  it("create-if-missing builds the topic and the subscription with the target rule, events flow, and a second start alters nothing", async () => {
+    const run = randomUUID().replaceAll("-", "").slice(0, 8);
+    const topic = `polytransit.ts.${[...run].map((c) => String.fromCharCode(97 + Number.parseInt(c, 16))).join("")}`;
+    const app = `tsapp${run}`;
+    const got: string[] = [];
+    const opts: Partial<AzureServiceBusOptions> = { connectionString: REAL!, provisioningMode: TransportProvisioningMode.CreateIfMissing, useManagementApi: true };
+    const consumer = new Messaging({ applicationName: app, transport: new AzureServiceBusTransport(app, opts as AzureServiceBusOptions) });
+    consumer.consumes(`${topic}:1.0`, (ctx) => void got.push(ctx.payload.text), { validate: false });
+    const producer = new Messaging({ applicationName: "tsproducer", transport: new AzureServiceBusTransport("tsproducer", opts as AzureServiceBusOptions) });
+    producer.publishes(`${topic}:1.0`, { validate: false });
+    const admin = new ServiceBusAdministrationClient(REAL!);
+    try {
+      await consumer.start();
+      await producer.start();
+      await producer.publish(topic, { text: "real" });
+      await until(() => got[0] === "real", 60_000);
+      const rules: string[] = [];
+      for await (const r of admin.listRules(topic, app)) rules.push(r.name);
+      expect(rules).toEqual(["polytransit-target"]);   // the default match-everything rule was replaced
+      await producer.stop();
+      await consumer.stop();
+      await consumer.start();                          // a second start finds everything and alters nothing
+    } finally {
+      await producer.stop();
+      await consumer.stop();
+      await admin.deleteTopic(topic).catch(() => {});
+    }
+  }, 180_000);
+});

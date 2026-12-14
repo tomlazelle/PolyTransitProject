@@ -36,6 +36,17 @@ export class UnsupportedTransportCapabilityError extends PolyTransitError {
   }
 }
 
+/** What a pre-provisioned-capable adapter does about topology it needs: create what is missing, or only verify and fail at startup naming what is missing (the default). */
+export const TransportProvisioningMode = { VerifyExisting: "verify-existing", CreateIfMissing: "create-if-missing" } as const;
+export type TransportProvisioningMode = (typeof TransportProvisioningMode)[keyof typeof TransportProvisioningMode];
+
+/** A resource a pre-provisioned adapter needs does not exist (nothing is created in verify-only mode), or the identity may not see it. A publish that raises it was not sent. */
+export class TransportResourceMissingError extends PolyTransitError {
+  constructor(readonly resource: string, message = "", options?: ErrorOptions) {
+    super(message || `The resource '${resource}' does not exist.`, options);
+  }
+}
+
 /** The neutral meaning of a publish result, the same for every provider. */
 export type PublishOutcome = "accepted" | "not-sent" | "rejected" | "unroutable" | "unknown";
 
@@ -45,7 +56,7 @@ export function classifyPublishOutcome(error?: unknown): PublishOutcome {
   if (error instanceof PublishOutcomeUnknownError) return "unknown";   // a TransportUnavailableError subclass: test it first
   if (error instanceof UnroutableMessageError || error instanceof EndpointNotFoundError) return "unroutable";
   if (error instanceof PublishRejectedError) return "rejected";
-  if (error instanceof TransportUnavailableError) return "not-sent";
+  if (error instanceof TransportUnavailableError || error instanceof TransportResourceMissingError) return "not-sent";
   throw error;
 }
 

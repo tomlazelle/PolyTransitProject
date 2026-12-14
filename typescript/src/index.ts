@@ -1,5 +1,5 @@
 export {
-  TransportCapabilities, UnsupportedTransportCapabilityError, classifyPublishOutcome, hasCapability, requireCapability, isConsumerTransport, isRequestTransport,
+  TransportCapabilities, TransportProvisioningMode, TransportResourceMissingError, UnsupportedTransportCapabilityError, classifyPublishOutcome, hasCapability, requireCapability, isConsumerTransport, isRequestTransport,
   isNotificationTransport, transportMessageId, type TransportCapability, type PublishOutcome, type MessageTransport, type ConsumerTransport, type RequestTransport,
   type NotificationTransport, type OutboundTransportMessage, type InboundTransportMessage, type InboundHandler, type ConsumerEndpoint, type ConsumeSettings, type PublishOptions,
 } from "./transport.js";
