@@ -46,10 +46,10 @@ Guide: `docs/azure-service-bus-python.md`. Code: `python/src/polytransit/azure_s
 - **Same wire as .NET.** Topic = contract name, subscription = application name, broker `MessageId` = `x-message-id`, headers = application properties, retry copies carry `x-target-application`. Change entity names or properties in `docs/azure-service-bus.md` and the .NET adapter first, then Python.
 - **Events and commands.** Request/reply, notifications and scheduling raise `UnsupportedTransportCapabilityError`; never degrade a command to an event. A command goes to the queue `<endpoint>/<contract>._command` and a missing queue is `EndpointNotFoundError`, never created by a sender. A missing topic is *not sent* (`TransportResourceMissingError`), a timeout *unknown*.
 
-## AWS SNS/SQS in Python (events)
+## AWS SNS/SQS in Python (events and commands)
 
 Guide: `docs/aws-sns-sqs-python.md`. Code: `python/src/polytransit/aws_sns_sqs.py` (optional extra `polytransit[aws]`); tests: `python/tests/test_aws_sns_sqs.py` (LocalStack 4.4, `POLYTRANSIT_AWS_ENDPOINT_URL`).
 
 - **Isolation.** Nothing in `polytransit/__init__.py` or the core may import `aioboto3`/`botocore` or `polytransit.aws_sns_sqs`; `packaging/verify-python.sh` checks that `import polytransit` loads no AWS SDK.
 - **Same wire as .NET.** Names `pt-` + escaped contract / `pt-<app>__<contract>` (+ `__dlq` parking queue), raw message delivery, every header in the one `polytransit-headers` attribute, parked messages carry `polytransit-parked-reason`. Change names or attributes in `docs/aws-sns-sqs.md` and the .NET adapter first, then Python.
-- **Events only (so far).** Commands, request/reply, notifications and scheduling raise `UnsupportedTransportCapabilityError`; never degrade a command to an event. A missing topic is *not sent* (`TransportResourceMissingError`), a timeout *unknown*; an existing queue is never altered.
+- **Events and commands.** Request/reply, notifications and scheduling raise `UnsupportedTransportCapabilityError`; never degrade a command to an event. A command goes straight to the SQS queue `<prefix><endpoint>__<contract>__cmd` (no SNS) and a missing queue is `EndpointNotFoundError`, never created by a sender. A missing topic is *not sent* (`TransportResourceMissingError`), a timeout *unknown*; an existing queue is never altered.

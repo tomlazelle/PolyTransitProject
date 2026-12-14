@@ -20,11 +20,11 @@ import aioboto3  # noqa: E402
 from botocore.exceptions import ClientError  # noqa: E402
 
 from polytransit import (  # noqa: E402
-    Contract, ContractIdentity, ContractValidationError, Messaging, PublishOutcome, PublishOutcomeUnknownError, PublishRejectedError, SchemaValidator, StartupError,
+    Contract, ContractIdentity, ContractValidationError, EndpointNotFoundError, InMemoryInboxStore, Messaging, PublishOutcome, PublishOutcomeUnknownError, PublishRejectedError, SchemaValidator, StartupError,
     TransportCapabilities, TransportProvisioningMode, TransportResourceMissingError, TransportUnavailableError, UnsupportedTransportCapabilityError, classify_publish_outcome,
 )
 from polytransit.aws_sns_sqs import (  # noqa: E402
-    HEADERS_ATTRIBUTE, PARKED_REASON_ATTRIBUTE, AwsSnsSqsOptions, AwsSnsSqsTransport, escape, parking_queue_for, queue_for, topic_for,
+    HEADERS_ATTRIBUTE, PARKED_REASON_ATTRIBUTE, AwsSnsSqsOptions, AwsSnsSqsTransport, command_queue_for, escape, parking_queue_for, queue_for, topic_for,
 )
 from polytransit.pipeline import Disposition, InboundResult  # noqa: E402
 from polytransit.retry import RetrySchedule  # noqa: E402
@@ -133,6 +133,7 @@ def test_a_name_that_can_never_be_an_aws_name_is_refused(call):
     ({"name_prefix": "a__"}, "name_prefix"),
     ({"region": " "}, "region"),
     ({"access_key_id": "k"}, "together"),
+    ({"command_queue_owner_account_id": "abc"}, "12-digit"),
     ({"max_concurrent_calls": 0}, "max_concurrent_calls"),
     ({"wait_time_seconds": 21}, "wait_time_seconds"),
     ({"visibility_timeout": 0}, "visibility_timeout"),
@@ -152,34 +153,66 @@ def test_the_default_mode_creates_nothing_and_credentials_come_from_the_aws_chai
     assert o.provisioning_mode is TransportProvisioningMode.VERIFY_EXISTING and o.access_key_id is None and o.profile is None and o.name_prefix == "pt-"
 
 
-def test_capabilities_are_events_only_and_unsupported_ones_fail_deterministically():
+def test_capabilities_are_events_and_commands_and_unsupported_ones_fail_deterministically():
     t = AwsSnsSqsTransport("app", AwsSnsSqsOptions())
     assert t.provider == "aws-sns-sqs"
-    for capability in (TransportCapabilities.EVENTS, TransportCapabilities.CONSUMING, TransportCapabilities.EVENT_ROUTE_PROVISIONING, TransportCapabilities.CREATES_RESOURCES,
+    for capability in (TransportCapabilities.EVENTS, TransportCapabilities.CONSUMING, TransportCapabilities.COMMANDS, TransportCapabilities.EVENT_ROUTE_PROVISIONING, TransportCapabilities.CREATES_RESOURCES,
                        TransportCapabilities.PREPROVISIONED_RESOURCES):
         assert capability in t.capabilities
-    for capability in (TransportCapabilities.COMMANDS, TransportCapabilities.REQUEST_REPLY, TransportCapabilities.NOTIFICATIONS, TransportCapabilities.DELAYED_DELIVERY):
+    for capability in (TransportCapabilities.REQUEST_REPLY, TransportCapabilities.NOTIFICATIONS, TransportCapabilities.DELAYED_DELIVERY):
         assert capability not in t.capabilities
     m = Messaging("app", transport=t)
+    m.sends("scratch.do:1.0", validate=False)                                     # commands are supported now
     with pytest.raises(UnsupportedTransportCapabilityError) as ex:
-        m.sends("scratch.do:1.0", validate=False)
-    assert ex.value.provider == "aws-sns-sqs" and ex.value.capability is TransportCapabilities.COMMANDS
-    with pytest.raises(UnsupportedTransportCapabilityError):
         m.requests("a.ask:1.0", "a.answer:1.0", validate=False)
 
 
 def test_the_consumer_name_is_the_one_every_sdk_keys_its_inbox_on():
     t = AwsSnsSqsTransport("billing", AwsSnsSqsOptions())
     assert t.consumer_name(ContractIdentity.parse("orders.order-submitted:1.0"), False) == "billing.orders.order-submitted"
-    with pytest.raises(UnsupportedTransportCapabilityError):
-        t.consumer_name(ContractIdentity.parse("orders.cancel-order:1.0"), True)
+    assert t.consumer_name(ContractIdentity.parse("orders.cancel-order:1.0"), True) == "billing.orders.cancel-order._command"
 
 
-async def test_a_command_is_refused_never_sent_as_an_event():
+def test_command_queue_names_follow_the_net_adapter():
+    assert command_queue_for("pt-", "billing", "orders.cancel-order") == "pt-billing__orders_pcancel-order__cmd"
+    assert command_queue_for("pt-", "a.b", "c") != command_queue_for("pt-", "a", "b.c")        # the separator cannot occur inside an escaped part
+    assert command_queue_for("pt-", "billing", "x") != queue_for("pt-", "billing", "x") and not command_queue_for("pt-", "b", "x").endswith("__dlq")
+    with pytest.raises(ValueError, match="cannot be"):
+        command_queue_for("pt-", "x" * 70, "c")
+
+
+async def test_a_command_goes_to_the_endpoints_queue_and_never_to_sns():
+    calls = []
+
+    class Sqs:
+        async def get_queue_url(self, **kw):
+            calls.append(("url", kw))
+            return {"QueueUrl": "http://q/cmd"}
+
+        async def send_message(self, **kw):
+            calls.append(("send", kw))
+
+    class Sns:
+        async def publish(self, **kw):
+            raise AssertionError("a command must never be published to SNS")
+
+    t = AwsSnsSqsTransport("app", AwsSnsSqsOptions(command_queue_owner_account_id="111111111111"))
+    t._sns, t._sqs, t._started = Sns(), Sqs(), True
+    headers = {"x-message-id": str(uuid.uuid4()), "x-message-kind": "command"}
+    for _ in range(2):
+        await t.publish(OutboundTransportMessage(ContractIdentity.parse("orders.cancel-order:1.0"), b"{}", headers, endpoint="billing"))
+    assert [c[0] for c in calls] == ["url", "send", "send"]                                  # the URL is cached
+    assert calls[0][1] == {"QueueName": "pt-billing__orders_pcancel-order__cmd", "QueueOwnerAWSAccountId": "111111111111"}
+    assert calls[1][1]["QueueUrl"] == "http://q/cmd" and calls[1][1]["MessageBody"] == "{}"
+    assert json.loads(calls[1][1]["MessageAttributes"][HEADERS_ATTRIBUTE]["StringValue"]) == headers
+
+
+async def test_a_command_to_a_name_that_cannot_be_a_queue_is_an_unknown_endpoint():
     t = AwsSnsSqsTransport("app", AwsSnsSqsOptions())
-    t._sns, t._started = object(), True
-    with pytest.raises(UnsupportedTransportCapabilityError):
-        await t.publish(OutboundTransportMessage(ContractIdentity.parse("a.b:1.0"), b"{}", {"x-message-id": str(uuid.uuid4())}, endpoint="billing"))
+    t._sns, t._sqs, t._started = object(), object(), True
+    with pytest.raises(EndpointNotFoundError) as ex:
+        await t.publish(OutboundTransportMessage(ContractIdentity.parse("a.b:1.0"), b"{}", {"x-message-id": str(uuid.uuid4())}, endpoint="x" * 70))
+    assert classify_publish_outcome(ex.value) is PublishOutcome.UNROUTABLE
 
 
 def _error(code: str, status: int = 400) -> ClientError:
@@ -316,11 +349,11 @@ async def test_workers_of_one_application_share_the_work():
 
     def worker(n):
         async def handler(ctx):
-            await asyncio.sleep(0.05)
+            await asyncio.sleep(0.2)
             got.append((n, ctx.payload["text"]))
         return handler
 
-    workers = [_bus("app-a", topic, worker(n), publish=False, max_concurrent_calls=2) for n in (1, 2, 3)]
+    workers = [_bus("app-a", topic, worker(n), publish=False) for n in (1, 2, 3)]
     producer = _bus("producer", topic)
     for m in (*workers, producer):
         await m.start()
@@ -751,3 +784,173 @@ async def test_real_aws_create_if_missing_then_events_flow_between_independent_s
             with contextlib.suppress(Exception):
                 arn = (await sns.create_topic(Name=topic_for("pt-", topic)))["TopicArn"]
                 await sns.delete_topic(TopicArn=arn)
+
+
+# -- commands (PT-941), against LocalStack ------------------------------------------------------------------------------
+def _cmd_bus(app: str, contract: str, handler=None, *, sender: bool = True, attempts: int = 5, inbox=None, **options) -> Messaging:
+    m = Messaging(app, transport=AwsSnsSqsTransport(app, _options(**options)), retry_initial_delay=0.0, retry_jitter=False, max_consumer_attempts=attempts,
+                  shutdown_timeout=5.0, inbox=inbox)
+    if sender:
+        m.sends(f"{contract}:1.0", validate=False)
+    if handler is not None:
+        m.handles(f"{contract}:1.0", handler, validate=False)
+    return m
+
+
+@localstack
+async def test_a_command_reaches_one_worker_of_the_endpoint_and_is_never_fanned_out_as_an_event():
+    contract = _unique()
+    got: list[tuple[str, str]] = []
+    events = []
+    others = []
+
+    def worker(n):
+        async def handler(ctx):
+            await asyncio.sleep(0.2)
+            got.append((n, ctx.payload["text"]))
+        return handler
+
+    async def event_handler(ctx):
+        events.append(ctx)
+
+    async def other_handler(ctx):
+        others.append(ctx)
+
+    workers = [_cmd_bus("billing", contract, worker(n), sender=False) for n in ("w1", "w2", "w3")]
+    bystander = _cmd_bus("other", contract, other_handler, sender=False)         # another endpoint's handler of the same contract: its own queue
+    sender = _cmd_bus("producer", contract)
+    watcher = _bus("watcher", contract, event_handler, publish=False)             # a subscribed event consumer of the same name: must see nothing
+    for m in (*workers, bystander, sender, watcher):
+        await m.start()
+    try:
+        for i in range(20):
+            await sender.send(contract, "billing", {"text": str(i)})
+        await _until(lambda: len(got) >= 20)
+        await asyncio.sleep(2)
+    finally:
+        for m in (sender, watcher, bystander, *workers):
+            await m.stop()
+    assert sorted(t for _, t in got) == sorted(str(i) for i in range(20))        # each command exactly once, none lost
+    assert len({n for n, _ in got}) > 1 and events == [] and others == []        # shared by workers, never an event, never another endpoint's
+
+
+@localstack
+async def test_a_command_keeps_its_identity_headers_and_the_wire_shape_of_the_net_adapter():
+    contract = _unique()
+    got = []
+
+    async def handler(ctx):
+        got.append(ctx)
+
+    consumer = _cmd_bus("billing", contract, handler, sender=False)
+    sender = _cmd_bus("producer", contract)
+    await consumer.start()
+    await sender.start()
+    try:
+        await sender.send(contract, "billing", {"text": "go"}, correlation_id="c-5")
+        await _until(lambda: len(got) == 1)
+        ctx = got[0]
+        assert ctx.payload == {"text": "go"} and ctx.correlation_id == "c-5" and ctx.source == "producer" and ctx.headers["x-message-kind"] == "command"
+        assert ctx.headers["x-endpoint"] == "billing"
+        # A command written the way the .NET transport writes one (a plain SQS SendMessage with the headers attribute) is handled unchanged.
+        net_id = str(uuid.uuid4())
+        envelope = {"messageId": net_id, "messageType": contract, "contractVersion": "1.0", "timestamp": "2026-01-01T00:00:00.000Z", "source": "dotnet-app", "correlationId": "net-corr",
+                    "payload": {"text": "from dotnet"}}
+        headers = {"x-message-id": net_id, "x-message-type": contract, "x-contract-version": "1.0", "x-messaging-protocol-version": "1", "x-source": "dotnet-app",
+                   "x-correlation-id": "net-corr", "x-message-kind": "command", "x-endpoint": "billing"}
+        async with _Raw() as raw:
+            url = (await raw.sqs.get_queue_url(QueueName=command_queue_for("pt-", "billing", contract)))["QueueUrl"]
+            await raw.sqs.send_message(QueueUrl=url, MessageBody=json.dumps(envelope), MessageAttributes={HEADERS_ATTRIBUTE: {"DataType": "String", "StringValue": json.dumps(headers)}})
+        await _until(lambda: len(got) == 2)
+        assert str(got[1].message_id) == net_id and got[1].payload == {"text": "from dotnet"} and got[1].source == "dotnet-app"
+    finally:
+        await sender.stop()
+        await consumer.stop()
+
+
+@localstack
+async def test_a_command_to_a_missing_endpoint_is_unroutable_never_created_and_never_sent_as_an_event():
+    contract = _unique()
+    watcher_events = []
+
+    async def on_event(ctx):
+        watcher_events.append(ctx)
+
+    watcher = _bus("watcher", contract, on_event, publish=False)
+    sender = _cmd_bus("producer", contract, provisioning_mode=TransportProvisioningMode.CREATE_IF_MISSING)
+    await watcher.start()
+    await sender.start()
+    try:
+        with pytest.raises(EndpointNotFoundError) as ex:
+            await sender.send(contract, "no-such-endpoint", {"text": "x"})
+        assert classify_publish_outcome(ex.value) is PublishOutcome.UNROUTABLE and command_queue_for("pt-", "no-such-endpoint", contract) in str(ex.value)
+        await asyncio.sleep(2)
+    finally:
+        await sender.stop()
+        await watcher.stop()
+    assert watcher_events == []                                                   # a failed command is not an event
+    async with _Raw() as raw:
+        with pytest.raises(ClientError):                                          # a sender never creates the queue, even with CREATE_IF_MISSING
+            await raw.sqs.get_queue_url(QueueName=command_queue_for("pt-", "no-such-endpoint", contract))
+
+
+@localstack
+async def test_a_command_handler_whose_queue_is_missing_fails_startup_naming_the_queue():
+    contract = _unique()
+    verify = dict(provisioning_mode=TransportProvisioningMode.VERIFY_EXISTING)
+    ex = await _fails_to_start(_cmd_bus("billing", contract, lambda ctx: None, sender=False, **verify), TransportResourceMissingError)
+    assert command_queue_for("pt-", "billing", contract) in str(ex.value)
+    provision = _cmd_bus("billing", contract, lambda ctx: None, sender=False)    # CREATE_IF_MISSING by the receiving application
+    await provision.start()
+    await provision.stop()
+    found = _cmd_bus("billing", contract, lambda ctx: None, sender=False, **verify)
+    await found.start()                                                           # and now the verifying one finds it, and a sender with only VERIFY_EXISTING reaches it
+    await found.stop()
+
+
+@localstack
+async def test_a_duplicate_command_delivery_is_suppressed_by_the_inbox_and_acceptance_is_not_handling():
+    contract = _unique()
+    handled = []
+
+    async def handler(ctx):
+        handled.append(ctx.payload["text"])
+
+    provision = _cmd_bus("billing", contract, handler, sender=False, inbox=InMemoryInboxStore())
+    sender = _cmd_bus("producer", contract)
+    await provision.start()
+    await provision.stop()                                                        # the queue exists, no worker runs
+    await sender.start()
+    try:
+        await sender.send(contract, "billing", {"text": "waits"})                 # accepted by SQS although nobody is handling
+        assert handled == []
+        mid = str(uuid.uuid4())
+        envelope = {"messageId": mid, "messageType": contract, "contractVersion": "1.0", "timestamp": "2026-01-01T00:00:00.000Z", "source": "producer", "payload": {"text": "twice"}}
+        headers = {"x-message-id": mid, "x-message-type": contract, "x-contract-version": "1.0", "x-messaging-protocol-version": "1", "x-source": "producer",
+                   "x-message-kind": "command", "x-endpoint": "billing"}
+        async with _Raw() as raw:                                                 # the same message id delivered twice, as SQS Standard may
+            url = (await raw.sqs.get_queue_url(QueueName=command_queue_for("pt-", "billing", contract)))["QueueUrl"]
+            for _ in range(2):
+                await raw.sqs.send_message(QueueUrl=url, MessageBody=json.dumps(envelope), MessageAttributes={HEADERS_ATTRIBUTE: {"DataType": "String", "StringValue": json.dumps(headers)}})
+        consumer = _cmd_bus("billing", contract, handler, sender=False, inbox=InMemoryInboxStore())
+        await consumer.start()
+        try:
+            await _until(lambda: sorted(handled) == ["twice", "waits"])
+            await asyncio.sleep(2)
+        finally:
+            await consumer.stop()
+    finally:
+        await sender.stop()
+    assert sorted(handled) == ["twice", "waits"]                                  # "twice" ran once
+
+
+async def test_a_failed_queue_lookup_is_not_sent_not_unknown():
+    class Sqs:
+        async def get_queue_url(self, **kw):
+            raise _error("ServiceUnavailable", 503)
+
+    t = AwsSnsSqsTransport("app", AwsSnsSqsOptions())
+    t._sns, t._sqs, t._started = object(), Sqs(), True
+    with pytest.raises(TransportUnavailableError) as ex:
+        await t.publish(OutboundTransportMessage(ContractIdentity.parse("a.b:1.0"), b"{}", {"x-message-id": str(uuid.uuid4())}, endpoint="billing"))
+    assert classify_publish_outcome(ex.value) is PublishOutcome.NOT_SENT and t._last_problem == 0.0   # nothing was sent: no connection problem noted

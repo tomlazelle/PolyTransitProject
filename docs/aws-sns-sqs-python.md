@@ -1,9 +1,9 @@
 # AWS SNS/SQS transport (Python)
 
-Contract-governed **events** over AWS SNS topics fanned out to SQS **Standard** queues, for the Python SDK (PT-940). It uses the same topic and queue names, message attributes and
+Contract-governed **events** over AWS SNS topics fanned out to SQS **Standard** queues, and point-to-point **commands** over SQS queues, for the Python SDK (PT-940, PT-941). It uses the same topic and queue names, message attributes and
 settlement behaviour as the .NET adapter ([AWS SNS/SQS (.NET)](aws-sns-sqs.md), [ADR 017](adr/017-aws-sns-sqs-events.md)), so a Python producer and a .NET consumer (or the reverse, or two
-Python services) exchange real SNS/SQS messages. **Commands, request/response, registry notifications, FIFO and native scheduling are not supported** here and fail explicitly
-(`UnsupportedTransportCapabilityError`); commands, the inbox and outbox, and the failure and recovery tests are separate stories (PT-941, PT-942).
+Python services) exchange real SNS/SQS messages. **Request/response, registry notifications, FIFO and native scheduling are not supported** here and fail explicitly
+(`UnsupportedTransportCapabilityError`); the inbox and outbox through this adapter and the failure and recovery tests are a separate story (PT-942).
 
 The adapter is separately optional: `pip install "polytransit[aws]"` (adds `aioboto3`). `import polytransit` never loads the AWS SDK, so a RabbitMQ-only application is unaffected;
 `import polytransit.aws_sns_sqs` without the extra raises an `ImportError` that names it.
@@ -38,6 +38,8 @@ AWS chain (environment variables, shared config and SSO profiles, ECS/EKS task o
 | workers of one application | compete on that application's queue |
 | two applications | each has its own queue subscribed to the topic, so each gets its own copy (at-least-once: a copy may repeat, with the same message id) |
 | body | the canonical envelope JSON, the SQS message body (SNS raw message delivery) |
+| command contract `orders.cancel-order` to endpoint `billing` | SQS queue `pt-billing__orders_pcancel-order__cmd` (up to 75 characters; the .NET name) and its parking queue; no SNS |
+| workers of endpoint `billing` | compete on that queue; a command is never fanned out |
 | headers (`x-message-id`, `x-correlation-id`, `traceparent`, `x-contract-version`, ...) | **one** message attribute, `polytransit-headers`, a JSON object (AWS allows ten attributes), delivered unchanged |
 
 Names are escaped injectively (`_` → `_u`, `.` → `_p`, `/` → `_s`) because AWS allows only letters, digits, `-` and `_`; the queue name is `<prefix><app>__<contract>` and the double underscore cannot occur
@@ -45,6 +47,18 @@ inside an escaped part, so two pairs never share a queue. `name_prefix` (default
 raises `ValueError` at startup, and a publish of such a contract is *rejected* (`PublishRejectedError`) before anything is sent.
 
 `ttl_seconds` has no SNS meaning and is ignored (retention is the queue's `message_retention`); `persistent=False` has no meaning either: SQS messages are always durable.
+
+## Commands (PT-941)
+
+`m.sends("orders.cancel-order:1.0")` then `await m.send("orders.cancel-order", "billing", payload)` calls `sqs:SendMessage` on the queue `<prefix><endpoint>__<contract>__cmd`; the application named `billing` consumes it when it
+registers `m.handles(...)`. SNS is never involved, so a command can never be fanned out or published as an event. As in .NET:
+
+* **Queue resolution.** The sender looks the queue up by name (`sqs:GetQueueUrl`), in `command_queue_owner_account_id` when the endpoint lives in another account (that queue's policy must allow the sender `sqs:GetQueueUrl` and `sqs:SendMessage`; the option applies to every command this application sends). The URL is cached and dropped when the queue disappears.
+* **Who creates the queue.** The *receiving* application, when it starts its handler: `CREATE_IF_MISSING` creates the queue and its parking queue, `VERIFY_EXISTING` (default) fails startup naming it (`TransportResourceMissingError`). A sender needs only `sqs:GetQueueUrl` and `sqs:SendMessage` and never creates a queue, so a mistyped endpoint is an error, not a new queue.
+* **Missing destination.** A send to a queue that does not exist raises `EndpointNotFoundError` (outcome *unroutable*) naming the queue: never dropped, never sent as an event, never created. SQS gives the same answer when an identity may not see a queue, so check the sender's permissions too. Other outcomes are as for events.
+* **Accepted is not handled.** `send` returns once SQS holds the command, whether or not a worker is running; it waits (up to the queue's retention, 4 days by default) for one.
+* **At-least-once.** SQS Standard may deliver a command more than once (a publisher retry after an unknown outcome, a lost delete, a visibility timeout shorter than the handler), possibly to different workers, always with the same `x-message-id`. There is no exactly-once processing: make handlers idempotent or use the [inbox](idempotency.md) (tested with the in-memory store).
+* **Settlement, visibility, retry, parking and shutdown** are the same as for events; retry and defer copies go back onto the command queue. The inbox consumer key is `<application>.<contract>._command`, as in every SDK. `ttl_seconds` and `persistent=False` are ignored as for events.
 
 ## Provisioning and permissions
 
@@ -100,6 +114,7 @@ described in the .NET guide); queues belong to the consuming application's accou
 | `service_url` | none | an emulator endpoint (LocalStack) |
 | `access_key_id`, `secret_access_key`, `session_token`, `profile` | none | explicit credentials; unset: the default AWS chain |
 | `account_id` | the caller's | account that owns the topics |
+| `command_queue_owner_account_id` | the caller's | account that owns the command queues this application sends to |
 | `name_prefix` | `pt-` | prefix of every topic and queue |
 | `provisioning_mode` | `VERIFY_EXISTING` | or `CREATE_IF_MISSING` |
 | `verify_topics` | `True` | a publisher checks its topic at start (`VERIFY_EXISTING`) |
@@ -116,11 +131,11 @@ described in the .NET guide); queues belong to the consuming application's accou
 
 `python/tests/test_aws_sns_sqs.py`: unit tests (names, options, outcome mapping, headers) need no broker; the rest run against **LocalStack 4.4** (`docker run -p 4566:4566 -e SERVICES=sns,sqs,sts localstack/localstack:4.4`,
 `POLYTRANSIT_AWS_ENDPOINT_URL=http://localhost:4566`): fan-out to independent applications, work sharing, the wire format both ways (a message written the way the .NET transport writes one is consumed),
-validation and parking, `VERIFY_EXISTING` against provisioned and missing resources, the `CREATE_IF_MISSING` topology, retry then fault, a stop mid-handler, and visibility extension. CI job `python-aws-sns-sqs`.
+a command to one of several workers, never fanned out, a missing endpoint, a missing command queue at startup, a duplicate command with the inbox, validation and parking, `VERIFY_EXISTING` against provisioned and missing resources, the `CREATE_IF_MISSING` topology, retry then fault, a stop mid-handler, and visibility extension. CI job `python-aws-sns-sqs`.
 `test_real_aws_*` run only with `POLYTRANSIT_AWS_REAL=1` and the default credential chain in a disposable account ([live cloud](live-cloud.md)); no real-cloud run is recorded.
 
 ## Limitations
 
-* Events only. Commands (PT-941), the inbox and outbox through this adapter and the failure and recovery tests (PT-942) are separate stories; request/response, notifications, native scheduling and FIFO are not supported.
+* The inbox and outbox through this adapter and the failure and recovery tests (PT-942) are a separate story; request/response, notifications, native scheduling and FIFO are not supported.
 * LocalStack is an emulator: IAM is not enforced there, so the permission lists above are documented, not exercised.
 * No .NET process is run against the Python adapter here; the wire format is tested in both directions at the message level (a raw SQS read and a message written as .NET writes it).
