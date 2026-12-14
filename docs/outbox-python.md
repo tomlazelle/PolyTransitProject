@@ -127,8 +127,9 @@ Rules:
 * **Registry validation is required.** `enqueue_event` and `enqueue_command` refuse a contract declared with `validate=False`, or not declared, with `OutboxContractNotValidatedError` before anything is
   written (the caller's transaction fails). The worker republishes the stored bytes and does not re-validate them, and several publishers can share one scope, so the enqueue-time check is the only gate.
   Declare the contract with `publishes("name:1.0")` / `sends(...)` (validation is the default) and register it. Only a message you prepared yourself and pass to `writer.enqueue()` bypasses this check.
-* **Failure accounting differs from .NET on purpose.** .NET charges every failed publish against its attempt limit, so a long broker outage can poison rows. Python does not charge a not-sent
-  outcome (and keeps the delay growing with the row's age instead of an attempt counter, because the shared table has no spare column). Each worker applies its own rule to the rows it claims.
+* **Failure accounting is shared with the .NET PostgreSQL store.** A not-sent outcome (the broker was unreachable) is not charged against `max_attempts`, in Python and in the .NET PostgreSQL
+  dispatcher alike (the stored function's `not_sent` rule, ADR 018), so a long outage never poisons rows; the delay grows with the row's age instead of an attempt counter, because the shared
+  table has no spare column. The other .NET stores (SQL Server, MongoDB, RavenDB) still charge every failed publish against their attempt limit.
 
 ## Stored functions (PT-954)
 
@@ -143,7 +144,7 @@ keeps working on the same rows (an older .NET release that still writes direct S
 - **Install first.** A database without the functions raises `OutboxSchemaError` naming the script. Apply it once per database; re-applying is harmless.
 - **A conflict is a result.** Enqueue reports a taken message id as a result (`OutboxMessageConflictError` in Python), not a database error, so the caller's transaction is not aborted by it.
 - Python and the .NET PostgreSQL store both call the functions; TypeScript and Go still carry their own SQL until they move over. The failure-accounting rule (a not-sent outcome is not charged
-  against `max_attempts`) is the functions' rule and Python uses it; the .NET dispatcher decides retry versus poison for every storage provider and has not adopted it yet. One edge of that rule changed: `fail(permanent=True, not_sent=True)` now poisons at once (it used to count as an ordinary failure); the dispatcher never passes both.
+  against `max_attempts`) is the functions' rule and Python uses it; the .NET dispatcher passes it to the PostgreSQL store too (other .NET stores keep charging an outage). One edge of that rule changed: `fail(permanent=True, not_sent=True)` now poisons at once (it used to count as an ordinary failure); the dispatcher never passes both.
 
 ## Tests
 

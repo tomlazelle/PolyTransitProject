@@ -159,6 +159,58 @@ public class OutboxModeTests
         Assert.False(counts.ContainsKey("polytransit.outbox.retried"));
     }
 
+    [Theory]
+    [InlineData(true, "retried", "poisoned")]     // a store that implements the not-sent rule: an outage is not charged, so MaxAttempts 1 is not final
+    [InlineData(false, "poisoned", "retried")]    // a store on the default: every failure counts, as before
+    public async Task A_broker_outage_is_not_charged_only_by_a_store_that_refunds_it(bool refunds, string expected, string absent)
+    {
+        var scope = "notsent-" + Guid.NewGuid().ToString("N")[..8];
+        var provider = new FakeOutbox(scope) { RefundsNotSent = refunds };
+        var counts = new Dictionary<string, long>();
+        using var listener = new MeterListener();
+        listener.InstrumentPublished = (i, l) => { if (i.Meter.Name == OutboxTelemetry.MeterName) l.EnableMeasurementEvents(i); };
+        listener.SetMeasurementEventCallback<long>((i, v, tags, _) =>
+        {
+            foreach (var t in tags) if (t.Key == "scope" && t.Value as string == scope) lock (counts) counts[i.Name] = counts.GetValueOrDefault(i.Name) + v;
+        });
+        listener.Start();
+
+        await SeedAsync(provider, Row());
+        var options = new OutboxOptions { MaxAttempts = 1 };
+        var unavailable = new ThrowingTransport(new TransportUnavailableException("broker down"));
+        await new OutboxBatchPublisher(provider, unavailable, options, NullLogger<OutboxBatchPublisher>.Instance).DispatchOnceAsync(default);
+        Assert.Equal(1, counts["polytransit.outbox." + expected]);
+        Assert.False(counts.ContainsKey("polytransit.outbox." + absent));
+    }
+
+    [Fact]
+    public async Task A_missing_destination_is_never_refunded_even_by_a_store_that_refunds_outages()
+    {
+        var scope = "missing-" + Guid.NewGuid().ToString("N")[..8];
+        var provider = new FakeOutbox(scope) { RefundsNotSent = true };
+        var counts = new Dictionary<string, long>();
+        using var listener = new MeterListener();
+        listener.InstrumentPublished = (i, l) => { if (i.Meter.Name == OutboxTelemetry.MeterName) l.EnableMeasurementEvents(i); };
+        listener.SetMeasurementEventCallback<long>((i, v, tags, _) =>
+        {
+            foreach (var t in tags) if (t.Key == "scope" && t.Value as string == scope) lock (counts) counts[i.Name] = counts.GetValueOrDefault(i.Name) + v;
+        });
+        listener.Start();
+
+        await SeedAsync(provider, Row());
+        var transport = new ThrowingTransport(new TransportResourceMissingException("topic", "the topic does not exist"));
+        await new OutboxBatchPublisher(provider, transport, new OutboxOptions { MaxAttempts = 1 }, NullLogger<OutboxBatchPublisher>.Instance).DispatchOnceAsync(default);
+        Assert.Equal(1, counts["polytransit.outbox.poisoned"]);                   // a permanent cause keeps counting toward poison
+        Assert.False(counts.ContainsKey("polytransit.outbox.retried"));
+    }
+
+    private sealed class ThrowingTransport(Exception failure) : IMessageTransport
+    {
+        public Task StartAsync(CancellationToken ct) => Task.CompletedTask;
+        public Task StopAsync(CancellationToken ct) => Task.CompletedTask;
+        public Task PublishAsync(OutboundTransportMessage m, CancellationToken ct) => throw failure;
+    }
+
     private sealed class FailingFirstTransport(Func<bool> fail) : IMessageTransport
     {
         public Task StartAsync(CancellationToken ct) => Task.CompletedTask;

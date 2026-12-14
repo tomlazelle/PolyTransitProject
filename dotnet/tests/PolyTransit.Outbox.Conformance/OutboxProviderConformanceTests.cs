@@ -569,6 +569,8 @@ public abstract class OutboxProviderConformanceTests
         public Task<IReadOnlyList<OutboxEntry>> ClaimAsync(int batchSize, TimeSpan lease, CancellationToken ct) => inner.ClaimAsync(batchSize, lease, ct);
         public Task<bool> MarkSentAsync(OutboxEntry entry, CancellationToken ct) => throw new InvalidOperationException("crash after the broker confirm");
         public Task<bool> MarkRetryAsync(OutboxEntry entry, TimeSpan delay, string error, CancellationToken ct) => inner.MarkRetryAsync(entry, delay, error, ct);
+        public bool RefundsNotSent => inner.RefundsNotSent;
+        public Task<bool> MarkNotSentAsync(OutboxEntry entry, TimeSpan scheduledDelay, TimeSpan minDelay, TimeSpan maxDelay, string error, CancellationToken ct) => inner.MarkNotSentAsync(entry, scheduledDelay, minDelay, maxDelay, error, ct);
         public Task<bool> MarkFailedAsync(OutboxEntry entry, string error, CancellationToken ct) => inner.MarkFailedAsync(entry, error, ct);
         public Task<bool> ReleaseAsync(OutboxEntry entry, bool attempted, CancellationToken ct) => inner.ReleaseAsync(entry, attempted, ct);
         public Task<int> PurgeSentAsync(TimeSpan retention, CancellationToken ct) => inner.PurgeSentAsync(retention, ct);

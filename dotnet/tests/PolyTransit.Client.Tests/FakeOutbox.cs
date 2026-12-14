@@ -103,6 +103,9 @@ public sealed class FakeOutbox(string scope = OutboxScopes.Default) : IOutboxSto
 
     public Task<bool> MarkSentAsync(OutboxEntry entry, CancellationToken cancellationToken) => Update(entry, r => { r.State = OutboxState.Sent; r.Claim = null; });
 
+    /// <summary>Makes the fake behave like a store that implements the not-sent rule (it records the retry like the default; only the publisher's choice of call changes).</summary>
+    public bool RefundsNotSent { get; set; }
+
     public Task<bool> MarkRetryAsync(OutboxEntry entry, TimeSpan delay, string error, CancellationToken cancellationToken) => Update(entry, r => r.Claim = null);
 
     public Task<bool> MarkFailedAsync(OutboxEntry entry, string error, CancellationToken cancellationToken) => Update(entry, r => { r.State = OutboxState.Failed; r.Claim = null; });
