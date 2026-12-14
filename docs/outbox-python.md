@@ -50,6 +50,7 @@ Rules the writer enforces before anything is stored:
 | --- | --- |
 | Connection has no active transaction | `OutboxTransactionRequiredError`; nothing is written (the row would otherwise commit on its own, a dual write) |
 | A pool (not a connection) is passed | `TypeError` |
+| The contract is declared `validate=False` or not declared | `OutboxContractNotValidatedError`; nothing is written |
 | The same prepared message is enqueued again | no-op (`enqueue` returns `False`): a retried unit of work does not duplicate |
 | A *different* message with the same message id | `OutboxMessageConflictError`: messages are immutable once enqueued |
 | The table does not exist | `OutboxSchemaError` naming `create_schema()` and the migration |
@@ -70,6 +71,8 @@ runs the loop; `run_once()` runs one round for tests or your own scheduler. A di
 | Broker confirms | Row becomes `sent` |
 | Publish fails after reaching the broker (nack, unroutable, unknown outcome, command endpoint not found) | Next attempt after an exponential delay (`retry_initial_delay` 1 s, factor 2, up to `retry_max_delay` 300 s); `last_error` records the neutral outcome; the attempt counts |
 | Nothing left the process (broker unreachable, the neutral *not-sent* outcome) | Same backoff, but the attempt is **not** charged against `max_attempts` ; its delay grows with the row's age): a long outage never poisons committed messages |
+| A not-sent retry with `retry_initial_delay=0` | Still waits at least one second, so a broker outage never turns into a tight claim loop |
+| `max_attempts` lowered below a row's attempt count | The row is poisoned on its next claim (it has already used that many attempts); raise the limit again and requeue it if that was a mistake |
 | `max_attempts` (default 10) reached | Row becomes **poison** (`failed`): kept, never retried automatically, logged as an error and counted in `stats.poisoned` |
 | A command on a transport without `COMMANDS` (or an event without `EVENTS`) | Poison at once with an explicit `unsupported: ...` reason; never published as something else |
 | Dispatcher crashes mid-batch | Its rows are reclaimed once the lease expires. The crashed attempt counts, so a record that keeps killing its dispatcher ends as poison; that poisoning is logged as an error and counted in `stats.poisoned` and `store.abandoned` |
@@ -121,8 +124,9 @@ Rules:
   either worker would publish the other's rows through its own broker credential.
 * **Message ids are unique across the whole table** (`UNIQUE (message_id)`, as in .NET): the same id under another scope, or with different content, is an `OutboxMessageConflictError`.
 * **Python does not write ordering keys.** If you need ordered delivery per key, use the .NET writer.
-* **Use registry validation for every publisher** that writes to a shared scope (no `validate=False`): the worker republishes whatever bytes it finds and does not re-validate, so the enqueue-time check
-  is the only gate. The outbox does not enforce this yet.
+* **Registry validation is required.** `enqueue_event` and `enqueue_command` refuse a contract declared with `validate=False`, or not declared, with `OutboxContractNotValidatedError` before anything is
+  written (the caller's transaction fails). The worker republishes the stored bytes and does not re-validate them, and several publishers can share one scope, so the enqueue-time check is the only gate.
+  Declare the contract with `publishes("name:1.0")` / `sends(...)` (validation is the default) and register it. Only a message you prepared yourself and pass to `writer.enqueue()` bypasses this check.
 * **Failure accounting differs from .NET on purpose.** .NET charges every failed publish against its attempt limit, so a long broker outage can poison rows. Python does not charge a not-sent
   outcome (and keeps the delay growing with the row's age instead of an attempt counter, because the shared table has no spare column). Each worker applies its own rule to the rows it claims.
 

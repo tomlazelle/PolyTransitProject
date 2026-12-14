@@ -1,7 +1,7 @@
 """PT-920: the Python transactional PostgreSQL outbox (docs/outbox-python.md).
 
 Unit tests need nothing. The ``needs_pg`` tests need PostgreSQL (POLYTRANSIT_POSTGRES_URL) and the ``needs_amqp`` tests also RabbitMQ
-(POLYTRANSIT_AMQP_URL); the Compose stack provides both. No registry is needed: contracts are loaded directly or declared validate=False.
+(POLYTRANSIT_AMQP_URL); the Compose stack provides both. Only the end-to-end tests need the registry (POLYTRANSIT_REGISTRY_URL): the outbox accepts only registry-validated contracts, so the others load their schema directly.
 """
 import asyncio
 import json
@@ -15,7 +15,7 @@ import pytest
 from conftest import ROOT
 from polytransit import (
     Contract, ContractIdentity, ContractValidationError, EndpointNotFoundError, Messaging, MessageTransport, OutboundTransportMessage,
-    OutboxDispatcher, OutboxMessageConflictError, OutboxOptions, OutboxSchemaError, OutboxTransactionRequiredError, PostgresOutboxStore,
+    OutboxContractNotValidatedError, OutboxDispatcher, OutboxMessageConflictError, OutboxOptions, OutboxSchemaError, OutboxTransactionRequiredError, PostgresOutboxStore,
     PostgresOutboxWriter, PublishOutcomeUnknownError, PublishRejectedError, RabbitMqTransport, StartupError, SchemaValidator, TransportCapabilities, TransportUnavailableError, topology,
 )
 from polytransit import outbox as ob
@@ -24,7 +24,8 @@ from polytransit.telemetry import CurrentMessage, message_scope
 PG = os.environ.get("POLYTRANSIT_POSTGRES_URL")
 AMQP = os.environ.get("POLYTRANSIT_AMQP_URL")
 needs_pg = pytest.mark.skipif(not PG, reason="no PostgreSQL configured")
-needs_amqp = pytest.mark.skipif(not (PG and AMQP), reason="no PostgreSQL and RabbitMQ configured")
+REGISTRY = os.environ.get("POLYTRANSIT_REGISTRY_URL")
+needs_amqp = pytest.mark.skipif(not (PG and AMQP and REGISTRY), reason="no PostgreSQL, RabbitMQ and registry configured")
 
 CONTRACT = "tests.outbox-order"
 IDENTITY = ContractIdentity.parse(f"{CONTRACT}:1.0")
@@ -68,21 +69,33 @@ class CaptureTransport(MessageTransport):
             raise self.fail.pop(0)
 
 
-def _messaging(transport=None, *, validate: bool = False) -> Messaging:
+def _messaging(transport=None) -> Messaging:
+    """Declared WITH validation, schema loaded directly (no registry needed)."""
     m = Messaging("outbox-app", transport=transport or CaptureTransport())
-    m.publishes(f"{CONTRACT}:1.0", validate=False)
-    if validate:
-        m._store.add(Contract(IDENTITY, "sha256:x", SchemaValidator(SCHEMA_JSON)))
+    m.publishes(f"{CONTRACT}:1.0")
+    m._store.add(Contract(IDENTITY, "sha256:x", SchemaValidator(SCHEMA_JSON)))
     return m
 
 
 async def _loaded(commands: bool = False) -> Messaging:
+    """A Messaging whose contracts are declared WITH validation (the outbox requires it); the schema is loaded directly, so no registry is needed."""
     m = Messaging("outbox-app", transport=CaptureTransport())
-    m.publishes(f"{CONTRACT}:1.0", validate=False)
+    m.publishes(f"{CONTRACT}:1.0")
+    m._store.add(Contract(IDENTITY, "sha256:x", SchemaValidator(SCHEMA_JSON)))
     if commands:
-        m.sends(f"{CONTRACT}.cmd:1.0", validate=False)
+        cmd = ContractIdentity.parse(f"{CONTRACT}.cmd:1.0")
+        m.sends(str(cmd))
+        m._store.add(Contract(cmd, "sha256:x", SchemaValidator(SCHEMA_JSON)))
     await m.load_contracts()
     return m
+
+
+def _register(contract: str, version: str = "1.0") -> None:
+    """Register a permissive schema so a producer can declare the contract WITH validation."""
+    import httpx
+    r = httpx.post(f"{REGISTRY}/contracts", json={"name": contract, "version": version, "schemaType": "json-schema", "schemaVersion": "2020-12",
+                                                  "schema": {"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object"}})
+    assert r.status_code in (200, 201), r.text
 
 
 # -- AC-1: one preparation path, no broker ---------------------------------------------------------------------------------
@@ -124,7 +137,7 @@ async def test_a_prepared_command_carries_its_endpoint_like_send():
 
 
 async def test_preparing_validates_the_payload_against_the_contract():
-    m = _messaging(validate=True)
+    m = _messaging()
     assert m.prepare_event(CONTRACT, _payload()).message_id
     with pytest.raises(ContractValidationError):
         m.prepare_event(CONTRACT, {"id": "not-a-uuid"})
@@ -298,7 +311,7 @@ async def test_rollback_leaves_neither_the_business_row_nor_the_message(pool, sc
 
 @needs_pg
 async def test_an_invalid_payload_fails_the_callers_transaction(pool, scope):
-    m = _messaging(validate=True)
+    m = _messaging()
     writer = PostgresOutboxWriter(scope, m)
     business = uuid.uuid4()
     with pytest.raises(ContractValidationError):
@@ -462,11 +475,40 @@ async def test_a_long_broker_outage_never_poisons_committed_messages(pool, scope
     store = _store(pool, scope)
     dispatcher = OutboxDispatcher(store, transport, _opts(max_attempts=3))
     for _ in range(6):
+        await pool.execute(f"UPDATE {ob.TABLE} SET next_attempt_at = now() WHERE owner = $1", scope)
         assert (await dispatcher.run_once()).retried == 1
     row = await _row(pool, scope, mid)
     assert (row["state"], row["attempts"]) == ("pending", 0)
+    assert row["delayed"]                                             # even with retry_initial_delay=0 a not-sent retry waits (no tight loop)
+    assert (await dispatcher.run_once()).claimed == 0
+    await pool.execute(f"UPDATE {ob.TABLE} SET next_attempt_at = now() WHERE owner = $1", scope)
     assert (await dispatcher.run_once()).sent == 1                    # the broker is back: the message goes out, same id
     assert transport.published[-1].message_id == str(mid)
+
+
+@needs_pg
+async def test_a_header_with_a_nul_character_is_refused_clearly(pool, scope):
+    m = await _loaded()
+    message = m.prepare_event(CONTRACT, _payload())
+    bad = OutboundTransportMessage(message.contract, message.body, {**message.headers, "x-note": "a\x00b"})
+    with pytest.raises(ValueError, match="NUL"):
+        async with pool.acquire() as conn, conn.transaction():
+            await PostgresOutboxWriter(scope).enqueue(conn, bad)
+
+
+@needs_pg
+async def test_stop_is_safe_to_cancel_and_still_ends_the_loop(pool, scope):
+    transport = CaptureTransport()
+    dispatcher = OutboxDispatcher(_store(pool, scope), transport, _opts(shutdown_timeout=30))
+    transport.ready = False
+    await dispatcher.start()
+    task = dispatcher._task
+    stopper = asyncio.ensure_future(dispatcher.stop())
+    await asyncio.sleep(0)
+    stopper.cancel()
+    await asyncio.gather(stopper, return_exceptions=True)
+    await asyncio.sleep(0.2)
+    assert task.done() and dispatcher._task is None and not transport.ready     # loop ended, transport stopped, nothing left running
 
 
 @needs_pg
@@ -569,8 +611,9 @@ async def test_committed_events_reach_a_real_consumer_and_rolled_back_ones_do_no
     contract = "tests.outbox-e2e-" + uuid.uuid4().hex[:8]
     got: list = []
 
-    producer = Messaging("outbox-producer", amqp_url=AMQP)
-    producer.publishes(f"{contract}:1.0", validate=False)
+    _register(contract)
+    producer = Messaging("outbox-producer", registry_url=REGISTRY, amqp_url=AMQP)
+    producer.publishes(f"{contract}:1.0")
     await producer.load_contracts()                                  # a writer process never connects to the broker
 
     consumer = Messaging("outbox-consumer-" + uuid.uuid4().hex[:6], amqp_url=AMQP)
@@ -603,8 +646,9 @@ async def test_committed_events_reach_a_real_consumer_and_rolled_back_ones_do_no
 async def test_commands_reach_the_endpoint_and_a_missing_endpoint_is_retried(pool, scope):
     contract = "tests.outbox-cmd-" + uuid.uuid4().hex[:8]
     endpoint = "outbox-ep-" + uuid.uuid4().hex[:6]
-    producer = Messaging("outbox-producer", amqp_url=AMQP)
-    producer.sends(f"{contract}:1.0", validate=False)
+    _register(contract)
+    producer = Messaging("outbox-producer", registry_url=REGISTRY, amqp_url=AMQP)
+    producer.sends(f"{contract}:1.0")
     await producer.load_contracts()
     writer = PostgresOutboxWriter(scope, producer)
     async with pool.acquire() as conn, conn.transaction():
@@ -879,3 +923,30 @@ async def test_each_run_reports_only_the_rows_it_poisoned(pool, scope):
         await asyncio.sleep(0.2)
     first, second = await asyncio.gather(store.claim_counted(10, timedelta(seconds=30), 2), store.claim_counted(10, timedelta(seconds=30), 2))
     assert first[1] + second[1] == 2 and store.abandoned == 2         # no row is counted by both calls
+
+
+# -- AM-2: the outbox requires registry validation -------------------------------------------------------------------------
+@needs_pg
+async def test_an_unvalidated_or_undeclared_contract_is_refused_before_anything_is_written(pool, scope):
+    m = Messaging("outbox-app", transport=CaptureTransport())
+    m.publishes(f"{CONTRACT}:1.0", validate=False)                     # declared, but skipping the registry
+    m.sends(f"{CONTRACT}.cmd:1.0", validate=False)
+    await m.load_contracts()
+    writer, business = PostgresOutboxWriter(scope, m), uuid.uuid4()
+    for call in (lambda c: writer.enqueue_event(c, CONTRACT, _payload()),
+                 lambda c: writer.enqueue_command(c, f"{CONTRACT}.cmd", "billing", _payload()),
+                 lambda c: writer.enqueue_event(c, "other.undeclared", {})):
+        with pytest.raises(OutboxContractNotValidatedError, match="registry validation"):
+            async with pool.acquire() as conn, conn.transaction():
+                await conn.execute("INSERT INTO pt920_business VALUES ($1, $2) ON CONFLICT DO NOTHING", business, scope)
+                await call(conn)
+    assert await pool.fetchval("SELECT count(*) FROM pt920_business WHERE id = $1", business) == 0      # the caller's transaction failed
+    assert await pool.fetchval(f"SELECT count(*) FROM {ob.TABLE} WHERE owner = $1", scope) == 0
+
+
+@needs_pg
+async def test_validated_contracts_are_accepted_for_events_and_commands(pool, scope):
+    m = await _loaded(commands=True)
+    assert m.is_validated(CONTRACT) and m.is_validated(f"{CONTRACT}.cmd", command=True)
+    assert not m.is_validated(CONTRACT, command=True) and not m.is_validated("other.undeclared")
+    assert len(await _enqueue(pool, scope, m, n=2)) == 2 and len(await _enqueue(pool, scope, m, endpoint="billing")) == 1

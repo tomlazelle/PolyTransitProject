@@ -348,9 +348,10 @@ class Messaging:
         deadline = asyncio.get_running_loop().time() + self._startup_retry
         delay = 0.5
         while True:
+            created_client = self._refresh_registry is None   # only close a client this call created, never one start() or a refresh is using
             try:
                 await self._load_contracts()
-                if not self._ready:   # a process that only prepares messages never calls stop(): do not leave the registry client open
+                if created_client and not self._ready:   # a process that only prepares messages never calls stop(): do not leave it open
                     client, self._refresh_registry = self._refresh_registry, None
                     if client is not None:
                         await self._store.wait_idle()
@@ -742,6 +743,12 @@ class Messaging:
         telemetry.inject(self._tracing, headers)
         body = json.dumps(envelope, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         return OutboundTransportMessage(identity, body, headers, endpoint, ttl_seconds)
+
+    def is_validated(self, contract_name: str, *, command: bool = False) -> bool:
+        """Whether ``contract_name`` is declared (``publishes``, or ``sends`` with ``command=True``) **with** registry validation. False when it was
+        declared ``validate=False`` or not declared at all."""
+        identity = (self._sends if command else self._publishes).get(contract_name)
+        return identity is not None and identity in self._strict
 
     # -- preparing without publishing (the transactional outbox, docs/outbox-python.md) ------------------------
     def prepare_event(self, contract_name: str, payload: Any, *, correlation_id: str | None = None,

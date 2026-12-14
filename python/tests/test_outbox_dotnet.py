@@ -1,7 +1,7 @@
 """PT-920 / AM-1: one outbox table, two SDKs. A .NET writer feeds a Python worker, and a Python writer feeds a .NET worker.
 
 Needs the Compose stack with the outbox profile (``docker compose --profile outbox up -d --build --wait``) and:
-  POLYTRANSIT_POSTGRES_URL, POLYTRANSIT_AMQP_URL
+  POLYTRANSIT_POSTGRES_URL, POLYTRANSIT_AMQP_URL, POLYTRANSIT_REGISTRY_URL
   POLYTRANSIT_OUTBOX_WRITER_URL        the .NET Outbox.Writer sample, e.g. http://localhost:5053 (scope "orders")
   POLYTRANSIT_OUTBOX_WORKER_STOP_CMD   e.g. "docker compose --profile outbox stop outbox-worker"
   POLYTRANSIT_OUTBOX_WORKER_START_CMD  e.g. "docker compose --profile outbox up -d --wait outbox-worker"
@@ -23,10 +23,11 @@ from polytransit import outbox as ob
 
 PG = os.environ.get("POLYTRANSIT_POSTGRES_URL")
 AMQP = os.environ.get("POLYTRANSIT_AMQP_URL")
+REGISTRY = os.environ.get("POLYTRANSIT_REGISTRY_URL")
 WRITER = os.environ.get("POLYTRANSIT_OUTBOX_WRITER_URL")
 STOP = os.environ.get("POLYTRANSIT_OUTBOX_WORKER_STOP_CMD")
 START = os.environ.get("POLYTRANSIT_OUTBOX_WORKER_START_CMD")
-pytestmark = pytest.mark.skipif(not (PG and AMQP and WRITER and STOP and START), reason="no .NET outbox writer/worker configured")
+pytestmark = pytest.mark.skipif(not (PG and AMQP and REGISTRY and WRITER and STOP and START), reason="no .NET outbox writer/worker configured")
 
 SCOPE = "orders"   # the scope both .NET samples are configured with
 
@@ -92,8 +93,11 @@ async def test_a_python_writer_feeds_a_dotnet_worker(pool):
         got.append((str(ctx.message_id), ctx.payload))
 
     consumer.consumes(f"{contract}:1.0", handler, validate=False)
-    producer = Messaging("xsdk-py-producer", amqp_url=AMQP)
-    producer.publishes(f"{contract}:1.0", validate=False)
+    r = httpx.post(f"{REGISTRY}/contracts", json={"name": contract, "version": "1.0", "schemaType": "json-schema", "schemaVersion": "2020-12",
+                                                  "schema": {"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object"}})
+    assert r.status_code in (200, 201), r.text
+    producer = Messaging("xsdk-py-producer", registry_url=REGISTRY, amqp_url=AMQP)
+    producer.publishes(f"{contract}:1.0")                              # the outbox requires registry validation
     await producer.load_contracts()
     _sh(START)   # the .NET worker serves scope "orders"; no Python dispatcher runs
     async with consumer:

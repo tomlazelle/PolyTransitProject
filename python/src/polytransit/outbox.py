@@ -94,6 +94,11 @@ class OutboxMessageConflictError(OutboxError):
     """A different message with the same message id is already in this scope's outbox. Messages are immutable once enqueued."""
 
 
+class OutboxContractNotValidatedError(OutboxError):
+    """The contract is declared without registry validation (``validate=False``) or not declared. The worker republishes the stored bytes
+    without re-validating them, and several publishers can share one scope, so the enqueue-time check is the only gate: it is mandatory."""
+
+
 class OutboxSchemaError(OutboxError):
     """The outbox table does not exist (or is not the expected version). Schema creation is explicit: see :meth:`PostgresOutboxStore.create_schema`."""
 
@@ -227,6 +232,8 @@ class PostgresOutboxWriter:
         if message.ttl_seconds is not None or not message.persistent:
             raise ValueError("An outbox message is stored and published as a persistent message with no expiry; ttl_seconds and persistent=False "
                              "cannot be stored. Use publish() for a message that expires.")
+        if any("\x00" in text for pair in message.headers.items() for text in pair):
+            raise ValueError("A header contains a NUL character, which PostgreSQL cannot store in jsonb; remove it from the header.")
         message_id = uuid.UUID(message.message_id)
         contract, headers, body = message.contract.name, json.dumps(message.headers, ensure_ascii=False), message.body.decode("utf-8")
         with _schema_guard():
@@ -245,16 +252,28 @@ class PostgresOutboxWriter:
                             causation_id: str | None = None) -> uuid.UUID:
         """Validate ``payload`` and store the event ``publish`` would send. Returns its message id. Needs ``messaging`` with the contract
         declared by ``publishes`` and loaded (``await messaging.load_contracts()`` or ``start()``)."""
-        message = self._require_messaging().prepare_event(contract_name, payload, correlation_id=correlation_id, causation_id=causation_id)
+        message = self._validated_messaging(contract_name, command=False).prepare_event(contract_name, payload, correlation_id=correlation_id,
+                                                                                         causation_id=causation_id)
         await self.enqueue(connection, message)
         return uuid.UUID(message.message_id)
 
     async def enqueue_command(self, connection: Any, contract_name: str, endpoint: str, payload: Any, *, correlation_id: str | None = None,
                               causation_id: str | None = None) -> uuid.UUID:
         """The command counterpart of :meth:`enqueue_event` (the contract is declared with ``sends``)."""
-        message = self._require_messaging().prepare_command(contract_name, endpoint, payload, correlation_id=correlation_id, causation_id=causation_id)
+        message = self._validated_messaging(contract_name, command=True).prepare_command(contract_name, endpoint, payload, correlation_id=correlation_id,
+                                                                                          causation_id=causation_id)
         await self.enqueue(connection, message)
         return uuid.UUID(message.message_id)
+
+    def _validated_messaging(self, contract_name: str, *, command: bool) -> "Messaging":
+        messaging = self._require_messaging()
+        if not messaging.is_validated(contract_name, command=command):
+            declare = "sends" if command else "publishes"
+            raise OutboxContractNotValidatedError(
+                f"{contract_name} is not declared with registry validation, so it cannot be enqueued in the outbox. Declare it with "
+                f"{declare}('{contract_name}:<version>') (validate defaults to True) and register the contract; a message that skipped validation could "
+                "otherwise reach every consumer through the shared outbox. Nothing was written.")
+        return messaging
 
     def _require_messaging(self) -> "Messaging":
         if self._messaging is None:
@@ -267,7 +286,7 @@ _COLUMNS_O = "o.seq, o.message_id::text, o.contract, o.endpoint, o.headers::text
 
 _POISON_EXHAUSTED = f"""
 UPDATE {TABLE} SET state = 'failed', failed_at = now(), lease_until = NULL, claim_token = NULL,
-       last_error = COALESCE(last_error || E'\\n', '') || 'Abandoned: ' || attempts || ' attempt(s) used without a recorded result (dispatcher crashed or was cancelled).'
+       last_error = COALESCE(last_error || E'\\n', '') || 'Abandoned: ' || attempts || ' attempt(s) used (max_attempts ' || $2 || ') without a recorded result: a dispatcher crashed or was cancelled, or max_attempts was lowered.'
  WHERE seq IN (SELECT seq FROM {TABLE}
                 WHERE owner = $1 AND state = 'pending' AND attempts >= $2 AND (lease_until IS NULL OR lease_until < now())
                 FOR UPDATE SKIP LOCKED)
@@ -295,8 +314,8 @@ UPDATE {TABLE} SET
        state = CASE WHEN $4 OR (NOT $10 AND attempts >= $5) THEN 'failed' ELSE 'pending' END,
        failed_at = CASE WHEN $4 OR (NOT $10 AND attempts >= $5) THEN now() END,
        next_attempt_at = now() + make_interval(secs => CASE
+            WHEN $10 THEN GREATEST(1.0, LEAST($7::float8, GREATEST($6::float8, extract(epoch FROM now() - created_at) / 4)))
             WHEN $6::float8 = 0 THEN 0
-            WHEN $10 THEN LEAST($7::float8, GREATEST($6::float8, extract(epoch FROM now() - created_at) / 4))
             ELSE LEAST($7::float8, $6::float8 * power($8::float8, LEAST(GREATEST(attempts - 1, 0), 60))) END),
        attempts = CASE WHEN $10 THEN GREATEST(attempts - 1, 0) ELSE attempts END,
        lease_until = NULL, claim_token = NULL, last_error = $9
@@ -484,18 +503,24 @@ class OutboxDispatcher:
                 delay *= 2
 
     async def stop(self) -> None:
-        """Let the running round finish (bounded by ``shutdown_timeout``), release what was not attempted, and stop."""
-        task, self._task = self._task, None
-        if task is not None:
-            self._stopping.set()
-            try:
-                await asyncio.wait_for(asyncio.shield(task), self._options.shutdown_timeout)
-            except asyncio.TimeoutError:
+        """Let the running round finish (bounded by ``shutdown_timeout``), release what was not attempted, and stop. Safe to cancel: the loop
+        is cancelled and the transport stopped even then."""
+        task = self._task
+        try:
+            if task is not None:
+                self._stopping.set()
+                try:
+                    await asyncio.wait_for(asyncio.shield(task), self._options.shutdown_timeout)
+                except asyncio.TimeoutError:
+                    task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+        finally:
+            if task is not None and not task.done():   # stop() itself was cancelled: do not leave the loop running unreachable
                 task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
-        if self._started_transport:
-            self._started_transport = False
-            await self._transport.stop()
+            self._task = None
+            if self._started_transport:
+                self._started_transport = False
+                await self._transport.stop()
 
     async def __aenter__(self) -> "OutboxDispatcher":
         await self.start()
@@ -626,7 +651,7 @@ class OutboxDispatcher:
 
 
 __all__ = [
-    "TABLE", "SCHEMA", "OutboxError", "OutboxTransactionRequiredError", "OutboxMessageConflictError", "OutboxSchemaError",
+    "TABLE", "SCHEMA", "OutboxError", "OutboxTransactionRequiredError", "OutboxMessageConflictError", "OutboxContractNotValidatedError", "OutboxSchemaError",
     "OutboxRecord", "FailedMessage", "FailOutcome", "OutboxOptions", "PostgresOutboxWriter", "PostgresOutboxStore", "DispatchResult",
     "DispatcherStats", "OutboxDispatcher",
 ]

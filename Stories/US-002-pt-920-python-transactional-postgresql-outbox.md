@@ -35,6 +35,7 @@ As a Python service author, I want to enqueue canonical messages in my existing 
 4. **Given** a committed row and a transport, **when** dispatch succeeds, fails, is cancelled or has an unknown outcome, **then** bytes and message ID are preserved, failures retry with a bounded delay, exhausted attempts become poison, sent rows can be purged by owner, and unsupported command capabilities are explicit.
 5. **Given** the implementation, **when** real PostgreSQL/RabbitMQ tests and Python regressions run, **then** transaction, recovery and delivery cases pass, documentation describes at-least-once semantics and the shared table and scope rules, and the capability matrix reflects Python RabbitMQ outbox support without claiming cloud support.
 6. **Given** the shared `polytransit_outbox` table, **when** a .NET writer and a Python worker, or a Python writer and a .NET worker, share one database, **then** each message is published once per claim with its original message ID and bytes, a keyed .NET row is never published ahead of an earlier unsent row of its key, and workers of different scopes never touch each other's rows.
+7. **Given** a contract declared without registry validation (`validate=False`) or not declared at all, **when** an event or command is enqueued through the outbox writer, **then** it is refused before anything is written, with an error telling the caller to declare the contract with registry validation, because the worker republishes stored bytes without re-validating them.
 
 ## Amendments
 
@@ -45,6 +46,14 @@ As a Python service author, I want to enqueue canonical messages in my existing 
 - **Authorized:** human 2026-12-14 (reply: "2 separate outbox tables is the wrong answer")
 - **Affects:** AC-5, AC-6
 - **Evidence:** VR-1..VR-4 superseded; to be re-run as new runs
+
+### AM-2 — 2026-12-14
+- **Change:** AC-7 added. The outbox writer refuses to enqueue a contract that is not registry-validated.
+- **Reason:** several publishers can share one scope and the worker does not re-validate, so the enqueue-time check is the only gate; an unvalidated publisher could put malformed messages into the shared outbox.
+- **Kind:** business-change
+- **Authorized:** human 2026-12-14 (reply: "Add the check")
+- **Affects:** AC-7
+- **Evidence:** VR-5..VR-9 superseded; to be re-run as new runs
 
 ## Authorization
 User asked to continue independently and then instructed “Start” for #146. Existing issue supplies scope; implementation and relevant local tests proceed under that authorization. No blocking decisions. Runtime scope isolation is explicitly permitted by the issue.
@@ -64,3 +73,10 @@ User asked to continue independently and then instructed “Start” for #146. E
 - **Ref:** working tree (uncommitted), on top of commit cd8a93c
 - **Tests run:** `python -m pytest tests/test_outbox.py -v` → exit 0 — 57 passed; `python -m pytest tests/test_outbox_dotnet.py -v` → exit 0 — 2 passed (real .NET writer and worker containers); `python -m pytest tests -q -rs` → exit 0 — 466 passed, 8 skipped (the .NET sample producer and scheduling gateway were not running); `python3 tools/check_feature_matrix.py` and the validator unit tests → exit 0, 22 passed; `git diff --check` → exit 0. Two mutation checks (undoing the whole-batch release and the single-start guard) made the new tests fail, then the code was restored. The first run of the cross-SDK tests failed because Python expected `name:version` in the `contract` column and .NET stores the name only; fixed and re-run.
 - **Discoveries:** the .NET sample writer sets an ordering key on every row, so a Python worker sharing a scope must honour ordering keys. The .NET `contract` column holds the name only. The shared table has no spare column, so the not-sent delay cannot use an attempt-style counter. Scope names are not registered anywhere, so two applications that pick the same scope still collide silently (documented). The user also wants contract validation required for multi-publisher outboxes; the outbox does not enforce it yet. Moving the claim, ordering and retry rules into PostgreSQL functions shared by all SDKs is ticketed as #195.
+
+### IR-3 — 2026-12-14
+- **Summary:** Added the registry-validation requirement (AM-2, AC-7): `PostgresOutboxWriter.enqueue_event` and `enqueue_command` raise `OutboxContractNotValidatedError` for a contract declared `validate=False` or not declared, before any database work, so the caller's transaction fails and nothing is stored. `Messaging.is_validated()` reports how a contract was declared. The end-to-end and cross-SDK tests now register their contracts with the registry; the other tests load schemas directly. A code review of this change (five minor findings) was handled: a not-sent retry now waits at least one second even with a zero initial delay, `stop()` is safe to cancel, a NUL character in a header is refused clearly, `load_contracts()` closes only a registry client it created, and the abandoned-row message and the guide now say a lowered `max_attempts` poisons rows that already used that many attempts.
+- **Files changed:** `python/src/polytransit/outbox.py`, `python/src/polytransit/client.py`, `python/src/polytransit/__init__.py`, `python/tests/test_outbox.py`, `python/tests/test_outbox_dotnet.py`, `docs/outbox-python.md`, `CHANGELOG.md`, `CLAUDE.md`, `AGENTS.md`; SDLC Story, Test Plan, evidence logs and maps.
+- **Ref:** working tree (uncommitted), on top of the previous commit on this branch
+- **Tests run:** `python -m pytest tests/test_outbox.py -v` → exit 0 — 61 passed; `python -m pytest tests/test_outbox_dotnet.py -v` → exit 0 — 2 passed (real .NET writer and worker containers); `python -m pytest tests -q -rs` → exit 0 — 470 passed, 8 skipped (the .NET sample producer and scheduling gateway were not running); `python3 tools/check_feature_matrix.py` and the validator unit tests → exit 0, 22 passed; `git diff --check` → exit 0. A mutation check (disabling the validation check) made the new refusal test fail, then the code was restored.
+- **Discoveries:** The check does not cover a message prepared elsewhere and passed to `writer.enqueue()`; it also cannot see rows inserted with SQL, so those can still bypass validation. This is documented. The stored-function ticket (#195) is where one shared enforcement point could live.
