@@ -46,6 +46,7 @@ await tx.CommitAsync();
 
 Python: `await store.complete(consumer, message_id, connection=conn)` inside `conn.transaction()`.
 TypeScript: `await store.complete(consumer, id, client)` between your `BEGIN` and `COMMIT`.
+Go: `consumer, id := msg.InboxKey(); store.CompleteIn(ctx, tx, consumer, id)` with your `*sql.Tx` before `tx.Commit()` (the key is the consumer's queue name and the lower-cased message id).
 
 The framework still calls `complete` after your handler returns; it is idempotent, so the second call is harmless. The consumer
 key is `<application>.<contract-name>` and the message id is the envelope's `messageId`.
@@ -58,10 +59,10 @@ retention longer than the longest delay a duplicate can have (publisher retry wi
 
 ## Stores
 
-| | .NET | Python | TypeScript |
-| --- | --- | --- | --- |
-| In memory (development, tests; one process only) | `UseInbox<InMemoryInboxStore>()` | `InMemoryInboxStore()` | `new InMemoryInboxStore()` |
-| PostgreSQL (durable) | `UseInboxPostgres(connectionString)` in `PolyTransit.Inbox.Postgres` | `PostgresInboxStore(dsn)`, `pip install polytransit[postgres]` | `new PostgresInboxStore(url)`, `npm install pg` |
+| | .NET | Python | TypeScript | Go |
+| --- | --- | --- | --- | --- |
+| In memory (development, tests; one process only) | `UseInbox<InMemoryInboxStore>()` | `InMemoryInboxStore()` | `new InMemoryInboxStore()` | `NewInMemoryInboxStore()` |
+| PostgreSQL (durable) | `UseInboxPostgres(connectionString)` in `PolyTransit.Inbox.Postgres` | `PostgresInboxStore(dsn)`, `pip install polytransit[postgres]` | `new PostgresInboxStore(url)`, `npm install pg` | `NewPostgresInboxStore(db, true)` on a `*sql.DB` you open with pgx or lib/pq |
 
 ```csharp
 services.AddMessaging(config, o => { o.AddConsumer<OrderSubmitted, Handler>(); o.UseInboxPostgres(cs, i => i.Retention = TimeSpan.FromDays(14)); });
@@ -73,8 +74,16 @@ Messaging("orders", registry_url=..., amqp_url=..., inbox=PostgresInboxStore(dsn
 new Messaging({ applicationName: "orders", registryUrl, amqpUrl, inbox: new PostgresInboxStore(url), inboxOptions: { retentionMs: 14 * 86_400_000 } });
 ```
 
-All three PostgreSQL stores use the **same table** ([inbox-postgres.sql](inbox-postgres.sql), created on first use), so a .NET and a
+```go
+db, _ := sql.Open("pgx", dsn) // any database/sql PostgreSQL driver; the SDK adds none
+m, _ := polytransit.New(polytransit.Config{ApplicationName: "orders", RegistryURL: registry, AMQPURL: amqp,
+    Inbox: polytransit.NewPostgresInboxStore(db, true), InboxOptions: polytransit.InboxOptions{Retention: 14 * 24 * time.Hour}})
+```
+
+All four PostgreSQL stores use the **same table** ([inbox-postgres.sql](inbox-postgres.sql), created on first use), so a .NET and a
 Python instance of the same application share one inbox, and a test verifies each SDK's embedded schema equals that file. The
 database clock decides lease expiry; application hosts need no synchronized clocks.
 
 Implement `IInboxStore` / `InboxStore` to use another database. Requirement: `TryBegin` must be atomic per key.
+
+Go: an unavailable inbox store defers the message (it is neither run unprotected nor does it spend an attempt), so a database outage cannot fault the messages that arrive during it. The Go SDK's code imports no PostgreSQL driver: you open the `*sql.DB`.

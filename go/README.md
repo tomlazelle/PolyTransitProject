@@ -69,7 +69,7 @@ cd go && go run ./examples/quickstart
 
 ## Not in this release
 
-Accepted versions and the periodic refresh timer (runtime refresh and registry notifications are available: `RefreshContract`, `ReconcileContracts`, `OnContractPublished`, `Config.RefreshOnNotification`), the idempotency inbox, the transactional outbox and
+Accepted versions and the periodic refresh timer (runtime refresh and registry notifications are available: `RefreshContract`, `ReconcileContracts`, `OnContractPublished`, `Config.RefreshOnNotification`), the transactional outbox and
 the admin and replay API are not implemented. They are optional or opt-in in the protocol and each needs its own surface; the
 SDK never claims them. Generated Go models are not offered by `polytransit-contracts generate` yet.
 

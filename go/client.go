@@ -43,10 +43,14 @@ type Config struct {
 	StartupRetryTimeout time.Duration // retry unreachable dependencies for this long at start (default: fail fast)
 	ShutdownTimeout     time.Duration // how long Stop waits for running handlers (default 30s)
 	ConfirmTimeout      time.Duration // how long a publish waits for the broker's confirm before the outcome is unknown (default 30s)
+	// Inbox turns on consumer idempotency (docs/idempotency.md): a message id a consumer already processed is acknowledged without
+	// running its handler. Off by default. InboxOptions tunes it.
+	Inbox            InboxStore
+	InboxOptions     InboxOptions
+	FailOnUnroutable bool // fail a publish that no queue received (off by default: no subscriber yet is normal)
 	// RefreshOnNotification refreshes a contract this application validates when the registry announces it (it needs a transport with
 	// the Notifications capability and RegistryURL). The notification is only a hint: the registry's answer is checked against the hash it announced.
 	RefreshOnNotification bool
-	FailOnUnroutable      bool // fail a publish that no queue received (off by default: no subscriber yet is normal)
 
 	DisableTracing bool                 // no spans, no traceparent written, an incoming one ignored; correlation ids still work
 	TracerProvider trace.TracerProvider // default: the global OpenTelemetry provider
@@ -78,6 +82,8 @@ type Messaging struct {
 	registryOnce sync.Once
 	// strict holds every contract declared WITHOUT Unvalidated(): these are loaded from the registry and enforced.
 	strict map[ContractIdentity]bool
+
+	inbox *inboxGuard
 
 	mu          sync.RWMutex
 	started     bool
@@ -159,8 +165,13 @@ func New(cfg Config) (*Messaging, error) {
 			return nil, errors.New("RefreshOnNotification needs RegistryURL")
 		}
 	}
+	var inbox *inboxGuard
+	if cfg.Inbox != nil {
+		inbox = newInboxGuard(cfg.Inbox, cfg.InboxOptions, nil)
+	}
 	return &Messaging{
-		cfg: cfg, transport: transport, log: logger, schedule: schedule,
+		inbox: inbox,
+		cfg:   cfg, transport: transport, log: logger, schedule: schedule,
 		tel:       telemetry{enabled: !cfg.DisableTracing, provider: cfg.TracerProvider},
 		publishes: map[string]ContractIdentity{}, sends: map[string]ContractIdentity{},
 		requests: map[string][2]ContractIdentity{}, responders: map[string]ContractIdentity{},
@@ -609,6 +620,7 @@ func (m *Messaging) configureTransport() error {
 		for _, c := range m.consumers {
 			pipe := NewConsumerPipeline(m.contracts.get(c.id), c.handler, m.cfg.MaxConsumerAttempts, m.cfg.DiscardOnFailure)
 			pipe.Queue, pipe.telemetry, pipe.log = ct.ConsumerName(c.id, c.command), m.tel, m.log
+			pipe.ConsumerKey, pipe.inbox = pipe.Queue, m.inbox
 			endpoints = append(endpoints, ConsumerEndpoint{Contract: c.id, Command: c.command, Handler: pipelineHandler{pipe, m}})
 		}
 		ct.Consume(endpoints, ConsumeSettings{Retry: m.schedule, ShutdownTimeout: m.cfg.ShutdownTimeout})

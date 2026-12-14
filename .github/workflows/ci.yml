@@ -152,6 +152,7 @@ jobs:
         working-directory: go
         env:
           POLYTRANSIT_AMQP_URL: amqp://guest:guest@localhost:5672/
+          POLYTRANSIT_POSTGRES_URL: postgresql://polytransit:polytransit@localhost:5432/polytransit
           POLYTRANSIT_REGISTRY_URL: http://localhost:5050
           POLYTRANSIT_MGMT_URL: http://localhost:15672
         run: |

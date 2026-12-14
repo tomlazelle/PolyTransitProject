@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"maps"
 	"math/rand/v2"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -696,6 +697,30 @@ func (t *RabbitMQTransport) settle(s *session, c rabbitEndpoint, d amqp.Delivery
 			return false, err
 		}
 		return true, d.Ack(false)
+	case DispositionDefer:
+		// Look again later without spending an attempt: same x-retry-count, parked in a wait queue.
+		delay := t.settings.Retry.DelayMs(max(1, readRetryCount(headers)), 0)
+		if tiers := t.settings.Retry.Tiers(); len(tiers) > 0 && !slices.Contains(tiers, delay) {
+			delay = tiers[len(tiers)-1] // a declared wait queue, never a missing one
+		}
+		parked := delay > 0 && slices.Contains(t.settings.Retry.Tiers(), delay)
+		target := c.queue
+		if parked {
+			target = retryQueueName(c.queue, delay)
+		} else { // no wait queue to use: pause here instead
+			select {
+			case <-time.After(time.Second):
+			case <-t.runCtx.Done():
+			}
+		}
+		reason := r.Reason
+		if reason == "" {
+			reason = "deferred"
+		}
+		if err := t.republish(s, target, d, map[string]string{hRetryReason: reason}, c.queue); err != nil {
+			return false, err
+		}
+		return false, d.Ack(false)
 	case DispositionDiscard:
 		return true, d.Reject(false)
 	}
