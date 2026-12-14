@@ -37,3 +37,11 @@ Guide: `docs/outbox-python.md` (Python), `docs/outbox-typescript.md` (TypeScript
 - TypeScript (`typescript/src/outbox.ts`) follows the same rules as Python (non-empty scope, no ordering keys written, mandatory validation, enqueue only on the caller's `pg` client inside a transaction and never a `Pool`); its tests are `typescript/test/outbox.test.ts` (PostgreSQL, RabbitMQ, registry).
 - Go (`go/outbox.go`) follows the same rules on `database/sql` (the writer takes an `OutboxTx`, adapted from the caller's `*sql.Tx` with `SQLTx`; its tests are `go/outbox_test.go`).
 - Python tests: `python/tests/test_outbox.py` (PostgreSQL and RabbitMQ; no registry needed) and `python/tests/test_outbox_dotnet.py` (needs the compose `outbox` profile). Run the full Python suite with the service environment variables from `.github/workflows/ci.yml`; skipped tests are not evidence.
+
+## Azure Service Bus in Python (events)
+
+Guide: `docs/azure-service-bus-python.md`. Code: `python/src/polytransit/azure_servicebus.py` (optional extra `polytransit[azure]`); tests: `python/tests/test_azure_servicebus.py` (emulator: `docker-compose.servicebus.yml`, entities in `conformance/servicebus/emulator-config.json`).
+
+- **Isolation.** Nothing in `polytransit/__init__.py` or the core may import `azure.*` or `polytransit.azure_servicebus`; `packaging/verify-python.sh` checks that `import polytransit` loads no Azure SDK.
+- **Same wire as .NET.** Topic = contract name, subscription = application name, broker `MessageId` = `x-message-id`, headers = application properties, retry copies carry `x-target-application`. Change entity names or properties in `docs/azure-service-bus.md` and the .NET adapter first, then Python.
+- **Events only.** Commands, request/reply, notifications and scheduling raise `UnsupportedTransportCapabilityError`; never degrade a command to an event. A missing topic is *not sent* (`TransportResourceMissingError`), a timeout *unknown*.

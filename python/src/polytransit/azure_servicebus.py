@@ -1,0 +1,532 @@
+"""The Azure Service Bus transport adapter (PT-930, docs/azure-service-bus-python.md, ADR 016).
+
+Events over Service Bus topics and subscriptions, with the same wire format and entity names as the .NET adapter
+(``PolyTransit.AzureServiceBus``): one **topic per event contract** (named exactly like the contract) and one **subscription per consuming
+application** on it (named exactly like the application). Workers of one application compete on that application's subscription; two
+applications each get their own copy. A Python producer and a .NET consumer (or the reverse) exchange real messages.
+
+This module needs the optional ``azure`` extra (``pip install "polytransit[azure]"``); importing ``polytransit`` itself never loads it, so a
+RabbitMQ-only application pulls in no Azure SDK. Commands, request/response, notifications and native scheduling are not supported and fail
+deterministically (:class:`~polytransit.transport.UnsupportedTransportCapabilityError`).
+
+>>> from polytransit.azure_servicebus import AzureServiceBusOptions, AzureServiceBusTransport
+>>> transport = AzureServiceBusTransport("billing", AzureServiceBusOptions(connection_string="Endpoint=sb://...;..."))
+>>> m = Messaging("billing", transport=transport, registry_url="http://registry")
+"""
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import logging
+import re
+import time
+import uuid
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+try:
+    from azure.core.exceptions import ClientAuthenticationError, HttpResponseError, ResourceExistsError, ResourceNotFoundError
+    from azure.servicebus import ServiceBusMessage, ServiceBusReceivedMessage
+    from azure.servicebus import exceptions as _sb
+    from azure.servicebus.aio import AutoLockRenewer, ServiceBusClient, ServiceBusReceiver, ServiceBusSender
+    from azure.servicebus.aio.management import ServiceBusAdministrationClient
+    from azure.servicebus.management import SqlRuleFilter
+except ImportError as _ex:   # pragma: no cover - exercised only without the extra
+    raise ImportError('The Azure Service Bus transport needs the optional dependencies: pip install "polytransit[azure]"') from _ex
+
+from .contracts import ContractIdentity
+from .envelope import (
+    H_CORRELATION_ID, H_ERROR_CONSUMER, H_ERROR_TIMESTAMP, H_INVALID_CONSUMER, H_INVALID_ERRORS, H_INVALID_TIMESTAMP, H_RETRY_COUNT, H_RETRY_REASON,
+    H_RETRY_TIMESTAMP, utc_now,
+)
+from .errors import (
+    PublishOutcomeUnknownError, PublishRejectedError, StartupError, TransportUnavailableError,
+)
+from .pipeline import Disposition, InboundResult, read_retry_count
+from .retry import RetrySchedule
+from .transport import (
+    ConsumeSettings, ConsumerEndpoint, InboundFailureNotifier, InboundTransportMessage, MessageTransport, OutboundTransportMessage, TransportCapabilities,
+    TransportProvisioningMode, TransportResourceMissingError,
+)
+
+log = logging.getLogger("polytransit")
+
+PROVIDER = "azure-service-bus"
+MAX_TOPIC_LENGTH = 260
+MAX_SUBSCRIPTION_LENGTH = 50
+#: Addresses a redelivered copy to one application's subscription (a subscription rule uses it; the transport also enforces it on receive).
+TARGET_APPLICATION_PROPERTY = "x-target-application"
+TARGET_RULE_NAME = "polytransit-target"
+#: Seconds after a connection problem during which the transport reports itself not ready (the SDK reconnects by itself and gives no positive signal; a publish in the window is "not sent", safe to retry).
+PROBLEM_WINDOW = 10.0
+
+_TOPIC = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9._/-]*[A-Za-z0-9])?\Z")
+_SUBSCRIPTION = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?\Z")
+#: The longest dead-letter description kept (Service Bus limits it; the SDK cannot attach custom properties when dead-lettering).
+_DESCRIPTION_LIMIT = 4096
+
+
+def topic_for(contract_name: str) -> str:
+    """The topic of an event contract: its name (letters, digits, ``. _ - /``, at most 260 characters, starting and ending with a letter or digit).
+    Raises ``ValueError`` for a name that can never be a topic (a configuration error, not a missing resource)."""
+    if len(contract_name) > MAX_TOPIC_LENGTH or not _TOPIC.match(contract_name):
+        raise ValueError(f"The contract name '{contract_name}' cannot be a Service Bus topic name (letters, digits, '.', '_', '-', '/', "
+                         f"at most {MAX_TOPIC_LENGTH} characters, starting and ending with a letter or digit).")
+    return contract_name
+
+
+def subscription_for(application_name: str) -> str:
+    """The subscription of a consuming application: its name (letters, digits, ``. _ -``, at most 50 characters, starting and ending with a letter or digit).
+    Raises ``ValueError`` for a name that can never be a subscription."""
+    if len(application_name) > MAX_SUBSCRIPTION_LENGTH or not _SUBSCRIPTION.match(application_name):
+        raise ValueError(f"The application name '{application_name}' cannot be a Service Bus subscription name (letters, digits, '.', '_', '-', "
+                         f"at most {MAX_SUBSCRIPTION_LENGTH} characters, starting and ending with a letter or digit). Shorten the application name.")
+    return application_name
+
+
+def target_filter(application_name: str) -> str:
+    """The SQL filter of the target rule: untargeted messages and copies addressed to this application."""
+    return f"[{TARGET_APPLICATION_PROPERTY}] IS NULL OR [{TARGET_APPLICATION_PROPERTY}] = '{application_name.replace(chr(39), chr(39) * 2)}'"
+
+
+@dataclass
+class AzureServiceBusOptions:
+    """Configuration of the Azure Service Bus transport (docs/azure-service-bus-python.md). Mirrors the .NET ``AzureServiceBusOptions``.
+
+    Set ``connection_string`` (a shared access key, or the development emulator) **or** ``fully_qualified_namespace`` with a ``credential``
+    (an async ``azure.identity.aio`` credential such as ``DefaultAzureCredential()``: managed identity or Microsoft Entra ID).
+    """
+
+    connection_string: str | None = None
+    fully_qualified_namespace: str | None = None
+    credential: Any = None
+    #: ``VERIFY_EXISTING`` (default): create nothing, fail at startup naming anything missing; needs Send and Listen only.
+    #: ``CREATE_IF_MISSING``: create missing topics and subscriptions (idempotent, never altered afterwards); needs Manage.
+    provisioning_mode: TransportProvisioningMode = TransportProvisioningMode.VERIFY_EXISTING
+    #: Use the management API to create resources and to check a topic at startup. The development emulator has none: set False there.
+    use_management_api: bool = True
+    #: Messages one subscription may handle at once.
+    max_concurrent_calls: int = 1
+    #: Messages fetched ahead per receiver. 0 disables prefetch (best for long handlers: a prefetched message's lock is already running).
+    prefetch_count: int = 0
+    #: Seconds the message lock is renewed while a handler runs; a handler still running after this loses its lock and the message is delivered again.
+    max_auto_lock_renewal_duration: float = 300.0
+    #: Lock duration of subscriptions this transport creates (the SDK renews it while a handler runs).
+    lock_duration: float = 60.0
+    #: Deliveries before the broker dead-letters a message, on subscriptions this transport creates (infrastructure failures; handler results are settled explicitly).
+    max_delivery_count: int = 10
+    #: Seconds one send may take; past it the outcome is unknown.
+    operation_timeout: float = 30.0
+    #: Retries of a broker operation inside the SDK before the failure is reported.
+    max_retries: int = 3
+    #: Seconds a receiver waits for a message before polling again (also the longest a stop waits for an idle receiver).
+    receive_wait: float = 5.0
+
+    def validate(self) -> None:
+        """Raise ``ValueError`` for settings that cannot work. Called when the transport is built, before any connection."""
+        has_cs, has_ns = bool(self.connection_string and self.connection_string.strip()), bool(self.fully_qualified_namespace and self.fully_qualified_namespace.strip())
+        if has_cs == has_ns:
+            raise ValueError("Set either connection_string or fully_qualified_namespace with a credential (exactly one).")
+        if has_ns and self.credential is None:
+            raise ValueError("fully_qualified_namespace needs a credential (for example azure.identity.aio.DefaultAzureCredential()).")
+        if has_cs and self.credential is not None:
+            raise ValueError("credential is only used with fully_qualified_namespace; do not set it together with connection_string.")
+        if self.provisioning_mode is TransportProvisioningMode.CREATE_IF_MISSING and not self.use_management_api:
+            raise ValueError("CREATE_IF_MISSING needs the management API (use_management_api=True); with no management API (the emulator) use VERIFY_EXISTING.")
+        if self.max_concurrent_calls < 1:
+            raise ValueError("max_concurrent_calls must be at least 1.")
+        if self.prefetch_count < 0:
+            raise ValueError("prefetch_count must not be negative.")
+        if self.max_auto_lock_renewal_duration < 0:
+            raise ValueError("max_auto_lock_renewal_duration must not be negative.")
+        if not 5 <= self.lock_duration <= 300:
+            raise ValueError("lock_duration must be between 5 seconds and 5 minutes (Service Bus limit).")
+        if self.max_delivery_count < 1:
+            raise ValueError("max_delivery_count must be at least 1.")
+        if self.operation_timeout <= 0:
+            raise ValueError("operation_timeout must be positive.")
+        if self.max_retries < 0:
+            raise ValueError("max_retries must not be negative.")
+        if self.receive_wait <= 0:
+            raise ValueError("receive_wait must be positive.")
+
+
+def _headers(properties: Any) -> dict[str, str]:
+    """The application properties as text (the AMQP layer returns bytes keys and values)."""
+    out: dict[str, str] = {}
+    for key, value in (properties or {}).items():
+        if value is None:
+            continue
+        k = key.decode("utf-8", "replace") if isinstance(key, (bytes, bytearray)) else str(key)
+        out[k] = value.decode("utf-8", "replace") if isinstance(value, (bytes, bytearray)) else str(value)
+    return out
+
+
+def _body(message: ServiceBusReceivedMessage) -> bytes:
+    return b"".join(bytes(section) for section in message.body)
+
+
+class AzureServiceBusTransport(MessageTransport):
+    """Events over Azure Service Bus. Pass it as ``Messaging(..., transport=...)``; it serves one application (its subscription name)."""
+
+    provider = PROVIDER
+
+    def __init__(self, application_name: str, options: AzureServiceBusOptions):
+        options.validate()
+        if not application_name or not application_name.strip():
+            raise ValueError("application_name is required")
+        self.application_name = application_name
+        self._options = options
+        self.capabilities = (TransportCapabilities.EVENTS | TransportCapabilities.CONSUMING | TransportCapabilities.EVENT_ROUTE_PROVISIONING
+                             | TransportCapabilities.PREPROVISIONED_RESOURCES
+                             | (TransportCapabilities.CREATES_RESOURCES if options.use_management_api else TransportCapabilities.NONE))
+        self._publishes: list[ContractIdentity] = []
+        self._client: ServiceBusClient | None = None
+        self._admin: ServiceBusAdministrationClient | None = None
+        self._credential_owned = False
+        self._senders: dict[str, ServiceBusSender] = {}
+        self._topics: set[str] = set()
+        self._renewer: AutoLockRenewer | None = None
+        self._workers: list[asyncio.Task[None]] = []
+        self._retry = RetrySchedule(5, 0.0, 0.0, 1.0, False)
+        self._stopping = asyncio.Event()
+        self._last_problem = 0.0   # time.monotonic() of the last connection problem; 0 = none
+        self._started = False
+        self._shutdown_timeout = 30.0   # from Messaging(shutdown_timeout=...), set when consuming starts
+
+    # -- lifecycle ------------------------------------------------------------------------------------------
+    @property
+    def is_ready(self) -> bool:
+        """False before start, after stop, when a receiver has died, and for 10 seconds after the last connection problem a sender or receiver reported."""
+        if not self._started or self._client is None:
+            return False
+        if any(w.done() for w in self._workers):
+            return False
+        return self._last_problem == 0.0 or time.monotonic() - self._last_problem > PROBLEM_WINDOW
+
+    def _note_problem(self) -> None:
+        self._last_problem = time.monotonic()
+
+    def declare_publisher(self, contract: ContractIdentity) -> None:
+        if contract not in self._publishes:
+            self._publishes.append(contract)
+
+    @staticmethod
+    def is_unreachable(error: BaseException) -> bool:
+        """A failure that says the namespace could not be reached right now (a startup may retry it)."""
+        return isinstance(error, (_sb.ServiceBusConnectionError, _sb.ServiceBusCommunicationError, _sb.OperationTimeoutError, _sb.ServiceBusServerBusyError,
+                                  ConnectionError, OSError, TimeoutError, asyncio.TimeoutError))
+
+    def is_transient(self, error: BaseException) -> bool:
+        return self.is_unreachable(error)
+
+    async def start(self) -> None:
+        await self._dispose_clients()   # a retried start must not leak the previous attempt's client
+        self._stopping = asyncio.Event()
+        opts = self._options
+        identifier = f"polytransit-{self.application_name}"
+        try:
+            if opts.connection_string:
+                self._client = ServiceBusClient.from_connection_string(opts.connection_string, retry_total=opts.max_retries, retry_mode="exponential", client_identifier=identifier)
+                if opts.use_management_api:
+                    self._admin = ServiceBusAdministrationClient.from_connection_string(opts.connection_string)
+            else:
+                self._client = ServiceBusClient(opts.fully_qualified_namespace, opts.credential, retry_total=opts.max_retries, retry_mode="exponential", client_identifier=identifier)
+                if opts.use_management_api:
+                    self._admin = ServiceBusAdministrationClient(opts.fully_qualified_namespace, opts.credential)
+            self._renewer = AutoLockRenewer(max_lock_renewal_duration=opts.max_auto_lock_renewal_duration)
+            # A publisher declares its topics when it starts, as the RabbitMQ transport declares its exchanges.
+            for identity in self._publishes:
+                await self.ensure_event_route(identity)
+        except (TransportResourceMissingError, ValueError):
+            await self._dispose_clients()   # startup failed: do not keep a half-started client (a retry starts again)
+            raise
+        except Exception as ex:  # noqa: BLE001
+            await self._dispose_clients()
+            raise StartupError(f"Azure Service Bus unavailable: {ex}") from ex
+        self._started = True
+
+    async def _dispose_clients(self) -> None:
+        self._started = False
+        senders, self._senders = list(self._senders.values()), {}
+        self._topics.clear()
+        renewer, self._renewer = self._renewer, None
+        admin, self._admin = self._admin, None
+        client, self._client = self._client, None
+        for closer in [*(s.close for s in senders), *(x.close for x in (renewer, admin, client) if x is not None)]:
+            with contextlib.suppress(Exception):
+                await closer()
+
+    async def stop(self) -> None:
+        await self.stop_consuming()
+        await self._dispose_clients()
+
+    # -- provisioning ---------------------------------------------------------------------------------------
+    @staticmethod
+    def _unauthorized(resource: str, action: str, ex: BaseException) -> TransportResourceMissingError:
+        return TransportResourceMissingError(resource, f"Not authorized to {action} '{resource}'. CREATE_IF_MISSING needs Manage rights; VERIFY_EXISTING needs Send and "
+                                                       f"Listen (and Manage only to check topics through the management API). ({ex})")
+
+    async def ensure_event_route(self, contract: ContractIdentity) -> None:
+        """Create (CREATE_IF_MISSING) or verify (VERIFY_EXISTING, with the management API) the topic of an event contract. Idempotent."""
+        if self._client is None:
+            raise TransportUnavailableError("The transport is not started.")
+        topic = topic_for(contract.name)
+        if topic in self._topics:
+            return
+        if self._admin is not None:
+            try:
+                if self._options.provisioning_mode is TransportProvisioningMode.CREATE_IF_MISSING:
+                    with contextlib.suppress(ResourceExistsError):
+                        await self._admin.create_topic(topic)
+                        log.info("Topology created: topic %s", topic)
+                else:
+                    try:
+                        await self._admin.get_topic(topic)
+                    except ResourceNotFoundError as ex:
+                        raise TransportResourceMissingError(topic, f"The Service Bus topic '{topic}' does not exist. Create it (and a subscription per consuming "
+                                                                   "application), or set provisioning_mode to CREATE_IF_MISSING.") from ex
+            except (ClientAuthenticationError, HttpResponseError) as ex:
+                if not isinstance(ex, ClientAuthenticationError) and ex.status_code not in (401, 403):
+                    raise
+                if self._options.provisioning_mode is TransportProvisioningMode.CREATE_IF_MISSING:
+                    raise self._unauthorized(topic, "create", ex) from ex
+                # A Send-only identity cannot look at the topic through the management API; the publish itself will name a missing topic.
+                log.warning("Not authorized to check that topic '%s' exists (Manage rights, or use_management_api=False); the first publish will report it if it is missing", topic)
+        self._topics.add(topic)
+
+    async def _ensure_subscription(self, topic: str, subscription: str) -> None:
+        opts = self._options
+        if opts.provisioning_mode is TransportProvisioningMode.CREATE_IF_MISSING:
+            assert self._admin is not None
+            try:
+                with contextlib.suppress(ResourceExistsError):
+                    await self._admin.create_topic(topic)
+                    log.info("Topology created: topic %s", topic)
+                try:
+                    await self._admin.create_subscription(topic, subscription, lock_duration=timedelta(seconds=opts.lock_duration), max_delivery_count=opts.max_delivery_count)
+                except ResourceExistsError:
+                    return   # never altered afterwards
+                try:
+                    # The target rule replaces the default match-everything rule: untargeted events and redelivery copies addressed to this application only.
+                    await self._admin.create_rule(topic, subscription, TARGET_RULE_NAME, filter=SqlRuleFilter(target_filter(self.application_name)))
+                    with contextlib.suppress(ResourceNotFoundError):
+                        await self._admin.delete_rule(topic, subscription, "$Default")
+                except BaseException:
+                    # Never leave a subscription we created without its rule: the next start would find it and, never altering it, keep it that way.
+                    with contextlib.suppress(Exception):
+                        await asyncio.shield(self._admin.delete_subscription(topic, subscription))
+                    raise
+                log.info("Topology created: subscription %s/%s", topic, subscription)
+            except (ClientAuthenticationError, HttpResponseError) as ex:
+                if isinstance(ex, ClientAuthenticationError) or ex.status_code in (401, 403):
+                    raise self._unauthorized(f"{topic}/{subscription}", "create", ex) from ex
+                raise
+            return
+        # VERIFY_EXISTING: a read-only look at the subscription on the data plane (Listen is enough); nothing is created.
+        assert self._client is not None
+        try:
+            async with self._client.get_subscription_receiver(topic, subscription) as probe:
+                await probe.peek_messages(max_message_count=1)
+        except _sb.MessagingEntityNotFoundError as ex:
+            raise TransportResourceMissingError(
+                f"{topic}/{subscription}", f"The Service Bus subscription '{subscription}' on topic '{topic}' does not exist. Create it (with the '{TARGET_RULE_NAME}' rule "
+                                           "from docs/azure-service-bus.md), or set provisioning_mode to CREATE_IF_MISSING.") from ex
+        except (_sb.ServiceBusAuthorizationError, _sb.ServiceBusAuthenticationError) as ex:
+            raise self._unauthorized(f"{topic}/{subscription}", "listen on", ex) from ex
+
+    # -- publishing -----------------------------------------------------------------------------------------
+    def _sender(self, topic: str) -> ServiceBusSender:
+        assert self._client is not None
+        sender = self._senders.get(topic)
+        if sender is None:
+            sender = self._senders[topic] = self._client.get_topic_sender(topic)
+        return sender
+
+    async def publish(self, message: OutboundTransportMessage) -> None:
+        if message.endpoint is not None:
+            self.require(TransportCapabilities.COMMANDS, "Commands over Azure Service Bus are not implemented in the Python SDK yet.")
+        if self._client is None or not self._started:
+            raise TransportUnavailableError("Cannot publish: the transport is not started (or was stopped).")
+        try:
+            topic = topic_for(message.contract.name)
+        except ValueError as ex:   # it can never be sent: refused at once, not retried as if a resource were missing
+            raise PublishRejectedError(str(ex)) from ex
+        headers = dict(message.headers)
+        sb = ServiceBusMessage(message.body, content_type="application/json", message_id=message.message_id, correlation_id=headers.get(H_CORRELATION_ID),
+                               application_properties=dict(headers))
+        try:
+            # CancelledError is deliberately not caught: before the send it means "not sent", after it "outcome unknown".
+            await self._sender(topic).send_messages(sb, timeout=self._options.operation_timeout)
+            self._last_problem = 0.0
+        except _sb.MessagingEntityNotFoundError as ex:
+            raise TransportResourceMissingError(topic, f"The Service Bus topic '{topic}' does not exist. Create it, or set provisioning_mode to CREATE_IF_MISSING.") from ex
+        except (_sb.ServiceBusAuthorizationError, _sb.ServiceBusAuthenticationError) as ex:
+            raise PublishRejectedError(f"Not authorized to send to '{topic}': {ex}") from ex
+        except (_sb.MessageSizeExceededError, _sb.MessagingEntityDisabledError) as ex:
+            raise PublishRejectedError(f"Service Bus refused the message for '{topic}': {ex}") from ex
+        except (_sb.ServiceBusServerBusyError, _sb.ServiceBusQuotaExceededError) as ex:   # transient: clears when the load or the backlog drains
+            raise TransportUnavailableError(f"Service Bus did not accept the message for '{topic}' ({ex}); try again later.") from ex
+        except _sb.ServiceBusError as ex:   # a timeout or a communication problem: the message may or may not have been accepted
+            self._note_problem()
+            raise PublishOutcomeUnknownError(f"Service Bus did not confirm the message for '{topic}' ({ex}). It may or may not have been accepted.") from ex
+        except (TimeoutError, asyncio.TimeoutError, ConnectionError, OSError) as ex:
+            self._note_problem()
+            raise PublishOutcomeUnknownError(f"The Service Bus connection failed before the message for '{topic}' was confirmed ({ex}). It may or may not have been accepted.") from ex
+
+    # -- consuming ------------------------------------------------------------------------------------------
+    def consumer_name(self, contract: ContractIdentity, command: bool) -> str:
+        """The consumer's identity (what the inbox keys on): ``<application>.<contract>``, the same as every SDK."""
+        if command:
+            self.require(TransportCapabilities.COMMANDS, "Commands over Azure Service Bus are not implemented in the Python SDK yet.")
+        return f"{self.application_name}.{contract.name}"
+
+    async def start_consuming(self, endpoints: list[ConsumerEndpoint], settings: ConsumeSettings) -> None:
+        if any(e.command for e in endpoints):
+            self.require(TransportCapabilities.COMMANDS, "Commands over Azure Service Bus are not implemented in the Python SDK yet.")
+        if self._client is None or not self._started:
+            raise StartupError("The Azure Service Bus transport has not been started.")
+        self._retry = settings.retry
+        self._shutdown_timeout = settings.shutdown_timeout
+        subscription = subscription_for(self.application_name)
+        try:
+            # Phase 1 verifies or creates every subscription, so a missing one fails startup before any handler runs; phase 2 starts receiving.
+            for endpoint in endpoints:
+                await self._ensure_subscription(topic_for(endpoint.contract.name), subscription)
+        except TransportResourceMissingError:
+            raise
+        except Exception as ex:  # noqa: BLE001
+            raise StartupError(f"Azure Service Bus unavailable: {ex}") from ex
+        for endpoint in endpoints:
+            topic = topic_for(endpoint.contract.name)
+            for index in range(self._options.max_concurrent_calls):
+                self._workers.append(asyncio.create_task(self._receive_loop(endpoint, topic, subscription), name=f"asb:{topic}/{subscription}#{index}"))
+            log.info("Consumer started on %s/%s for contract %s", topic, subscription, endpoint.contract)
+
+    async def stop_consuming(self) -> None:
+        """Stop taking deliveries, let in-flight handlers finish within the shutdown timeout, then cancel the rest (their messages are delivered again)."""
+        self._stopping.set()
+        workers, self._workers = self._workers, []
+        if not workers:
+            return
+        _, pending = await asyncio.wait(workers, timeout=self._shutdown_timeout + self._options.receive_wait)
+        for task in pending:
+            task.cancel()   # the handler is cancelled and the message abandoned: another worker gets it now
+        if pending:
+            log.warning("Shutdown timeout: cancelled %d in-flight handler(s)", len(pending))
+            await asyncio.wait(pending, timeout=10)
+        for task in workers:
+            if task.done() and not task.cancelled() and task.exception() is not None:
+                log.debug("A receiver stopped with an error: %s", task.exception())
+
+    async def _receive_loop(self, endpoint: ConsumerEndpoint, topic: str, subscription: str) -> None:
+        """One receiver. It lives until the transport stops: a receiver that cannot open, or fails, is recreated after a pause."""
+        while not self._stopping.is_set():
+            try:
+                client = self._client
+                if client is None:
+                    return
+                receiver = client.get_subscription_receiver(topic, subscription, max_wait_time=self._options.receive_wait,
+                                                            prefetch_count=self._options.prefetch_count, auto_lock_renewer=self._renewer)
+                async with receiver:
+                    while not self._stopping.is_set():
+                        batch = await receiver.receive_messages(max_message_count=1, max_wait_time=self._options.receive_wait)
+                        if batch:
+                            self._last_problem = 0.0
+                        for message in batch:
+                            await self._on_message(receiver, message, endpoint, topic, subscription)
+            except asyncio.CancelledError:
+                raise
+            except Exception as ex:  # noqa: BLE001 - the SDK reconnects by itself; back off so a broken namespace is not a hot loop
+                self._note_problem()   # permanent problems (a deleted subscription, a lost role) are unhealthy too
+                if isinstance(ex, (_sb.MessagingEntityNotFoundError, _sb.ServiceBusAuthorizationError, _sb.ServiceBusAuthenticationError)):
+                    log.error("Cannot receive from %s/%s: %s", topic, subscription, ex)
+                else:
+                    log.warning("Service Bus receive error on %s/%s: %s", topic, subscription, ex)
+                await self._pause(1.0)
+
+    async def _pause(self, seconds: float) -> None:
+        with contextlib.suppress(asyncio.TimeoutError):
+            await asyncio.wait_for(self._stopping.wait(), seconds)
+
+    async def _on_message(self, receiver: ServiceBusReceiver, message: ServiceBusReceivedMessage, endpoint: ConsumerEndpoint, topic: str, subscription: str) -> None:
+        headers = _headers(message.application_properties)
+        try:
+            # A redelivery copy addressed to another application (the subscription rule normally keeps these out): not ours, drop our copy.
+            target = headers.pop(TARGET_APPLICATION_PROPERTY, None)
+            if target is not None and target != self.application_name:
+                await receiver.complete_message(message)
+                return
+            inbound = InboundTransportMessage(_body(message), headers, headers.get("x-message-id") or message.message_id)
+            result = await endpoint.handler.handle(inbound)
+            await self._settle(receiver, message, headers, result, topic)
+            if result.disposition in (Disposition.INVALID, Disposition.FAULT, Disposition.DISCARD) and isinstance(endpoint.handler, InboundFailureNotifier):
+                try:
+                    await endpoint.handler.notify_failure(inbound, result)
+                except Exception:  # noqa: BLE001
+                    log.warning("Could not notify the handler of a failed delivery", exc_info=True)
+        except asyncio.CancelledError:
+            # Shutdown timeout elapsed mid-handler: give the message back so another instance gets it now, not when the lock expires.
+            await self._abandon(receiver, message)
+            raise
+        except Exception as ex:  # noqa: BLE001
+            # Includes a lost lock or connection mid-flight: the broker delivers it again. Pause so a broken dependency cannot cause a hot redelivery loop.
+            if isinstance(ex, (_sb.MessageLockLostError, _sb.AutoLockRenewFailed, _sb.AutoLockRenewTimeout)):
+                log.warning("The lock on a message from %s/%s was lost; it will be delivered again", topic, subscription)
+            else:
+                log.exception("Failed to complete a delivery from %s/%s; it will be delivered again", topic, subscription)
+            await self._abandon(receiver, message)
+            await self._pause(1.0)   # after the abandon, so a shutdown that cancels the pause has already given the message back
+
+    async def _abandon(self, receiver: ServiceBusReceiver, message: ServiceBusReceivedMessage) -> None:
+        try:
+            await asyncio.shield(receiver.abandon_message(message))
+        except Exception:  # noqa: BLE001
+            log.debug("Could not abandon a delivery (its lock is probably lost); the broker delivers it again")
+
+    async def _settle(self, receiver: ServiceBusReceiver, message: ServiceBusReceivedMessage, headers: dict[str, str], result: InboundResult, topic: str) -> None:
+        match result.disposition:
+            case Disposition.ACK | Disposition.DISCARD:
+                await receiver.complete_message(message)
+            case Disposition.RETRY:
+                # Wait in the broker, not here: a copy addressed to this application's subscription is scheduled for the delay, then the original is completed.
+                failed = read_retry_count(headers) + 1
+                await self._redeliver(topic, message, headers, {H_RETRY_COUNT: str(failed), H_RETRY_REASON: result.reason or "consumer failed",
+                                                                H_RETRY_TIMESTAMP: utc_now()}, self._retry.delay_ms(failed) / 1000)
+                await receiver.complete_message(message)
+            case Disposition.DEFER:
+                delay = self._retry.delay_ms(max(1, read_retry_count(headers))) / 1000
+                await self._redeliver(topic, message, headers, {H_RETRY_REASON: result.reason or "deferred"}, delay if delay > 0 else 1.0)
+                await receiver.complete_message(message)
+            case Disposition.INVALID:
+                errors = json.dumps([{"path": e.path, "message": e.message} for e in result.errors], ensure_ascii=False)
+                await receiver.dead_letter_message(message, reason="invalid", error_description=_description(result.reason or "invalid message", H_INVALID_ERRORS, errors,
+                                                                                                          H_INVALID_TIMESTAMP, utc_now(), H_INVALID_CONSUMER, self.application_name))
+                log.warning("Invalid message dead-lettered on %s/%s: %s", topic, self.application_name, result.reason)
+            case Disposition.FAULT:
+                await receiver.dead_letter_message(message, reason="fault", error_description=_description(result.reason or "consumer failed", H_ERROR_TIMESTAMP, utc_now(),
+                                                                                                        H_ERROR_CONSUMER, self.application_name))
+                log.error("Message dead-lettered on %s/%s after repeated consumer failures: %s", topic, self.application_name, result.reason)
+
+    async def _redeliver(self, topic: str, original: ServiceBusReceivedMessage, headers: dict[str, str], extra: dict[str, str], delay: float) -> None:
+        """A copy of the delivery, addressed to this application's subscription only, becoming visible after ``delay`` seconds."""
+        # A fresh broker message id: a topic with duplicate detection would drop a copy that reused the original's. The PolyTransit id stays in x-message-id.
+        properties = {**headers, **extra, TARGET_APPLICATION_PROPERTY: self.application_name}
+        copy = ServiceBusMessage(_body(original), content_type=original.content_type, message_id=uuid.uuid4().hex, correlation_id=original.correlation_id,
+                                 application_properties=properties)
+        sender = self._sender(topic)
+        if delay <= 0:
+            await sender.send_messages(copy)
+        else:
+            await sender.schedule_messages(copy, datetime.now(timezone.utc) + timedelta(seconds=delay))
+
+
+def _description(reason: str, *pairs: str) -> str:
+    """The dead-letter description: the reason, then the diagnostics (``key=value``). The Python SDK cannot attach custom properties when dead-lettering."""
+    text = reason + "".join(f"; {pairs[i]}={pairs[i + 1]}" for i in range(0, len(pairs), 2))
+    return text if len(text) <= _DESCRIPTION_LIMIT else text[:_DESCRIPTION_LIMIT - 1] + "…"
+
+
+__all__ = ["AzureServiceBusOptions", "AzureServiceBusTransport", "topic_for", "subscription_for", "target_filter", "TARGET_APPLICATION_PROPERTY", "TARGET_RULE_NAME"]

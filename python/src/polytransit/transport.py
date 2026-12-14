@@ -59,6 +59,8 @@ def classify_publish_outcome(error: BaseException | None) -> PublishOutcome:
         return PublishOutcome.UNROUTABLE
     if isinstance(error, PublishRejectedError):
         return PublishOutcome.REJECTED
+    if isinstance(error, TransportResourceMissingError):       # the destination does not exist: nothing was sent
+        return PublishOutcome.NOT_SENT
     if isinstance(error, TransportUnavailableError):
         return PublishOutcome.NOT_SENT
     raise error

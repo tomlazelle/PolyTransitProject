@@ -92,6 +92,40 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+  # PT-930: the Python Azure Service Bus adapter against the Service Bus emulator (SQL Server + emulator containers; its own job so the stack job stays short).
+  python-azure-servicebus:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Start the Service Bus emulator
+        run: |
+          docker compose -f docker-compose.servicebus.yml up -d --wait
+          for _ in $(seq 1 60); do
+            logs="$(docker compose -f docker-compose.servicebus.yml logs servicebus 2>&1)"   # captured first: grep -q would SIGPIPE the writer under pipefail
+            if grep -q "Emulator Service is Successfully Up" <<<"$logs"; then exit 0; fi
+            sleep 5
+          done
+          echo "::error title=Service Bus emulator::it did not become ready"; docker compose -f docker-compose.servicebus.yml logs; exit 1
+      - name: Python Azure Service Bus tests
+        working-directory: python
+        env:
+          POLYTRANSIT_ASB_CONNECTION_STRING: Endpoint=sb://localhost;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;
+          POLYTRANSIT_ASB_PAUSE_CMD: docker pause polytransit-servicebus-servicebus-1
+          POLYTRANSIT_ASB_UNPAUSE_CMD: docker unpause polytransit-servicebus-servicebus-1
+        run: |
+          pip install -e ".[test]"
+          pytest tests/test_azure_servicebus.py -v
+      - name: Emulator logs on failure
+        if: failure()
+        run: docker compose -f docker-compose.servicebus.yml logs
+      - name: Stop
+        if: always()
+        run: docker compose -f docker-compose.servicebus.yml down -v
+
   # PT-953: the registry image runs from documented parameters alone (fails fast without storage, healthy with it, OCI labels, non-root).
   registry-image:
     runs-on: ubuntu-latest

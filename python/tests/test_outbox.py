@@ -489,6 +489,22 @@ async def test_a_long_broker_outage_never_poisons_committed_messages(pool, scope
 
 
 @needs_pg
+async def test_a_missing_destination_is_charged_unlike_an_unreachable_broker(pool, scope):
+    from polytransit import TransportResourceMissingError
+    [mid] = await _enqueue(pool, scope)
+    transport = CaptureTransport()
+    transport.fail = [TransportResourceMissingError("t", "the topic does not exist")] * 3     # classified "not sent", but a configuration problem that will not clear by itself
+    store = _store(pool, scope)
+    dispatcher = OutboxDispatcher(store, transport, _opts(max_attempts=3))
+    for _ in range(3):
+        await pool.execute(f"UPDATE {ob.TABLE} SET next_attempt_at = now() WHERE owner = $1", scope)
+        await dispatcher.run_once()
+    assert await store.counts() == {"pending": 0, "sent": 0, "failed": 1}                      # parked after max_attempts, not retried forever
+    [failed] = await store.list_failed()
+    assert failed.message_id == str(mid) and failed.attempts == 3 and "not-sent" in failed.last_error
+
+
+@needs_pg
 async def test_a_header_with_a_nul_character_is_refused_clearly(pool, scope):
     m = await _loaded()
     message = m.prepare_event(CONTRACT, _payload())

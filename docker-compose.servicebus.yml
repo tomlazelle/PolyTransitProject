@@ -1,0 +1,32 @@
+# The Azure Service Bus emulator for the Python / TypeScript / Go adapter tests (conformance/servicebus/README.md).
+# Development use only: the SQL Server password is a throwaway, and both ports are bound to loopback.
+#   docker compose -f docker-compose.servicebus.yml up -d --wait
+#   POLYTRANSIT_ASB_CONNECTION_STRING="Endpoint=sb://localhost;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;"
+# The emulator listens on AMQP port 5672 (the same host port as RabbitMQ in docker-compose.yml): stop one of them, or map another port here.
+name: polytransit-servicebus
+
+services:
+  sqledge:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_SA_PASSWORD: "Polytransit!Dev1"
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P 'Polytransit!Dev1' -Q 'SELECT 1' || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  servicebus:
+    image: mcr.microsoft.com/azure-messaging/servicebus-emulator:latest
+    depends_on:
+      sqledge:
+        condition: service_healthy
+    environment:
+      ACCEPT_EULA: "Y"
+      SQL_SERVER: sqledge
+      MSSQL_SA_PASSWORD: "Polytransit!Dev1"
+    volumes:
+      - ./conformance/servicebus/emulator-config.json:/ServiceBus_Emulator/ConfigFiles/Config.json:ro
+    ports:
+      - "127.0.0.1:${POLYTRANSIT_ASB_AMQP_PORT:-5672}:5672"
