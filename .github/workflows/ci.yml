@@ -141,7 +141,18 @@ jobs:
   # PT-940: the Python AWS SNS/SQS adapter against LocalStack (the last release that runs without an account token, as the .NET suite pins).
   python-aws-sns-sqs:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
+    services:
+      postgres:   # the outbox tests dispatch through the adapter (PT-942)
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: polytransit
+          POSTGRES_PASSWORD: polytransit
+          POSTGRES_DB: polytransit
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U polytransit" --health-interval 5s --health-timeout 5s --health-retries 10
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -160,9 +171,12 @@ jobs:
         working-directory: python
         env:
           POLYTRANSIT_AWS_ENDPOINT_URL: http://localhost:4566
+          POLYTRANSIT_AWS_PAUSE_CMD: docker pause localstack
+          POLYTRANSIT_AWS_UNPAUSE_CMD: docker unpause localstack
+          POLYTRANSIT_POSTGRES_URL: postgresql://polytransit:polytransit@localhost:5432/polytransit
         run: |
           pip install -e ".[test]"
-          pytest tests/test_aws_sns_sqs.py -v
+          pytest tests/test_aws_sns_sqs.py tests/test_aws_sns_sqs_reliability.py -v
       - name: LocalStack logs on failure
         if: failure()
         run: docker logs localstack
