@@ -77,4 +77,4 @@ tests/test_outbox.py::test_validated_contracts_are_accepted_for_events_and_comma
 tests/test_outbox_dotnet.py::test_a_dotnet_writer_feeds_a_python_worker PASSED [ 98%]
 tests/test_outbox_dotnet.py::test_a_python_writer_feeds_a_dotnet_worker PASSED [100%]
 
-============================= 70 passed in 16.70s ==============================
+============================= 70 passed in 16.66s ==============================
