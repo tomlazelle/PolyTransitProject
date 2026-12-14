@@ -56,10 +56,10 @@ Request/response: `m.requests("req:1.0", "resp:1.0")` then `await m.request("req
 `OutboxDispatcher`: at-least-once, scoped, with leases, retries and poison handling. It uses the same table as the .NET outbox, separated by scope. See
 [`docs/outbox-python.md`](../docs/outbox-python.md).
 
-## Azure Service Bus (optional, events)
+## Azure Service Bus (optional, events and commands)
 
 `pip install "polytransit[azure]"`, then `Messaging(app, transport=AzureServiceBusTransport(app, AzureServiceBusOptions(...)))` from `polytransit.azure_servicebus`: events over Service Bus topics and
-subscriptions with the .NET adapter's entity names and wire format, `VERIFY_EXISTING` or `CREATE_IF_MISSING` provisioning, and the neutral publish outcomes. Commands, request/response and
-notifications are not supported and fail explicitly. See [`docs/azure-service-bus-python.md`](../docs/azure-service-bus-python.md).
+subscriptions with the .NET adapter's entity names and wire format, `VERIFY_EXISTING` or `CREATE_IF_MISSING` provisioning, and the neutral publish outcomes. Commands (point-to-point queues) are supported; request/response and
+notifications are not and fail explicitly. See [`docs/azure-service-bus-python.md`](../docs/azure-service-bus-python.md).
 
 Status: alpha. Python 3.11+.

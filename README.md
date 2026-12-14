@@ -124,7 +124,7 @@ All four pass the same conformance suite and are tested against each other ([ADR
 
 The [SDK feature matrix](docs/feature-matrix.md) lists every SDK × transport × feature combination, limitations, source/test references and separate real-cloud evidence.
 Its [JSON source](docs/feature-matrix.json) is validated in CI and generates the documentation, so capability claims have one maintained inventory.
-All four SDKs have pluggable transport abstractions and RabbitMQ adapters; Azure Service Bus and AWS SNS/SQS adapters are .NET-only except that Python has an optional Azure Service Bus **events** adapter ([guide](docs/azure-service-bus-python.md)), and transactional PostgreSQL outboxes exist in all four SDKs (.NET also has SQL Server, MongoDB and RavenDB).
+All four SDKs have pluggable transport abstractions and RabbitMQ adapters; Azure Service Bus and AWS SNS/SQS adapters are .NET-only except that Python has an optional Azure Service Bus **events and commands** adapter ([guide](docs/azure-service-bus-python.md)), and transactional PostgreSQL outboxes exist in all four SDKs (.NET also has SQL Server, MongoDB and RavenDB).
 Python, TypeScript and Go scheduling uses the HTTP gateway, whose shipped host selects RabbitMQ. Contract model generation uses the shared .NET CLI.
 
 Parity work is tracked in the [open issues](https://github.com/tomlazelle/PolyTransitProject/issues).
@@ -300,7 +300,7 @@ One repository, one language-neutral core, one folder per language SDK. `contrac
 
 ## Current limitations
 
-* **Cloud transports are mostly .NET-only.** TypeScript and Go speak RabbitMQ only; Python also has an optional Azure Service Bus adapter for events (`pip install "polytransit[azure]"`, [guide](docs/azure-service-bus-python.md)), not yet commands, and no AWS adapter. In .NET, Azure Service Bus and AWS SNS/SQS support events and commands; request/response, native scheduling and FIFO are refused explicitly ([transport capabilities](docs/transports.md)), never emulated.
+* **Cloud transports are mostly .NET-only.** TypeScript and Go speak RabbitMQ only; Python also has an optional Azure Service Bus adapter for events and commands (`pip install "polytransit[azure]"`, [guide](docs/azure-service-bus-python.md)) and no AWS adapter. In .NET, Azure Service Bus and AWS SNS/SQS support events and commands; request/response, native scheduling and FIFO are refused explicitly ([transport capabilities](docs/transports.md)), never emulated.
 * **Cloud adapters are emulator-verified.** They pass the shared conformance suite against the Azure Service Bus emulator and LocalStack; the opt-in live-cloud tests exist but have not been run against real accounts ([docs/live-cloud.md](docs/live-cloud.md)).
 * **Replay tooling is RabbitMQ-only.** Azure and AWS parked messages are replayed with documented operator recipes ([message identity and replay](docs/transports.md#message-identity-and-replay)).
 * **The outbox is PostgreSQL only.** Python, TypeScript and Go support it on RabbitMQ, sharing the .NET outbox table and stored functions, separated by scope ([Python](docs/outbox-python.md), [TypeScript](docs/outbox-typescript.md), [Go](docs/outbox-go.md)); only .NET also has SQL Server, MongoDB and RavenDB stores (see the [feature matrix](docs/feature-matrix.md)).

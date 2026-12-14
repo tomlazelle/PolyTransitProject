@@ -16,7 +16,7 @@ Emulator conformance (`ci.yml`) proves the adapters' behaviour. It cannot prove 
 | Access control the emulator cannot prove | (enforced by the namespace's own SAS rights) | the queue policy admits only the contract's own topic; a foreign topic subscribed to the queue is not delivered |
 | Retry and redrive, duplicates | emulator suite and reliability tests only | emulator suite and reliability tests only |
 
-The Python adapter has one gated test of its own (`test_real_namespace_create_if_missing_then_events_flow_and_stay_unaltered` in `python/tests/test_azure_servicebus.py`, `POLYTRANSIT_ASB_REAL_CONNECTION_STRING`): `CREATE_IF_MISSING`, an event end to end, the target rule, and a second start altering nothing. It is not part of the workflow yet, and no real run is recorded.
+The Python adapter has one gated test of its own (`test_real_namespace_create_if_missing_then_events_flow_and_stay_unaltered` in `python/tests/test_azure_servicebus.py`, `POLYTRANSIT_ASB_REAL_CONNECTION_STRING`): `CREATE_IF_MISSING`, an event and a command end to end, the target rule, and a second start altering nothing. It is not part of the workflow yet, and no real run is recorded.
 
 Not covered live, by decision: retry/redrive timing (minutes of real waiting for little extra proof) and the broker-pause scenarios (a cloud cannot be paused). Those stay in the emulator suites.
 

@@ -1,12 +1,12 @@
 """The Azure Service Bus transport adapter (PT-930, docs/azure-service-bus-python.md, ADR 016).
 
-Events over Service Bus topics and subscriptions, with the same wire format and entity names as the .NET adapter
-(``PolyTransit.AzureServiceBus``): one **topic per event contract** (named exactly like the contract) and one **subscription per consuming
+Events over Service Bus topics and subscriptions and point-to-point commands over queues (PT-931), with the same wire
+format and entity names as the .NET adapter (``PolyTransit.AzureServiceBus``): one **topic per event contract** (named exactly like the contract) and one **subscription per consuming
 application** on it (named exactly like the application). Workers of one application compete on that application's subscription; two
 applications each get their own copy. A Python producer and a .NET consumer (or the reverse) exchange real messages.
 
 This module needs the optional ``azure`` extra (``pip install "polytransit[azure]"``); importing ``polytransit`` itself never loads it, so a
-RabbitMQ-only application pulls in no Azure SDK. Commands, request/response, notifications and native scheduling are not supported and fail
+RabbitMQ-only application pulls in no Azure SDK. Request/response, notifications and native scheduling are not supported and fail
 deterministically (:class:`~polytransit.transport.UnsupportedTransportCapabilityError`).
 
 >>> from polytransit.azure_servicebus import AzureServiceBusOptions, AzureServiceBusTransport
@@ -36,13 +36,14 @@ try:
 except ImportError as _ex:   # pragma: no cover - exercised only without the extra
     raise ImportError('The Azure Service Bus transport needs the optional dependencies: pip install "polytransit[azure]"') from _ex
 
+from . import topology
 from .contracts import ContractIdentity
 from .envelope import (
     H_CORRELATION_ID, H_ERROR_CONSUMER, H_ERROR_TIMESTAMP, H_INVALID_CONSUMER, H_INVALID_ERRORS, H_INVALID_TIMESTAMP, H_RETRY_COUNT, H_RETRY_REASON,
     H_RETRY_TIMESTAMP, utc_now,
 )
 from .errors import (
-    PublishOutcomeUnknownError, PublishRejectedError, StartupError, TransportUnavailableError,
+    EndpointNotFoundError, PublishOutcomeUnknownError, PublishRejectedError, StartupError, TransportUnavailableError,
 )
 from .pipeline import Disposition, InboundResult, read_retry_count
 from .retry import RetrySchedule
@@ -59,6 +60,7 @@ MAX_SUBSCRIPTION_LENGTH = 50
 #: Addresses a redelivered copy to one application's subscription (a subscription rule uses it; the transport also enforces it on receive).
 TARGET_APPLICATION_PROPERTY = "x-target-application"
 TARGET_RULE_NAME = "polytransit-target"
+COMMAND_QUEUE_SUFFIX = "._command"
 #: Seconds after a connection problem during which the transport reports itself not ready (the SDK reconnects by itself and gives no positive signal; a publish in the window is "not sent", safe to retry).
 PROBLEM_WINDOW = 10.0
 
@@ -84,6 +86,16 @@ def subscription_for(application_name: str) -> str:
         raise ValueError(f"The application name '{application_name}' cannot be a Service Bus subscription name (letters, digits, '.', '_', '-', "
                          f"at most {MAX_SUBSCRIPTION_LENGTH} characters, starting and ending with a letter or digit). Shorten the application name.")
     return application_name
+
+
+def command_queue_for(endpoint: str, contract_name: str) -> str:
+    """The queue of commands of ``contract_name`` for ``endpoint``: ``<endpoint>/<contract>._command`` (the .NET name; ``/`` cannot occur in an endpoint, so two
+    pairs never share a queue). Raises ``ValueError`` for names that can never be a queue."""
+    name = f"{endpoint}/{contract_name}{COMMAND_QUEUE_SUFFIX}"
+    if len(name) > MAX_TOPIC_LENGTH or not _TOPIC.match(name):
+        raise ValueError(f"The endpoint '{endpoint}' and contract '{contract_name}' cannot be a Service Bus queue name (letters, digits, '.', '_', '-', '/', "
+                         f"at most {MAX_TOPIC_LENGTH} characters, starting and ending with a letter or digit).")
+    return name
 
 
 def target_filter(application_name: str) -> str:
@@ -169,7 +181,7 @@ def _body(message: ServiceBusReceivedMessage) -> bytes:
 
 
 class AzureServiceBusTransport(MessageTransport):
-    """Events over Azure Service Bus. Pass it as ``Messaging(..., transport=...)``; it serves one application (its subscription name)."""
+    """Events and commands over Azure Service Bus. Pass it as ``Messaging(..., transport=...)``; it serves one application (its subscription name)."""
 
     provider = PROVIDER
 
@@ -179,7 +191,7 @@ class AzureServiceBusTransport(MessageTransport):
             raise ValueError("application_name is required")
         self.application_name = application_name
         self._options = options
-        self.capabilities = (TransportCapabilities.EVENTS | TransportCapabilities.CONSUMING | TransportCapabilities.EVENT_ROUTE_PROVISIONING
+        self.capabilities = (TransportCapabilities.EVENTS | TransportCapabilities.CONSUMING | TransportCapabilities.COMMANDS | TransportCapabilities.EVENT_ROUTE_PROVISIONING
                              | TransportCapabilities.PREPROVISIONED_RESOURCES
                              | (TransportCapabilities.CREATES_RESOURCES if options.use_management_api else TransportCapabilities.NONE))
         self._publishes: list[ContractIdentity] = []
@@ -337,31 +349,70 @@ class AzureServiceBusTransport(MessageTransport):
         except (_sb.ServiceBusAuthorizationError, _sb.ServiceBusAuthenticationError) as ex:
             raise self._unauthorized(f"{topic}/{subscription}", "listen on", ex) from ex
 
-    # -- publishing -----------------------------------------------------------------------------------------
-    def _sender(self, topic: str) -> ServiceBusSender:
+    async def _ensure_queue(self, queue: str) -> None:
+        opts = self._options
+        if opts.provisioning_mode is TransportProvisioningMode.CREATE_IF_MISSING:
+            assert self._admin is not None
+            try:
+                await self._admin.create_queue(queue, lock_duration=timedelta(seconds=opts.lock_duration), max_delivery_count=opts.max_delivery_count)
+                log.info("Topology created: queue %s", queue)
+            except ResourceExistsError:
+                pass   # never altered afterwards
+            except (ClientAuthenticationError, HttpResponseError) as ex:
+                if isinstance(ex, ClientAuthenticationError) or ex.status_code in (401, 403):
+                    raise self._unauthorized(queue, "create", ex) from ex
+                raise
+            return
+        # VERIFY_EXISTING: a read-only look at the queue on the data plane (Listen is enough); nothing is created.
         assert self._client is not None
-        sender = self._senders.get(topic)
+        try:
+            async with self._client.get_queue_receiver(queue) as probe:
+                await probe.peek_messages(max_message_count=1)
+        except _sb.MessagingEntityNotFoundError as ex:
+            raise TransportResourceMissingError(queue, f"The Service Bus queue '{queue}' does not exist. Create it, or set provisioning_mode to CREATE_IF_MISSING.") from ex
+        except (_sb.ServiceBusAuthorizationError, _sb.ServiceBusAuthenticationError) as ex:
+            raise self._unauthorized(queue, "listen on", ex) from ex
+
+    # -- publishing -----------------------------------------------------------------------------------------
+    def _sender(self, entity: str, queue: bool = False) -> ServiceBusSender:
+        assert self._client is not None
+        key = ("q:" if queue else "t:") + entity
+        sender = self._senders.get(key)
         if sender is None:
-            sender = self._senders[topic] = self._client.get_topic_sender(topic)
+            sender = self._senders[key] = self._client.get_queue_sender(entity) if queue else self._client.get_topic_sender(entity)
         return sender
 
+    async def _drop_sender(self, key: str) -> None:
+        """Forget a sender whose entity was not found (so one created later is found) and close its link."""
+        sender = self._senders.pop(key, None)
+        if sender is not None:
+            with contextlib.suppress(Exception):
+                await sender.close()
+
     async def publish(self, message: OutboundTransportMessage) -> None:
-        if message.endpoint is not None:
-            self.require(TransportCapabilities.COMMANDS, "Commands over Azure Service Bus are not implemented in the Python SDK yet.")
         if self._client is None or not self._started:
             raise TransportUnavailableError("Cannot publish: the transport is not started (or was stopped).")
+        endpoint = message.endpoint
         try:
-            topic = topic_for(message.contract.name)
+            topic = topic_for(message.contract.name) if endpoint is None else command_queue_for(endpoint, message.contract.name)
         except ValueError as ex:   # it can never be sent: refused at once, not retried as if a resource were missing
             raise PublishRejectedError(str(ex)) from ex
         headers = dict(message.headers)
         sb = ServiceBusMessage(message.body, content_type="application/json", message_id=message.message_id, correlation_id=headers.get(H_CORRELATION_ID),
-                               application_properties=dict(headers))
+                               application_properties=dict(headers),
+                               time_to_live=timedelta(seconds=message.ttl_seconds) if message.ttl_seconds else None)   # persistent=False has no Service Bus meaning: always durable
         try:
             # CancelledError is deliberately not caught: before the send it means "not sent", after it "outcome unknown".
-            await self._sender(topic).send_messages(sb, timeout=self._options.operation_timeout)
+            await self._sender(topic, queue=endpoint is not None).send_messages(sb, timeout=self._options.operation_timeout)
             self._last_problem = 0.0
         except _sb.MessagingEntityNotFoundError as ex:
+            if endpoint is not None:
+                # A command to a queue that does not exist: reported, never dropped, never sent as an event, and never created (a typo is an error). The cached sender is
+                # discarded so a queue created later is found.
+                await self._drop_sender("q:" + topic)
+                raise EndpointNotFoundError(endpoint, f"Service Bus has no queue '{topic}': the endpoint '{endpoint}' does not exist for this contract (no worker of it "
+                                                      "has provisioned it), so the command was not sent.") from ex
+            await self._drop_sender("t:" + topic)
             raise TransportResourceMissingError(topic, f"The Service Bus topic '{topic}' does not exist. Create it, or set provisioning_mode to CREATE_IF_MISSING.") from ex
         except (_sb.ServiceBusAuthorizationError, _sb.ServiceBusAuthenticationError) as ex:
             raise PublishRejectedError(f"Not authorized to send to '{topic}': {ex}") from ex
@@ -378,32 +429,37 @@ class AzureServiceBusTransport(MessageTransport):
 
     # -- consuming ------------------------------------------------------------------------------------------
     def consumer_name(self, contract: ContractIdentity, command: bool) -> str:
-        """The consumer's identity (what the inbox keys on): ``<application>.<contract>``, the same as every SDK."""
-        if command:
-            self.require(TransportCapabilities.COMMANDS, "Commands over Azure Service Bus are not implemented in the Python SDK yet.")
-        return f"{self.application_name}.{contract.name}"
+        """The consumer's identity (what the inbox keys on), the same as every SDK: ``<application>.<contract>`` for an event, ``<application>.<contract>._command`` for a command."""
+        return topology.command_queue_name(self.application_name, contract.name) if command else f"{self.application_name}.{contract.name}"
 
     async def start_consuming(self, endpoints: list[ConsumerEndpoint], settings: ConsumeSettings) -> None:
-        if any(e.command for e in endpoints):
-            self.require(TransportCapabilities.COMMANDS, "Commands over Azure Service Bus are not implemented in the Python SDK yet.")
         if self._client is None or not self._started:
             raise StartupError("The Azure Service Bus transport has not been started.")
         self._retry = settings.retry
         self._shutdown_timeout = settings.shutdown_timeout
-        subscription = subscription_for(self.application_name)
+        # A command-only application needs no subscription name.
+        subscription = subscription_for(self.application_name) if any(not e.command for e in endpoints) else None
+        entities = [(e, command_queue_for(self.application_name, e.contract.name) if e.command else topic_for(e.contract.name)) for e in endpoints]
         try:
-            # Phase 1 verifies or creates every subscription, so a missing one fails startup before any handler runs; phase 2 starts receiving.
-            for endpoint in endpoints:
-                await self._ensure_subscription(topic_for(endpoint.contract.name), subscription)
+            # Phase 1 verifies or creates every queue and subscription, so a missing one fails startup before any handler runs; phase 2 starts receiving.
+            for endpoint, entity in entities:
+                if endpoint.command:
+                    await self._ensure_queue(entity)
+                else:
+                    assert subscription is not None
+                    await self._ensure_subscription(entity, subscription)
         except TransportResourceMissingError:
             raise
         except Exception as ex:  # noqa: BLE001
             raise StartupError(f"Azure Service Bus unavailable: {ex}") from ex
-        for endpoint in endpoints:
-            topic = topic_for(endpoint.contract.name)
+        for endpoint, entity in entities:
+            sub = None if endpoint.command else subscription
             for index in range(self._options.max_concurrent_calls):
-                self._workers.append(asyncio.create_task(self._receive_loop(endpoint, topic, subscription), name=f"asb:{topic}/{subscription}#{index}"))
-            log.info("Consumer started on %s/%s for contract %s", topic, subscription, endpoint.contract)
+                self._workers.append(asyncio.create_task(self._receive_loop(endpoint, entity, sub), name=f"asb:{entity}/{sub or ''}#{index}"))
+            if endpoint.command:
+                log.info("Command consumer started on queue %s for contract %s", entity, endpoint.contract)
+            else:
+                log.info("Consumer started on %s/%s for contract %s", entity, subscription, endpoint.contract)
 
     async def stop_consuming(self) -> None:
         """Stop taking deliveries, let in-flight handlers finish within the shutdown timeout, then cancel the rest (their messages are delivered again)."""
@@ -421,15 +477,15 @@ class AzureServiceBusTransport(MessageTransport):
             if task.done() and not task.cancelled() and task.exception() is not None:
                 log.debug("A receiver stopped with an error: %s", task.exception())
 
-    async def _receive_loop(self, endpoint: ConsumerEndpoint, topic: str, subscription: str) -> None:
+    async def _receive_loop(self, endpoint: ConsumerEndpoint, topic: str, subscription: str | None) -> None:
         """One receiver. It lives until the transport stops: a receiver that cannot open, or fails, is recreated after a pause."""
         while not self._stopping.is_set():
             try:
                 client = self._client
                 if client is None:
                     return
-                receiver = client.get_subscription_receiver(topic, subscription, max_wait_time=self._options.receive_wait,
-                                                            prefetch_count=self._options.prefetch_count, auto_lock_renewer=self._renewer)
+                settings = dict(max_wait_time=self._options.receive_wait, prefetch_count=self._options.prefetch_count, auto_lock_renewer=self._renewer)
+                receiver = client.get_queue_receiver(topic, **settings) if subscription is None else client.get_subscription_receiver(topic, subscription, **settings)
                 async with receiver:
                     while not self._stopping.is_set():
                         batch = await receiver.receive_messages(max_message_count=1, max_wait_time=self._options.receive_wait)
@@ -442,26 +498,26 @@ class AzureServiceBusTransport(MessageTransport):
             except Exception as ex:  # noqa: BLE001 - the SDK reconnects by itself; back off so a broken namespace is not a hot loop
                 self._note_problem()   # permanent problems (a deleted subscription, a lost role) are unhealthy too
                 if isinstance(ex, (_sb.MessagingEntityNotFoundError, _sb.ServiceBusAuthorizationError, _sb.ServiceBusAuthenticationError)):
-                    log.error("Cannot receive from %s/%s: %s", topic, subscription, ex)
+                    log.error("Cannot receive from %s: %s", _label(topic, subscription), ex)
                 else:
-                    log.warning("Service Bus receive error on %s/%s: %s", topic, subscription, ex)
+                    log.warning("Service Bus receive error on %s: %s", _label(topic, subscription), ex)
                 await self._pause(1.0)
 
     async def _pause(self, seconds: float) -> None:
         with contextlib.suppress(asyncio.TimeoutError):
             await asyncio.wait_for(self._stopping.wait(), seconds)
 
-    async def _on_message(self, receiver: ServiceBusReceiver, message: ServiceBusReceivedMessage, endpoint: ConsumerEndpoint, topic: str, subscription: str) -> None:
+    async def _on_message(self, receiver: ServiceBusReceiver, message: ServiceBusReceivedMessage, endpoint: ConsumerEndpoint, topic: str, subscription: str | None) -> None:
         headers = _headers(message.application_properties)
         try:
             # A redelivery copy addressed to another application (the subscription rule normally keeps these out): not ours, drop our copy.
-            target = headers.pop(TARGET_APPLICATION_PROPERTY, None)
-            if target is not None and target != self.application_name:
+            target = headers.pop(TARGET_APPLICATION_PROPERTY, None)   # routing only: never shown to the handler
+            if subscription is not None and target is not None and target != self.application_name:   # a command queue belongs to one endpoint already
                 await receiver.complete_message(message)
                 return
             inbound = InboundTransportMessage(_body(message), headers, headers.get("x-message-id") or message.message_id)
             result = await endpoint.handler.handle(inbound)
-            await self._settle(receiver, message, headers, result, topic)
+            await self._settle(receiver, message, headers, result, topic, subscription is None)
             if result.disposition in (Disposition.INVALID, Disposition.FAULT, Disposition.DISCARD) and isinstance(endpoint.handler, InboundFailureNotifier):
                 try:
                     await endpoint.handler.notify_failure(inbound, result)
@@ -474,9 +530,9 @@ class AzureServiceBusTransport(MessageTransport):
         except Exception as ex:  # noqa: BLE001
             # Includes a lost lock or connection mid-flight: the broker delivers it again. Pause so a broken dependency cannot cause a hot redelivery loop.
             if isinstance(ex, (_sb.MessageLockLostError, _sb.AutoLockRenewFailed, _sb.AutoLockRenewTimeout)):
-                log.warning("The lock on a message from %s/%s was lost; it will be delivered again", topic, subscription)
+                log.warning("The lock on a message from %s was lost; it will be delivered again", _label(topic, subscription))
             else:
-                log.exception("Failed to complete a delivery from %s/%s; it will be delivered again", topic, subscription)
+                log.exception("Failed to complete a delivery from %s; it will be delivered again", _label(topic, subscription))
             await self._abandon(receiver, message)
             await self._pause(1.0)   # after the abandon, so a shutdown that cancels the pause has already given the message back
 
@@ -486,41 +542,48 @@ class AzureServiceBusTransport(MessageTransport):
         except Exception:  # noqa: BLE001
             log.debug("Could not abandon a delivery (its lock is probably lost); the broker delivers it again")
 
-    async def _settle(self, receiver: ServiceBusReceiver, message: ServiceBusReceivedMessage, headers: dict[str, str], result: InboundResult, topic: str) -> None:
+    async def _settle(self, receiver: ServiceBusReceiver, message: ServiceBusReceivedMessage, headers: dict[str, str], result: InboundResult, topic: str, queue: bool = False) -> None:
         match result.disposition:
             case Disposition.ACK | Disposition.DISCARD:
                 await receiver.complete_message(message)
             case Disposition.RETRY:
                 # Wait in the broker, not here: a copy addressed to this application's subscription is scheduled for the delay, then the original is completed.
                 failed = read_retry_count(headers) + 1
-                await self._redeliver(topic, message, headers, {H_RETRY_COUNT: str(failed), H_RETRY_REASON: result.reason or "consumer failed",
+                await self._redeliver(topic, queue, message, headers, {H_RETRY_COUNT: str(failed), H_RETRY_REASON: result.reason or "consumer failed",
                                                                 H_RETRY_TIMESTAMP: utc_now()}, self._retry.delay_ms(failed) / 1000)
                 await receiver.complete_message(message)
             case Disposition.DEFER:
                 delay = self._retry.delay_ms(max(1, read_retry_count(headers))) / 1000
-                await self._redeliver(topic, message, headers, {H_RETRY_REASON: result.reason or "deferred"}, delay if delay > 0 else 1.0)
+                await self._redeliver(topic, queue, message, headers, {H_RETRY_REASON: result.reason or "deferred"}, delay if delay > 0 else 1.0)
                 await receiver.complete_message(message)
             case Disposition.INVALID:
                 errors = json.dumps([{"path": e.path, "message": e.message} for e in result.errors], ensure_ascii=False)
                 await receiver.dead_letter_message(message, reason="invalid", error_description=_description(result.reason or "invalid message", H_INVALID_ERRORS, errors,
                                                                                                           H_INVALID_TIMESTAMP, utc_now(), H_INVALID_CONSUMER, self.application_name))
-                log.warning("Invalid message dead-lettered on %s/%s: %s", topic, self.application_name, result.reason)
+                log.warning("Invalid message dead-lettered on %s: %s", _label(topic, None if queue else self.application_name), result.reason)
             case Disposition.FAULT:
                 await receiver.dead_letter_message(message, reason="fault", error_description=_description(result.reason or "consumer failed", H_ERROR_TIMESTAMP, utc_now(),
                                                                                                         H_ERROR_CONSUMER, self.application_name))
-                log.error("Message dead-lettered on %s/%s after repeated consumer failures: %s", topic, self.application_name, result.reason)
+                log.error("Message dead-lettered on %s after repeated consumer failures: %s", _label(topic, None if queue else self.application_name), result.reason)
 
-    async def _redeliver(self, topic: str, original: ServiceBusReceivedMessage, headers: dict[str, str], extra: dict[str, str], delay: float) -> None:
+    async def _redeliver(self, topic: str, queue: bool, original: ServiceBusReceivedMessage, headers: dict[str, str], extra: dict[str, str], delay: float) -> None:
         """A copy of the delivery, addressed to this application's subscription only, becoming visible after ``delay`` seconds."""
         # A fresh broker message id: a topic with duplicate detection would drop a copy that reused the original's. The PolyTransit id stays in x-message-id.
-        properties = {**headers, **extra, TARGET_APPLICATION_PROPERTY: self.application_name}
+        properties = {**headers, **extra}
+        if not queue:
+            properties[TARGET_APPLICATION_PROPERTY] = self.application_name   # a command queue belongs to one endpoint already
         copy = ServiceBusMessage(_body(original), content_type=original.content_type, message_id=uuid.uuid4().hex, correlation_id=original.correlation_id,
                                  application_properties=properties)
-        sender = self._sender(topic)
+        sender = self._sender(topic, queue)
         if delay <= 0:
             await sender.send_messages(copy)
         else:
             await sender.schedule_messages(copy, datetime.now(timezone.utc) + timedelta(seconds=delay))
+
+
+def _label(entity: str, subscription: str | None) -> str:
+    """The entity in a log line: ``topic/subscription`` for an event, the queue name for a command."""
+    return entity if subscription is None else f"{entity}/{subscription}"
 
 
 def _description(reason: str, *pairs: str) -> str:
@@ -529,4 +592,4 @@ def _description(reason: str, *pairs: str) -> str:
     return text if len(text) <= _DESCRIPTION_LIMIT else text[:_DESCRIPTION_LIMIT - 1] + "…"
 
 
-__all__ = ["AzureServiceBusOptions", "AzureServiceBusTransport", "topic_for", "subscription_for", "target_filter", "TARGET_APPLICATION_PROPERTY", "TARGET_RULE_NAME"]
+__all__ = ["AzureServiceBusOptions", "AzureServiceBusTransport", "topic_for", "subscription_for", "command_queue_for", "target_filter", "TARGET_APPLICATION_PROPERTY", "TARGET_RULE_NAME"]
