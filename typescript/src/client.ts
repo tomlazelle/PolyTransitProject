@@ -18,7 +18,7 @@ import { InboxGuard, type InboxOptions, type InboxStore } from "./inbox.js";
 import { RabbitMqTransport } from "./rabbitmq.js";
 import {
   TransportCapabilities, hasCapability, isConsumerTransport, isNotificationTransport, isRequestTransport, requireCapability,
-  type ConsumerEndpoint, type InboundTransportMessage, type MessageTransport, type RequestTransport,
+  type ConsumerEndpoint, type InboundTransportMessage, type MessageTransport, type OutboundTransportMessage, type RequestTransport,
 } from "./transport.js";
 
 export interface MessagingOptions {
@@ -363,7 +363,23 @@ export class Messaging {
     }
   }
 
+  /**
+   * Load every declared contract from the registry (or build the unvalidated ones) without connecting to the broker, so a service
+   * that only writes to the transactional outbox (docs/outbox-typescript.md) can validate and prepare messages. `start()` does this
+   * itself. Throws `StartupError`.
+   */
+  async loadContracts(): Promise<void> {
+    await this.loadContractsOnce();
+  }
+
   private async startOnce(): Promise<void> {
+    await this.loadContractsOnce();
+    for (const id of this.pubs.values()) this.transport.declarePublisher(id);
+    await this.transport.start();   // throws StartupError (transient says whether the startup retry window applies)
+    await this.startRuntime();
+  }
+
+  private async loadContractsOnce(): Promise<void> {
     const required = new Set([...this.pubs.values(), ...this.sendsMap.values(), ...this.cons.map((c) => c.identity), ...this.commandHandlers.map((c) => c.identity), ...this.requestContracts()].map((i) => i.toString())); // failing to load these fails startup
     const extras = new Set([...this.accepts.values()].flat().map((i) => i.toString()));
     const wanted = new Map<string, ContractIdentity>();
@@ -402,9 +418,9 @@ export class Messaging {
       }
     }
     if (problems.length) throw new StartupError(`Messaging startup failed:\n  - ${problems.join("\n  - ")}`, transient);
+  }
 
-    for (const id of this.pubs.values()) this.transport.declarePublisher(id);
-    await this.transport.start();   // throws StartupError (transient says whether the startup retry window applies)
+  private async startRuntime(): Promise<void> {
     if (this.cons.length || this.commandHandlers.length) {
       if (!isConsumerTransport(this.transport)) throw new StartupError(`The '${this.transport.provider}' transport cannot consume.`);
       requireCapability(this.transport, TransportCapabilities.Consuming);
@@ -737,6 +753,20 @@ export class Messaging {
     opts: { correlationId?: string; causationId?: string; signal?: AbortSignal }, span: Parameters<typeof telemetry.describePublish>[0],
     endpoint?: string, extra: { messageId?: string; headers?: Record<string, string>; ttlMs?: number } = {},
   ): Promise<string> {
+    const message = this.buildMessage(identity, payload, opts, span, endpoint, extra);
+    const messageId = message.headers[H.messageId]!;
+    opts.signal?.throwIfAborted();   // aborted before the send: nothing was sent
+    await this.transport.publish(message, opts.signal ? { signal: opts.signal } : {});
+    this.log.info(`${endpoint !== undefined ? `Sent command to ${endpoint}:` : "Published"} message ${messageId} for contract ${identity}`);
+    return messageId;
+  }
+
+  /** Validate `payload` and build the wire message (canonical envelope and headers) exactly as `publish` / `send` send it. */
+  private buildMessage(
+    identity: ContractIdentity, payload: unknown, opts: { correlationId?: string; causationId?: string },
+    span: Parameters<typeof telemetry.describePublish>[0] | undefined, endpoint?: string,
+    extra: { messageId?: string; headers?: Record<string, string>; ttlMs?: number } = {},
+  ): OutboundTransportMessage {
     // Validate exactly the JSON that will be sent.
     const payloadJson = JSON.stringify(payload);
     if (payloadJson === undefined) throw new Error("payload is not JSON-serializable");
@@ -749,7 +779,7 @@ export class Messaging {
 
     const messageId = extra.messageId ?? randomUUID();
     const { correlationId, causationId } = telemetry.resolveCorrelation(telemetry.currentMessage(), opts.correlationId, opts.causationId);
-    telemetry.describePublish(span, messageId, correlationId, causationId);
+    if (span) telemetry.describePublish(span, messageId, correlationId, causationId);
     const envelope = {
       messageId, messageType: identity.name, contractVersion: identity.version, timestamp: utcNow(),
       correlationId, causationId,
@@ -768,13 +798,42 @@ export class Messaging {
     if (extra.headers) Object.assign(headers, extra.headers);
     telemetry.inject(this.o.tracing, headers);
 
-    opts.signal?.throwIfAborted();   // aborted before the send: nothing was sent
-    await this.transport.publish({
+    return {
       contract: identity, body: Buffer.from(JSON.stringify(envelope), "utf8"), headers,
       ...(endpoint !== undefined ? { endpoint } : {}), ...(extra.ttlMs !== undefined ? { ttlMs: extra.ttlMs } : {}),
-    }, opts.signal ? { signal: opts.signal } : {});
-    this.log.info(`${endpoint !== undefined ? `Sent command to ${endpoint}:` : "Published"} message ${messageId} for contract ${identity}`);
-    return messageId;
+    };
+  }
+
+  // -- transactional outbox support (docs/outbox-typescript.md) --------------------------------------------
+  /** True when the contract is declared for publishing (`command: false`) or sending (`command: true`) WITH registry validation. */
+  isValidated(contractName: string, command = false): boolean {
+    const id = (command ? this.sendsMap : this.pubs).get(contractName);
+    return id !== undefined && this.strict.has(id.toString());
+  }
+
+  /**
+   * Build the event `publish` would send, without sending it: validated, with its envelope, correlation and trace headers. For the
+   * outbox writer. Needs `loadContracts()` (or `start()`) first. Does not need the broker.
+   */
+  prepareEvent(contractName: string, payload: unknown, opts: { correlationId?: string; causationId?: string } = {}): OutboundTransportMessage {
+    const identity = this.pubs.get(contractName);
+    if (!identity) throw new Error(`${contractName} is not declared for publishing. Call publishes('${contractName}:<version>').`);
+    this.requireLoaded(identity);
+    return this.buildMessage(identity, payload, opts, undefined);
+  }
+
+  /** The command counterpart of `prepareEvent` (declared with `sends`). */
+  prepareCommand(contractName: string, endpoint: string, payload: unknown, opts: { correlationId?: string; causationId?: string } = {}): OutboundTransportMessage {
+    if (!topology.validEndpoint(endpoint))
+      throw new Error(`'${String(endpoint)}' is not a valid endpoint name: use 1-128 ASCII letters, digits, '.', '_' or '-', starting with a letter or digit.`);
+    const identity = this.sendsMap.get(contractName);
+    if (!identity) throw new Error(`${contractName} is not declared for sending. Call sends('${contractName}:<version>').`);
+    this.requireLoaded(identity);
+    return this.buildMessage(identity, payload, opts, undefined, endpoint);
+  }
+
+  private requireLoaded(identity: ContractIdentity): void {
+    if (!this.store.has(identity)) throw new Error(`Contract ${identity} is not loaded yet: await loadContracts() (or start()) before preparing messages.`);
   }
 }
 

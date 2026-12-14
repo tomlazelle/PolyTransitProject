@@ -15,6 +15,10 @@
       "types": "./dist/admin.d.ts",
       "import": "./dist/admin.js"
     },
+    "./outbox": {
+      "types": "./dist/outbox.d.ts",
+      "import": "./dist/outbox.js"
+    },
     "./inbox": {
       "types": "./dist/inbox.d.ts",
       "import": "./dist/inbox.js"

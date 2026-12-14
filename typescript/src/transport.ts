@@ -124,6 +124,11 @@ export interface ConsumerTransport {
   stopConsuming(): Promise<void>;
 }
 
+/** Creates or verifies the route of an event this application publishes, on demand and idempotently (the outbox dispatcher learns its contracts from the rows it claims). */
+export interface EventRouteTransport {
+  ensureEventRoute(contract: ContractIdentity): Promise<void>;
+}
+
 export interface RequestTransport {
   /** The reply address of this instance (changes when the transport reconnects); undefined until `startReplyConsumer` ran. */
   readonly replyAddress: string | undefined;
@@ -150,6 +155,7 @@ export function requireCapability(transport: MessageTransport, capability: Trans
 }
 
 export const isConsumerTransport = (t: MessageTransport): t is MessageTransport & ConsumerTransport => typeof (t as Partial<ConsumerTransport>).startConsuming === "function";
+export const isEventRouteTransport = (t: MessageTransport): t is MessageTransport & EventRouteTransport => typeof (t as Partial<EventRouteTransport>).ensureEventRoute === "function";
 export const isRequestTransport = (t: MessageTransport): t is MessageTransport & RequestTransport => typeof (t as Partial<RequestTransport>).startReplyConsumer === "function";
 export const isNotificationTransport = (t: MessageTransport): t is MessageTransport & NotificationTransport => typeof (t as Partial<NotificationTransport>).startNotifications === "function";
 

@@ -24,10 +24,14 @@ cat > check.mjs <<JS
 import { Messaging, ContractIdentity, RetrySchedule, InMemoryInboxStore } from "polytransit";
 import * as admin from "polytransit/admin";
 import * as inbox from "polytransit/inbox";
+import * as outbox from "polytransit/outbox";
+import { PostgresOutboxWriter, OutboxDispatcher } from "polytransit";
 import { readFileSync } from "node:fs";
 const pkg = JSON.parse(readFileSync("node_modules/polytransit/package.json", "utf8"));
 if (pkg.version !== "$expected") throw new Error("version " + pkg.version);
 for (const [name, v] of Object.entries({ Messaging, ContractIdentity, RetrySchedule, InMemoryInboxStore })) if (typeof v !== "function") throw new Error(name + " is not exported");
+for (const [name, v] of Object.entries({ PostgresOutboxWriter, OutboxDispatcher })) if (typeof v !== "function") throw new Error(name + " is not exported");
+if (typeof outbox.PostgresOutboxStore !== "function") throw new Error("the outbox subpath is empty");
 if (Object.keys(admin).length === 0 || Object.keys(inbox).length === 0) throw new Error("a subpath export is empty");
 console.log("typescript package ok:", pkg.version);
 JS
