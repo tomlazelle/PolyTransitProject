@@ -6,7 +6,9 @@ Unit tests need nothing. The ``needs_pg`` tests need PostgreSQL (POLYTRANSIT_POS
 import asyncio
 import json
 import os
+import re
 import uuid
+from pathlib import Path
 from datetime import timedelta
 
 import aio_pika
@@ -793,18 +795,165 @@ async def test_crash_loop_poison_is_logged_and_counted(pool, scope, caplog):
     assert "poison" in caplog.text and scope in caplog.text
 
 
-@needs_pg
-async def test_the_writer_role_needs_only_select_and_insert(pool, scope):
-    role = "pt920_writer"
+_WRITER_GRANT = "GRANT EXECUTE ON FUNCTION polytransit_outbox_enqueue_v1(text, uuid, text, text, text, jsonb, text) TO {role}"
+_WORKER_GRANTS = ("GRANT EXECUTE ON FUNCTION polytransit_outbox_reap_v1(text, integer), polytransit_outbox_claim_v1(text, integer, interval, text, integer, boolean), "
+                  "polytransit_outbox_complete_v1(text, uuid, text), polytransit_outbox_release_v1(text, uuid, text, boolean), "
+                  "polytransit_outbox_fail_v1(text, uuid, text, boolean, boolean, integer, double precision, double precision, double precision, text), "
+                  "polytransit_outbox_purge_v1(text, interval), polytransit_outbox_failed_v1(text, integer), polytransit_outbox_counts_v1(text) TO {role}")
+
+
+async def _role(pool, role: str, *grants: str) -> None:
+    """A role with no table privilege at all and only the given grants (its history on this database is wiped first)."""
     await pool.execute(f"DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{role}') THEN CREATE ROLE {role}; END IF; END $$")
-    await pool.execute(f"GRANT SELECT, INSERT ON {ob.TABLE} TO {role}")
-    await pool.execute(f"GRANT USAGE ON ALL SEQUENCES IN SCHEMA public TO {role}")
+    await pool.execute(f"REVOKE ALL ON TABLE {ob.TABLE} FROM {role}")
+    await pool.execute(f"REVOKE ALL ON ALL FUNCTIONS IN SCHEMA public FROM {role}")
+    for grant in grants:
+        await pool.execute(grant.format(role=role))
+
+
+@needs_pg
+async def test_the_writer_role_needs_only_execute_on_the_enqueue_function(pool, scope):
+    """AC-3: no SELECT, no INSERT, no sequence privilege: the SECURITY DEFINER function does the table work."""
+    import asyncpg
+    role = "pt954_writer"
+    await _role(pool, role, _WRITER_GRANT)
     m = await _loaded()
     writer, message = PostgresOutboxWriter(scope), m.prepare_event(CONTRACT, _payload())
     async with pool.acquire() as conn, conn.transaction():
         await conn.execute(f"SET LOCAL ROLE {role}")
         assert await writer.enqueue(conn, message) is True
-        assert await writer.enqueue(conn, message) is False           # the duplicate check reads the table too
+        assert await writer.enqueue(conn, message) is False           # an identical retry
+    for sql in (f"SELECT 1 FROM {ob.TABLE}", f"INSERT INTO {ob.TABLE} (message_id, contract, headers, body) VALUES (gen_random_uuid(), 'x', '{{}}', '')"):
+        async with pool.acquire() as conn, conn.transaction():
+            await conn.execute(f"SET LOCAL ROLE {role}")
+            with pytest.raises(asyncpg.InsufficientPrivilegeError):
+                await conn.execute(sql)
+    async with pool.acquire() as conn, conn.transaction():
+        await conn.execute(f"SET LOCAL ROLE {role}")
+        with pytest.raises(asyncpg.InsufficientPrivilegeError):         # and cannot claim: that is the dispatcher's grant
+            await conn.fetch("SELECT * FROM polytransit_outbox_claim_v1($1, 1, '1 minute', 't', 5)", scope)
+    assert (await _store(pool, scope).counts())["pending"] == 1
+
+
+@needs_pg
+async def test_the_worker_role_needs_only_execute_on_the_dispatcher_functions(scope):
+    """AC-3: a store over a pool whose connections run as a role with EXECUTE grants only does every dispatcher operation."""
+    import asyncpg
+    role = "pt954_worker"
+    admin = await asyncpg.create_pool(PG, min_size=1, max_size=2)
+    try:
+        await _role(admin, role, _WORKER_GRANTS)
+        for _ in range(3):
+            await _enqueue(admin, scope)
+        worker_pool = await asyncpg.create_pool(PG, min_size=1, max_size=2, setup=lambda c: c.execute(f"SET ROLE {role}"))
+        try:
+            store = _store(worker_pool, scope)
+            first, second, third = await store.claim(3, timedelta(seconds=30), 5)
+            assert await store.complete(first) is True
+            assert await store.fail(second, "boom", _opts(), permanent=True) == ob.FailOutcome.POISON
+            await store.release([third], count_attempt=False)
+            assert await store.counts() == {"pending": 1, "sent": 1, "failed": 1}
+            assert [f.message_id for f in await store.list_failed()] == [second.message_id]
+            [again] = await store.claim(1, timedelta(seconds=30), 5)
+            assert again.message_id == third.message_id and again.attempts == 1       # the released claim was not charged
+            assert await store.purge_sent(timedelta(0)) == 1
+            with pytest.raises(asyncpg.InsufficientPrivilegeError):
+                await worker_pool.fetch(f"SELECT 1 FROM {ob.TABLE}")
+            with pytest.raises(asyncpg.InsufficientPrivilegeError):
+                await worker_pool.execute("SELECT polytransit_outbox_enqueue_v1($1, gen_random_uuid(), 'c', NULL, NULL, '{}', 'b')", scope)
+        finally:
+            await worker_pool.close()
+    finally:
+        await admin.close()
+
+
+def test_the_python_functions_are_the_migration_script():
+    """The embedded functions equal docs/outbox-postgres-functions.sql, and the ADR documents every one of them."""
+    sql = (ROOT / "docs" / "outbox-postgres-functions.sql").read_text()
+    assert ob.FUNCTIONS == sql
+    names = sorted(set(re.findall(r"CREATE OR REPLACE FUNCTION (polytransit_outbox_\w+_v1)", sql)))
+    assert len(names) == 9 and all(name.endswith("_v1") for name in names)
+    adr = (ROOT / "docs" / "adr" / "018-outbox-stored-functions.md").read_text()
+    assert [name for name in names if name not in adr] == []
+
+
+def test_the_python_module_has_no_sql_of_its_own_against_the_outbox_table():
+    """AC-4: every operation goes through a function; the only table SQL is the schema and the migration, which are constants."""
+    source = Path(ob.__file__).read_text()
+    for constant in (ob.SCHEMA, ob.FUNCTIONS):
+        source = source.replace(constant, "")
+    assert re.findall(r"\b(?:FROM|INTO|UPDATE|JOIN)\s+(?:polytransit_outbox\b(?!_)|\{TABLE\})", source) == []
+
+
+@needs_pg
+async def test_the_functions_are_pinned_to_the_schema_that_holds_the_table(pool, scope):
+    """The install finds the schema that holds the table by name, quoted even if odd, instead of using the installer's first search_path entry
+    (an empty schema listed first, such as a same-named user schema, must not capture the functions), and creates the functions next to the table."""
+    odd = '"PT954 Odd-Schema"'
+    await pool.execute("CREATE SCHEMA IF NOT EXISTS pt954_empty")
+    await pool.execute(f"CREATE SCHEMA IF NOT EXISTS {odd}")
+    await pool.execute(f"DROP TABLE IF EXISTS {odd}.polytransit_outbox")
+    m = await _loaded()
+    message = m.prepare_event(CONTRACT, _payload())
+    try:
+        async with pool.acquire() as conn:
+            await conn.execute("SET search_path = pt954_empty, public")
+            await conn.execute(ob.FUNCTIONS)                                    # the table is in public, not in the schema listed first
+            where = await conn.fetch("SELECT n.nspname, p.proconfig[1] FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace "
+                                     "WHERE p.proname LIKE 'polytransit_outbox_%_v1' AND n.nspname = 'pt954_empty'")
+            assert where == []
+            assert (await conn.fetchval("SELECT proconfig[1] FROM pg_proc WHERE proname = 'polytransit_outbox_claim_v1'")) == "search_path=public, pg_catalog, pg_temp"
+            await conn.execute(f"CREATE TABLE {odd}.polytransit_outbox (LIKE public.{ob.TABLE} INCLUDING ALL)")
+            await conn.execute(f"SET search_path = {odd}, public")             # now a table of an oddly named schema is the first one visible
+            await conn.execute(ob.FUNCTIONS)
+            await conn.execute(f"SET search_path = {odd}")
+            async with conn.transaction():
+                assert await PostgresOutboxWriter(scope).enqueue(conn, message) is True
+            await conn.execute("RESET search_path")
+        assert await pool.fetchval(f"SELECT count(*) FROM {odd}.polytransit_outbox WHERE message_id = $1", uuid.UUID(message.message_id)) == 1
+        assert await pool.fetchval(f"SELECT count(*) FROM public.{ob.TABLE} WHERE message_id = $1", uuid.UUID(message.message_id)) == 0
+        async with pool.acquire() as conn:                                      # a migration where the table is not visible says so
+            await conn.execute("SET search_path = pt954_nowhere")
+            with pytest.raises(Exception, match="apply docs/outbox-postgres.sql first"):
+                await conn.execute(ob.FUNCTIONS)
+    finally:
+        await pool.execute("RESET search_path")
+        await pool.execute(f"DROP SCHEMA {odd} CASCADE")
+        await pool.execute("DROP SCHEMA pt954_empty CASCADE")
+        await pool.execute(ob.FUNCTIONS)                                        # restore the public installation
+
+
+@needs_pg
+async def test_a_database_without_the_functions_names_the_migration(pool, scope):
+    """AC-6: a table without the functions (an old direct-SQL installation) gives an actionable error, for the writer and the store."""
+    m = await _loaded()
+    await pool.execute("CREATE SCHEMA IF NOT EXISTS pt954_nofn")
+    await pool.execute("DROP TABLE IF EXISTS pt954_nofn.polytransit_outbox")
+    await pool.execute(f"CREATE TABLE pt954_nofn.polytransit_outbox (LIKE public.{ob.TABLE} INCLUDING ALL)")
+    try:
+        async with pool.acquire() as conn:
+            await conn.execute("SET search_path = pt954_nofn")
+            try:
+                with pytest.raises(OutboxSchemaError, match="outbox-postgres-functions.sql"):
+                    async with conn.transaction():
+                        await PostgresOutboxWriter(scope).enqueue(conn, m.prepare_event(CONTRACT, _payload()))
+
+                class Pool:
+                    def acquire(self):
+                        class Ctx:
+                            async def __aenter__(self_): return conn
+                            async def __aexit__(self_, *exc): return None
+                        return Ctx()
+
+                    async def fetchval(self, *a): return await conn.fetchval(*a)
+                    async def fetch(self, *a): return await conn.fetch(*a)
+
+                with pytest.raises(OutboxSchemaError, match="outbox-postgres-functions.sql"):
+                    await PostgresOutboxStore(scope, pool=Pool()).counts()
+            finally:
+                await conn.execute("RESET search_path")
+    finally:
+        await pool.execute("DROP SCHEMA pt954_nofn CASCADE")
 
 
 # -- one table shared with the .NET outbox (AM-1) --------------------------------------------------------------------------

@@ -34,7 +34,7 @@ async with pool.acquire() as conn, conn.transaction():                     # YOU
 
 # --- the worker (publishes; any number of instances) ---------------------------------------------------------
 store = PostgresOutboxStore("orders", pool=pool)                           # or a dsn
-await store.create_schema()                                                # once; in production apply docs/outbox-postgres.sql instead
+await store.create_schema()                                                # once; in production apply docs/outbox-postgres.sql and docs/outbox-postgres-functions.sql instead
 async with OutboxDispatcher(store, RabbitMqTransport("orders-worker", AMQP), OutboxOptions()):
     await stop_event.wait()
 ```
@@ -101,12 +101,12 @@ ordering guarantee** across several dispatchers, retries and backoff.
 | Retention | The dispatcher deletes sent rows older than `retention` (7 days), checked every `purge_interval` (1 hour); `store.purge_sent(timedelta)` does it on demand |
 | Dispatcher health | `dispatcher.stats` (`sent`, `retried`, `poisoned`, `lost`, `round_errors`, `last_error`); alert on a growing `pending`, a rising `failed` and `round_errors` |
 
-Credentials: the application's role needs `SELECT, INSERT` on the table (plus its business tables, and `USAGE` on the table's identity sequence): `INSERT ... RETURNING` and the duplicate check read it. The worker's needs `SELECT, UPDATE, DELETE` and no DDL.
+Credentials: the application's role needs only `EXECUTE` on `polytransit_outbox_enqueue_v1` (plus its business tables); the worker's needs only `EXECUTE` on the dispatcher functions and no DDL (see *Stored functions* below).
 
 ## One table, shared with the .NET outbox
 
 Python and .NET use the **same table**, `polytransit_outbox` ([outbox-postgres.sql](outbox-postgres.sql)), and the same schema (a test compares the Python DDL with the
-.NET store's and with this file). Nothing creates tables implicitly: call `PostgresOutboxStore.create_schema()` once, or run the script as a migration so the application
+.NET store's and with this file). Nothing creates tables implicitly: call `PostgresOutboxStore.create_schema()` once, or run both scripts as migrations so the application
 role needs no DDL rights. Creation takes the same advisory lock as the .NET store, so a .NET and a Python process starting together serialize.
 
 Rows are separated by the `owner` **scope**. Python requires a non-empty scope (at most 200 characters); the .NET default scope `''` is not used by Python writers. A worker
@@ -129,6 +129,21 @@ Rules:
   Declare the contract with `publishes("name:1.0")` / `sends(...)` (validation is the default) and register it. Only a message you prepared yourself and pass to `writer.enqueue()` bypasses this check.
 * **Failure accounting differs from .NET on purpose.** .NET charges every failed publish against its attempt limit, so a long broker outage can poison rows. Python does not charge a not-sent
   outcome (and keeps the delay growing with the row's age instead of an attempt counter, because the shared table has no spare column). Each worker applies its own rule to the rows it claims.
+
+## Stored functions (PT-954)
+
+Every operation the Python writer and store perform is a call to a versioned PostgreSQL function, installed by [outbox-postgres-functions.sql](outbox-postgres-functions.sql)
+after the table script (`create_schema()` applies both; a test keeps the embedded copy identical to the file). The functions are described in [ADR 018](adr/018-outbox-stored-functions.md):
+enqueue, claim, complete, fail, release, purge, plus `reap` (abandoned rows), `failed` and `counts`. The table is unchanged, so a .NET service that still writes and claims with direct SQL
+keeps working on the same rows (the cross-SDK tests run exactly that).
+
+- **Permissions shrink to `EXECUTE`.** The functions are `SECURITY DEFINER`. The writer role needs only `EXECUTE` on `polytransit_outbox_enqueue_v1` (no table, sequence or schema privilege);
+  the worker role needs only `EXECUTE` on the dispatcher functions (grants are listed at the end of the script). This replaces the earlier `SELECT, INSERT` / `SELECT, UPDATE, DELETE` table grants.
+- **Scope is not a permission.** A role with `EXECUTE` can use any scope: it can enqueue rows another service's worker will publish and can probe for message ids. `EXECUTE`-only grants remove table access, not cross-scope access.
+- **Install first.** A database without the functions raises `OutboxSchemaError` naming the script. Apply it once per database; re-applying is harmless.
+- **A conflict is a result.** Enqueue reports a taken message id as a result (`OutboxMessageConflictError` in Python), not a database error, so the caller's transaction is not aborted by it.
+- Python is the first SDK on the functions. The .NET store, TypeScript and Go still carry their own SQL until they move over; the failure-accounting rule (a not-sent outcome is not charged
+  against `max_attempts`) is the functions' rule and so becomes .NET's when it moves. One edge of that rule changed: `fail(permanent=True, not_sent=True)` now poisons at once (it used to count as an ordinary failure); the dispatcher never passes both.
 
 ## Tests
 
