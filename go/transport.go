@@ -26,12 +26,13 @@ const (
 	CapCreatesResources                                 // creates queues / topics / subscriptions
 	CapPreprovisionedResources                          // can run against resources an administrator created
 	CapDelayedDelivery                                  // native scheduled delivery (not used for retry delays)
+	CapNotifications                                    // receives registry contract notifications
 )
 
 var capabilityNames = map[Capabilities]string{
 	CapEvents: "Events", CapConsuming: "Consuming", CapCommands: "Commands", CapRequestReply: "RequestReply",
 	CapEventRouteProvisioning: "EventRouteProvisioning", CapUnroutableDetection: "UnroutableDetection", CapCreatesResources: "CreatesResources",
-	CapPreprovisionedResources: "PreprovisionedResources", CapDelayedDelivery: "DelayedDelivery",
+	CapPreprovisionedResources: "PreprovisionedResources", CapDelayedDelivery: "DelayedDelivery", CapNotifications: "Notifications",
 }
 
 // Has reports whether every flag of c is set.
@@ -39,7 +40,7 @@ func (cs Capabilities) Has(c Capabilities) bool { return cs&c == c }
 
 func (cs Capabilities) String() string {
 	var names []string
-	for bit := Capabilities(1); bit != 0 && bit <= CapDelayedDelivery; bit <<= 1 {
+	for bit := Capabilities(1); bit != 0 && bit <= CapNotifications; bit <<= 1 {
 		if cs&bit != 0 {
 			names = append(names, capabilityNames[bit])
 		}
@@ -187,6 +188,13 @@ type RequestTransport interface {
 	// any more); call it before Start.
 	ConfigureReplies(onReply func(InboundMessage), onConnectionLost func(reason string))
 	PublishReply(ctx context.Context, replyTo string, msg OutboundMessage) error
+}
+
+// NotificationTransport is implemented by transports that can receive registry contract notifications.
+type NotificationTransport interface {
+	// ConsumeNotifications configures the notification listener; call it before Start. onNotification gets each raw body (best
+	// effort: nothing is redelivered). onReconnect runs after every reconnect, because notifications may have been missed meanwhile.
+	ConsumeNotifications(onNotification func(ctx context.Context, body []byte), onReconnect func(ctx context.Context))
 }
 
 // requireCapability returns an UnsupportedCapabilityError unless t declares c.
