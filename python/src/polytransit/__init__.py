@@ -31,3 +31,7 @@ from .transport import (  # noqa: E402
 )
 from .rabbitmq import RabbitMqTransport  # noqa: E402
 from .memory_transport import InMemoryTransport  # noqa: E402
+from .outbox import (  # noqa: E402
+    FailedMessage, OutboxDispatcher, OutboxError, OutboxMessageConflictError, OutboxOptions, OutboxSchemaError, OutboxTransactionRequiredError,
+    PostgresOutboxStore, PostgresOutboxWriter,
+)

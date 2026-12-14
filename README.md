@@ -124,7 +124,7 @@ All four pass the same conformance suite and are tested against each other ([ADR
 
 The [SDK feature matrix](docs/feature-matrix.md) lists every SDK × transport × feature combination, limitations, source/test references and separate real-cloud evidence.
 Its [JSON source](docs/feature-matrix.json) is validated in CI and generates the documentation, so capability claims have one maintained inventory.
-All four SDKs have pluggable transport abstractions and RabbitMQ adapters; Azure Service Bus and AWS SNS/SQS adapters and transactional outboxes remain .NET-only.
+All four SDKs have pluggable transport abstractions and RabbitMQ adapters; Azure Service Bus and AWS SNS/SQS adapters are .NET-only, and transactional outboxes exist for .NET and Python (PostgreSQL) only.
 Python, TypeScript and Go scheduling uses the HTTP gateway, whose shipped host selects RabbitMQ. Contract model generation uses the shared .NET CLI.
 
 Parity work is tracked in the [open issues](https://github.com/tomlazelle/PolyTransitProject/issues).
@@ -234,6 +234,7 @@ One repository, one language-neutral core, one folder per language SDK. `contrac
 | [Benchmarks (wiki)](https://github.com/tomlazelle/PolyTransitProject/wiki/Benchmarks) | The benchmark harness: what it measures, how to run it, how to read a report (and why it is not a capacity claim) |
 | [Scheduling (wiki)](https://github.com/tomlazelle/PolyTransitProject/wiki/Scheduling) | Scheduling an event or command for a UTC instant (.NET, [ADR 008](docs/adr/008-scheduling-abstraction.md)): API, outcomes, races, at-least-once; native PostgreSQL scheduler ([ADR 009](docs/adr/009-native-postgres-scheduler.md)), Hangfire provider ([ADR 010](docs/adr/010-hangfire-scheduling-provider.md)) Quartz.NET provider ([ADR 011](docs/adr/011-quartz-scheduling-provider.md)) and the HTTP scheduling gateway for other languages ([ADR 012](docs/adr/012-scheduling-gateway.md), [guide](docs/scheduling-gateway.md)); large message bodies in a body store ([ADR 013](docs/adr/013-scheduled-body-storage.md), [guide](docs/scheduling-body-storage.md)) |
 | `docs/outbox.md` | Transactional outbox (.NET, PostgreSQL): messages stored with your business change, dispatched with retries and leases |
+| `docs/outbox-python.md` | Transactional outbox for Python (PostgreSQL): enqueue in your asyncpg transaction, scoped dispatcher with leases, retries and poison |
 | [Observability (wiki)](https://github.com/tomlazelle/PolyTransitProject/wiki/Observability) | Correlation, causation and OpenTelemetry tracing across SDKs: wire headers, spans, attributes, what is never recorded |
 | [Contract Refresh (wiki)](https://github.com/tomlazelle/PolyTransitProject/wiki/Contract-Refresh) | Loading new contract versions into a running service safely: rules, triggers, outcomes, metrics |
 | `docs/registry-security.md` | Registry authentication (JWT), scopes, namespaces, TLS and rotation guidance |
@@ -300,7 +301,7 @@ One repository, one language-neutral core, one folder per language SDK. `contrac
 * **Cloud transports are .NET-only.** Python, TypeScript and Go speak RabbitMQ only. Azure Service Bus and AWS SNS/SQS support events and commands; request/response, native scheduling and FIFO are refused explicitly ([transport capabilities](docs/transports.md)), never emulated.
 * **Cloud adapters are emulator-verified.** They pass the shared conformance suite against the Azure Service Bus emulator and LocalStack; the opt-in live-cloud tests exist but have not been run against real accounts ([docs/live-cloud.md](docs/live-cloud.md)).
 * **Replay tooling is RabbitMQ-only.** Azure and AWS parked messages are replayed with documented operator recipes ([message identity and replay](docs/transports.md#message-identity-and-replay)).
-* **The outbox is .NET-only** (see the [feature matrix](docs/feature-matrix.md)).
+* **The outbox is .NET and Python only.** Python supports PostgreSQL on RabbitMQ, with storage isolated from the .NET outbox ([docs/outbox-python.md](docs/outbox-python.md)); TypeScript and Go have none yet (see the [feature matrix](docs/feature-matrix.md)).
 * **At-least-once, never exactly-once.** A poison message that always throws ends in the error or parking queue and must be inspected or replayed by an operator; consumers deduplicate on the message id.
 * SQLite is the registry's single-node persistence. The sample throughput in the test suite (about 9,900 msg/s on a laptop, 500 confirmed publishes) is not a benchmark.
 * Not planned: sagas, SDKs for further languages beyond the four. See [docs/ROADMAP.md](docs/ROADMAP.md).

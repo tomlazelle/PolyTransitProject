@@ -8,6 +8,7 @@ User stories with observable acceptance criteria, traceable to requirements.
 | ID | Document | Purpose | Status | Delivery |
 |---|---|---|---|---|
 | US-001 | [PT-950 SDK transport feature parity matrix](US-001-pt-950-sdk-transport-feature-parity-matrix.md) | Make SDK capabilities and their verification evidence explicit across transports. | Draft | Verified |
+| US-002 | [PT-920 Python transactional PostgreSQL outbox](US-002-pt-920-python-transactional-postgresql-outbox.md) | Commit Python messages with business data and dispatch reliably after commit. | Draft | Verified |
 
 ## Relationships
 
@@ -16,6 +17,8 @@ User stories with observable acceptance criteria, traceable to requirements.
 | [US-001](US-001-pt-950-sdk-transport-feature-parity-matrix.md) | Related To | [releasing.md](../docs/releasing.md) |
 | [US-001](US-001-pt-950-sdk-transport-feature-parity-matrix.md) | Related To | [transports.md](../docs/transports.md) |
 | [US-001](US-001-pt-950-sdk-transport-feature-parity-matrix.md) | Supporting Artifacts | [TEST-001](../Artifacts/tests/TEST-001-pt-950-parity-matrix-validation.md) |
+| [US-002](US-002-pt-920-python-transactional-postgresql-outbox.md) | Related To | [US-001](US-001-pt-950-sdk-transport-feature-parity-matrix.md) |
+| [US-002](US-002-pt-920-python-transactional-postgresql-outbox.md) | Supporting Artifacts | [TEST-002](../Artifacts/tests/TEST-002-pt-920-python-outbox-verification.md) |
 <!-- sdlc:generated:end -->
 
 ## Open Questions
