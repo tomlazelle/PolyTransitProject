@@ -55,7 +55,7 @@ Real-cloud evidence: rabbitmq: **not-applicable**; azure-service-bus: **not-reco
 | replies | native ([typescript-replies](#evidence-typescript-replies)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
 | validation | native ([typescript-validation](#evidence-typescript-validation)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
 | inbox | native ([typescript-inbox](#evidence-typescript-inbox)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
-| outbox | unsupported ([outbox-gap](#evidence-outbox-gap)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
+| outbox | native ([typescript-outbox](#evidence-typescript-outbox)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
 | scheduling | gateway ([typescript-scheduling](#evidence-typescript-scheduling)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
 | refresh | native ([typescript-refresh](#evidence-typescript-refresh)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
 | notifications | native ([typescript-notifications](#evidence-typescript-notifications)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
@@ -102,7 +102,7 @@ Tests: [dotnet/tests/PolyTransit.Client.Tests/TransportCapabilityTests.cs](../do
 
 ### Evidence outbox-gap
 
-Transactional application outboxes for TypeScript and Go are not yet implemented (.NET and Python have them). A scheduling gateway does not join a caller’s business transaction and is not an outbox substitute.
+A transactional application outbox for Go is not yet implemented (.NET, Python and TypeScript have one). A scheduling gateway does not join a caller’s business transaction and is not an outbox substitute.
 
 Sources: [docs/transports.md](../docs/transports.md), [go/README.md](../go/README.md).
 
@@ -115,6 +115,14 @@ Optional transactional PostgreSQL outbox: enqueue in the caller's asyncpg transa
 Sources: [python/src/polytransit/outbox.py](../python/src/polytransit/outbox.py), [docs/outbox-python.md](../docs/outbox-python.md), [docs/outbox-postgres.sql](../docs/outbox-postgres.sql), [docs/outbox-postgres-functions.sql](../docs/outbox-postgres-functions.sql), [docs/adr/018-outbox-stored-functions.md](../docs/adr/018-outbox-stored-functions.md).
 
 Tests: [python/tests/test_outbox.py](../python/tests/test_outbox.py), [python/tests/test_outbox_dotnet.py](../python/tests/test_outbox_dotnet.py).
+
+### Evidence typescript-outbox
+
+Optional transactional PostgreSQL outbox: enqueue in the caller's own pg transaction, scoped claims with leases and fencing tokens, bounded retries, poison rows, retention, and a dispatcher over any transport with events and commands. PostgreSQL only. Uses the .NET outbox table (scope-separated) and calls the same versioned stored functions as the .NET and Python PostgreSQL stores (ADR 018). At-least-once; TypeScript writes no ordering keys; no automatic poison replay. Not yet run against the .NET writer and worker samples.
+
+Sources: [typescript/src/outbox.ts](../typescript/src/outbox.ts), [typescript/src/outbox-sql.ts](../typescript/src/outbox-sql.ts), [docs/outbox-typescript.md](../docs/outbox-typescript.md), [docs/outbox-postgres.sql](../docs/outbox-postgres.sql), [docs/outbox-postgres-functions.sql](../docs/outbox-postgres-functions.sql), [docs/adr/018-outbox-stored-functions.md](../docs/adr/018-outbox-stored-functions.md).
+
+Tests: [typescript/test/outbox.test.ts](../typescript/test/outbox.test.ts).
 
 ### Evidence net-rabbitmq
 

@@ -14,6 +14,12 @@ export {
 } from "./errors.js";
 export { ContractStore, decide, ContractNotFound, type RefreshOutcome, type RefreshResult } from "./refresh.js";
 export { RetrySchedule } from "./retry.js";
+export {
+  PostgresOutboxWriter, PostgresOutboxStore, OutboxDispatcher, OutboxError, OutboxTransactionRequiredError, OutboxMessageConflictError,
+  OutboxContractNotValidatedError, OutboxSchemaError, resolveOutboxOptions, recordToMessage, SCHEMA as OUTBOX_SCHEMA, FUNCTIONS as OUTBOX_FUNCTIONS,
+  type OutboxOptions, type OutboxRecord, type FailedMessage, type FailOutcome, type DispatchResult, type DispatcherStats, type ClaimResult,
+  type PgClientLike, type PgPoolLike, type ResolvedOutboxOptions,
+} from "./outbox.js";
 export { InMemoryInboxStore, PostgresInboxStore, InboxGuard, INBOX_SCHEMA, type InboxStore, type InboxOptions, type BeginResult } from "./inbox.js";
 export { parseNotification, NotificationDeduper, type ContractPublished, type NotificationHandler, type ResyncHandler } from "./notifications.js";
 export { currentMessage, type CurrentMessage } from "./telemetry.js";

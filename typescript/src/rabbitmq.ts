@@ -129,6 +129,19 @@ export class RabbitMqTransport implements MessageTransport, ConsumerTransport, R
     this.publishes.set(contract.name, contract);
   }
 
+  /** Declare the event's exchange now (idempotent) and keep it declared across reconnects. */
+  async ensureEventRoute(contract: ContractIdentity): Promise<void> {
+    const ch = this.channel;
+    if (!ch || !this.isReady) throw new TransportUnavailableError("Cannot declare the event route: the RabbitMQ connection is not ready (not started, or recovering).");
+    try {
+      await ch.assertExchange(topology.exchangeName(contract.name), "fanout", { durable: true });
+    } catch (ex) {
+      this.channel = undefined;   // a failed declare closes the channel: fail publishes fast until the reconnect
+      throw new TransportUnavailableError(`Cannot declare the exchange for ${contract}: ${(ex as Error).message}`, { cause: ex });
+    }
+    this.publishes.set(contract.name, contract);
+  }
+
   // -- lifecycle ------------------------------------------------------------------------------------------
   async start(): Promise<void> {
     try {

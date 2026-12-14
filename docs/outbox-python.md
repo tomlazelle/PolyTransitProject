@@ -143,7 +143,7 @@ keeps working on the same rows (an older .NET release that still writes direct S
 - **Scope is not a permission.** A role with `EXECUTE` can use any scope: it can enqueue rows another service's worker will publish and can probe for message ids. `EXECUTE`-only grants remove table access, not cross-scope access.
 - **Install first.** A database without the functions raises `OutboxSchemaError` naming the script. Apply it once per database; re-applying is harmless.
 - **A conflict is a result.** Enqueue reports a taken message id as a result (`OutboxMessageConflictError` in Python), not a database error, so the caller's transaction is not aborted by it.
-- Python and the .NET PostgreSQL store both call the functions; TypeScript and Go still carry their own SQL until they move over. The failure-accounting rule (a not-sent outcome is not charged
+- Python, TypeScript and the .NET PostgreSQL store all call the functions; Go has no outbox yet. The failure-accounting rule (a not-sent outcome is not charged
   against `max_attempts`) is the functions' rule and Python uses it; the .NET dispatcher passes it to the PostgreSQL store too (other .NET stores keep charging an outage). One edge of that rule changed: `fail(permanent=True, not_sent=True)` now poisons at once (it used to count as an ordinary failure); the dispatcher never passes both.
 
 ## Tests
