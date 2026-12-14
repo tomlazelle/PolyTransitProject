@@ -67,10 +67,11 @@ cd go && go run ./examples/quickstart
   no-ops without a tracer provider; `DisableTracing` turns them off ([Observability (wiki)](https://github.com/tomlazelle/PolyTransitProject/wiki/Observability)).
 * **Scheduling (PT-640).** `Scheduler` delivers an event or command later, at a UTC instant, through a pluggable `ScheduleProvider` (idempotent create, status, cancel, reschedule, explicit `tooLate` races, a `context.Context` on every call). `FakeScheduleProvider` is the in-memory test double; the first-party PostgreSQL scheduler is reached through the scheduling gateway with `CreateProvider("native", ...)` ([`examples/scheduling_gateway`](examples/scheduling_gateway/main.go)); Hangfire is `CreateProvider("hangfire", ...)` against a gateway on the Hangfire backend; Quartz is `CreateProvider("quartz", ...)`. See [`examples/scheduling_fake`](examples/scheduling_fake/main.go) and the [Scheduling wiki](https://github.com/tomlazelle/PolyTransitProject/wiki/Scheduling).
 
+* **Failed-message admin.** `polytransit-admin inspect|replay <queue>` (`go install github.com/tomlazelle/PolyTransitProject/go/cmd/polytransit-admin@latest`) and `InspectFailed` / `ReplayFailed` for the `._error` and `._invalid` queues: bounded (limit 1 to 1000, scan cap 10,000), dry run, by id, payloads hidden unless asked, the canonical message id and trace context kept, failure and retry headers dropped, `x-replay-*` recorded. AMQP only; the authorization is the RabbitMQ user's ([Operations wiki](https://github.com/tomlazelle/PolyTransitProject/wiki/Operations)).
+
 ## Not in this release
 
-Accepted versions and the periodic refresh timer (runtime refresh and registry notifications are available: `RefreshContract`, `ReconcileContracts`, `OnContractPublished`, `Config.RefreshOnNotification`), the transactional outbox and
-the admin and replay API are not implemented. They are optional or opt-in in the protocol and each needs its own surface; the
+Accepted versions and the periodic refresh timer (runtime refresh and registry notifications are available: `RefreshContract`, `ReconcileContracts`, `OnContractPublished`, `Config.RefreshOnNotification`), and the transactional outbox are not implemented. They are optional or opt-in in the protocol and each needs its own surface; the
 SDK never claims them. Generated Go models are not offered by `polytransit-contracts generate` yet.
 
 ## Tests
