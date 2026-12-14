@@ -3,7 +3,88 @@
     "Namespaces": [
       {
         "Name": "sbemulatorns",
-        "Queues": [],
+        "Queues": [
+          {
+            "Name": "azapp1/conf.cmd0._command",
+            "Properties": {
+              "DeadLetteringOnMessageExpiration": false,
+              "DefaultMessageTimeToLive": "PT1H",
+              "LockDuration": "PT5S",
+              "MaxDeliveryCount": 10,
+              "RequiresSession": false
+            }
+          },
+          {
+            "Name": "azapp1/conf.cmd1._command",
+            "Properties": {
+              "DeadLetteringOnMessageExpiration": false,
+              "DefaultMessageTimeToLive": "PT1H",
+              "LockDuration": "PT5S",
+              "MaxDeliveryCount": 10,
+              "RequiresSession": false
+            }
+          },
+          {
+            "Name": "azapp1/conf.cmd2._command",
+            "Properties": {
+              "DeadLetteringOnMessageExpiration": false,
+              "DefaultMessageTimeToLive": "PT1H",
+              "LockDuration": "PT5S",
+              "MaxDeliveryCount": 10,
+              "RequiresSession": false
+            }
+          },
+          {
+            "Name": "azapp1/conf.cmd3._command",
+            "Properties": {
+              "DeadLetteringOnMessageExpiration": false,
+              "DefaultMessageTimeToLive": "PT1H",
+              "LockDuration": "PT5S",
+              "MaxDeliveryCount": 10,
+              "RequiresSession": false
+            }
+          },
+          {
+            "Name": "azapp1/conf.cmd4._command",
+            "Properties": {
+              "DeadLetteringOnMessageExpiration": false,
+              "DefaultMessageTimeToLive": "PT1H",
+              "LockDuration": "PT5S",
+              "MaxDeliveryCount": 10,
+              "RequiresSession": false
+            }
+          },
+          {
+            "Name": "azapp1/conf.cmd5._command",
+            "Properties": {
+              "DeadLetteringOnMessageExpiration": false,
+              "DefaultMessageTimeToLive": "PT1H",
+              "LockDuration": "PT5S",
+              "MaxDeliveryCount": 10,
+              "RequiresSession": false
+            }
+          },
+          {
+            "Name": "azapp1/conf.cmd6._command",
+            "Properties": {
+              "DeadLetteringOnMessageExpiration": false,
+              "DefaultMessageTimeToLive": "PT1H",
+              "LockDuration": "PT5S",
+              "MaxDeliveryCount": 10,
+              "RequiresSession": false
+            }
+          },
+          {
+            "Name": "azapp1/conf.cmd7._command",
+            "Properties": {
+              "DeadLetteringOnMessageExpiration": false,
+              "DefaultMessageTimeToLive": "PT1H",
+              "LockDuration": "PT5S",
+              "MaxDeliveryCount": 10,
+              "RequiresSession": false
+            }
+          }
+        ],
         "Topics": [
           {
             "Name": "conf.az00",

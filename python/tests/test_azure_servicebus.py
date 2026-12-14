@@ -22,11 +22,11 @@ from azure.servicebus import ServiceBusMessage  # noqa: E402
 from azure.servicebus.aio import ServiceBusClient  # noqa: E402
 
 from polytransit import (  # noqa: E402
-    Contract, ContractIdentity, ContractValidationError, Messaging, PublishOutcome, PublishOutcomeUnknownError, PublishRejectedError, SchemaValidator,
+    Contract, ContractIdentity, ContractValidationError, Messaging, PublishOutcome, PublishOutcomeUnknownError, PublishRejectedError, SchemaValidator, EndpointNotFoundError, InMemoryInboxStore,
     StartupError, TransportCapabilities, TransportUnavailableError, TransportProvisioningMode, TransportResourceMissingError, UnsupportedTransportCapabilityError, classify_publish_outcome,
 )
 from polytransit.azure_servicebus import (  # noqa: E402
-    AzureServiceBusOptions, AzureServiceBusTransport, subscription_for, target_filter, topic_for,
+    AzureServiceBusOptions, AzureServiceBusTransport, command_queue_for, subscription_for, target_filter, topic_for,
 )
 from polytransit.transport import OutboundTransportMessage  # noqa: E402
 
@@ -125,21 +125,26 @@ def test_the_default_mode_creates_nothing():
     assert AzureServiceBusOptions(connection_string="x").provisioning_mode is TransportProvisioningMode.VERIFY_EXISTING
 
 
-def test_capabilities_are_events_only_and_commands_and_requests_fail_when_declared():
+def test_capabilities_are_events_and_commands_and_requests_fail_when_declared():
     t = AzureServiceBusTransport("app", AzureServiceBusOptions(connection_string="x"))
     assert t.provider == "azure-service-bus"
-    for capability in (TransportCapabilities.EVENTS, TransportCapabilities.CONSUMING, TransportCapabilities.EVENT_ROUTE_PROVISIONING, TransportCapabilities.CREATES_RESOURCES,
-                       TransportCapabilities.PREPROVISIONED_RESOURCES):
+    for capability in (TransportCapabilities.EVENTS, TransportCapabilities.CONSUMING, TransportCapabilities.COMMANDS, TransportCapabilities.EVENT_ROUTE_PROVISIONING,
+                       TransportCapabilities.CREATES_RESOURCES, TransportCapabilities.PREPROVISIONED_RESOURCES):
         assert capability in t.capabilities
-    for capability in (TransportCapabilities.COMMANDS, TransportCapabilities.REQUEST_REPLY, TransportCapabilities.NOTIFICATIONS, TransportCapabilities.DELAYED_DELIVERY,
-                       TransportCapabilities.UNROUTABLE_DETECTION):
+    for capability in (TransportCapabilities.REQUEST_REPLY, TransportCapabilities.NOTIFICATIONS, TransportCapabilities.DELAYED_DELIVERY, TransportCapabilities.UNROUTABLE_DETECTION):
         assert capability not in t.capabilities
     m = Messaging("app", transport=t)
+    m.sends("scratch.do:1.0", validate=False)                                     # commands are supported now
     with pytest.raises(UnsupportedTransportCapabilityError) as ex:
-        m.sends("scratch.do:1.0", validate=False)
-    assert ex.value.provider == "azure-service-bus" and ex.value.capability is TransportCapabilities.COMMANDS
-    with pytest.raises(UnsupportedTransportCapabilityError):
         m.requests("a.ask:1.0", "a.answer:1.0", validate=False)
+    assert ex.value.provider == "azure-service-bus" and ex.value.capability is TransportCapabilities.REQUEST_REPLY
+
+
+def test_command_queue_names_follow_the_net_adapter():
+    assert command_queue_for("billing", "orders.cancel-order") == "billing/orders.cancel-order._command"
+    assert command_queue_for("a.b", "c") != command_queue_for("a", "b.c")        # an endpoint cannot contain '/', so two pairs never share a queue
+    with pytest.raises(ValueError, match="queue name"):
+        command_queue_for("x" * 300, "c")
 
 
 def test_without_the_management_api_the_transport_does_not_claim_to_create_resources():
@@ -150,6 +155,7 @@ def test_without_the_management_api_the_transport_does_not_claim_to_create_resou
 def test_the_consumer_name_is_the_one_every_sdk_keys_its_inbox_on():
     t = AzureServiceBusTransport("billing", AzureServiceBusOptions(connection_string="x"))
     assert t.consumer_name(ContractIdentity.parse("orders.order-submitted:1.0"), False) == "billing.orders.order-submitted"
+    assert t.consumer_name(ContractIdentity.parse("orders.cancel-order:1.0"), True) == "billing.orders.cancel-order._command"
 
 
 def test_a_missing_resource_is_not_sent_and_a_rejection_is_not():
@@ -223,6 +229,20 @@ async def test_a_subscription_whose_rule_could_not_be_created_is_removed_so_the_
 
 async def _done():
     return None
+
+
+async def test_a_time_to_live_becomes_the_message_time_to_live():
+    sent = []
+
+    class Sender:
+        async def send_messages(self, message, timeout=None):
+            sent.append(message)
+
+    t = AzureServiceBusTransport("app", AzureServiceBusOptions(connection_string="x"))
+    t._client, t._started = object(), True
+    t._senders["t:a.b"] = Sender()
+    await t.publish(OutboundTransportMessage(ContractIdentity.parse("a.b:1.0"), b"{}", {"x-message-id": str(uuid.uuid4())}, ttl_seconds=30))
+    assert sent[0].time_to_live.total_seconds() == 30
 
 
 async def test_publishing_before_start_is_not_sent():
@@ -459,6 +479,189 @@ async def test_a_message_that_keeps_failing_is_dead_lettered_with_the_fault_reas
     assert await _dead_letters(topic, "azapp2", wait=3) == []
 
 
+_commands = itertools.count()
+
+
+def next_command() -> str:
+    n = next(_commands)
+    assert n < 8, "the emulator configuration has 8 command queues; add more to conformance/servicebus/emulator-config.json"
+    return f"conf.cmd{n}"
+
+
+def _cmd_bus(app: str, contract: str, handler=None, *, sender: bool = True, attempts: int = 5, inbox=None, **options) -> Messaging:
+    m = Messaging(app, transport=AzureServiceBusTransport(app, _options(**options)), retry_initial_delay=0.0, retry_jitter=False, max_consumer_attempts=attempts,
+                  shutdown_timeout=5.0, inbox=inbox)
+    if sender:
+        m.sends(f"{contract}:1.0", validate=False)
+    if handler is not None:
+        m.handles(f"{contract}:1.0", handler, validate=False)
+    return m
+
+
+async def _raw_queue(queue: str, *, dead_letter: bool = False, wait: float = 10.0) -> list:
+    async with ServiceBusClient.from_connection_string(EMULATOR) as client:
+        async with client.get_queue_receiver(queue, sub_queue="deadletter" if dead_letter else None, max_wait_time=wait) as receiver:
+            messages = await receiver.receive_messages(max_message_count=10, max_wait_time=wait)
+            for message in messages:
+                await receiver.complete_message(message)
+            return messages
+
+
+@emulator
+async def test_a_command_reaches_one_worker_of_the_endpoint_and_is_never_fanned_out_as_an_event():
+    contract = next_command()
+    got: list[tuple[int, str]] = []
+
+    def worker(n):
+        async def handler(ctx):
+            await asyncio.sleep(0.05)
+            got.append((n, ctx.payload["text"]))
+        return handler
+
+    workers = [_cmd_bus("azapp1", contract, worker(n), sender=False) for n in (1, 2, 3)]
+    sender = _cmd_bus("azproducer", contract)
+    for m in (*workers, sender):
+        await m.start()
+    try:
+        for i in range(20):
+            await sender.send(contract, "azapp1", {"text": str(i)}, correlation_id="c-cmd")
+        await _until(lambda: len(got) >= 20)
+        await asyncio.sleep(2)
+    finally:
+        for m in (sender, *workers):
+            await m.stop()
+    assert sorted(t for _, t in got) == sorted(str(i) for i in range(20))        # each command once: competing workers, no duplicates, none lost
+    assert len({n for n, _ in got}) > 1
+
+
+@emulator
+async def test_a_command_keeps_its_identity_headers_and_the_wire_shape_of_the_net_adapter():
+    contract = next_command()
+    queue = command_queue_for("azapp1", contract)
+    sender = _cmd_bus("azproducer", contract)
+    await sender.start()
+    try:
+        # Accepted means the broker holds it, whether or not a worker is running: nothing handles it yet.
+        sent_id = await sender.send(contract, "azapp1", {"text": "wait for me"}, correlation_id="c-7")
+    finally:
+        await sender.stop()
+    async with ServiceBusClient.from_connection_string(EMULATOR) as client:
+        async with client.get_queue_receiver(queue, max_wait_time=10) as receiver:
+            (raw,) = await receiver.receive_messages(max_message_count=1, max_wait_time=10)
+            props = {(k.decode() if isinstance(k, bytes) else k): (v.decode() if isinstance(v, bytes) else v) for k, v in raw.application_properties.items()}
+            body = b"".join(bytes(s) for s in raw.body)
+            await receiver.abandon_message(raw)                                    # put it back: a worker may still take it
+    assert raw.message_id == props["x-message-id"] == str(sent_id) and raw.content_type == "application/json" and raw.correlation_id == "c-7"
+    assert props["x-message-kind"] == "command" and props["x-endpoint"] == "azapp1" and props["x-message-type"] == contract and props["x-source"] == "azproducer"
+
+    got = []
+
+    async def handler(ctx):
+        got.append(ctx)
+
+    worker = _cmd_bus("azapp1", contract, handler, sender=False)
+    await worker.start()
+    try:
+        await _until(lambda: len(got) == 1)                                        # handled later, by a worker that started after the send
+        # A command written the way the .NET transport writes one is handled unchanged.
+        net_id = str(uuid.uuid4())
+        envelope = {**json.loads(body), "messageId": net_id, "source": "dotnet-app", "correlationId": "net-corr"}
+        headers = {**props, "x-message-id": net_id, "x-source": "dotnet-app", "x-correlation-id": "net-corr"}
+        async with ServiceBusClient.from_connection_string(EMULATOR) as client:
+            async with client.get_queue_sender(queue) as raw_sender:
+                await raw_sender.send_messages(ServiceBusMessage(json.dumps(envelope), content_type="application/json", message_id=net_id, correlation_id="net-corr",
+                                                                 application_properties=headers))
+        await _until(lambda: len(got) == 2)
+    finally:
+        await worker.stop()
+    assert str(got[0].message_id) == str(sent_id) and got[0].correlation_id == "c-7" and got[0].payload == {"text": "wait for me"}
+    assert str(got[1].message_id) == net_id and got[1].source == "dotnet-app" and got[1].correlation_id == "net-corr"
+
+
+@emulator
+async def test_a_command_to_a_missing_endpoint_is_reported_unroutable_never_created_and_never_sent_as_an_event():
+    topic = next_topic()                                                          # an EVENT topic with this contract name exists, with a subscriber
+    seen = []
+
+    async def subscriber(ctx):
+        seen.append(ctx)
+
+    listener = _bus("azapp1", topic, subscriber, publish=False)
+    sender = _cmd_bus("azproducer", topic)
+    await listener.start()
+    await sender.start()
+    try:
+        with pytest.raises(EndpointNotFoundError) as ex:
+            await sender.send(topic, "azapp1", {"text": "x"})                    # but no command queue azapp1/<contract>._command
+        assert classify_publish_outcome(ex.value) is PublishOutcome.UNROUTABLE and ex.value.endpoint == "azapp1"
+        with pytest.raises(EndpointNotFoundError):
+            await sender.send(topic, "typo-endpoint", {"text": "x"})
+        await asyncio.sleep(3)
+    finally:
+        await sender.stop()
+        await listener.stop()
+    assert seen == []                                                             # the event subscribers never saw the command
+
+
+@emulator
+async def test_a_command_handler_whose_queue_is_missing_fails_startup_naming_the_queue():
+    contract = "conf.nosuchcommand"
+    worker = _cmd_bus("azapp1", contract, lambda ctx: None, sender=False)
+    with pytest.raises(TransportResourceMissingError) as ex:
+        await worker.start()
+    assert command_queue_for("azapp1", contract) in str(ex.value)
+
+
+@emulator
+async def test_a_duplicate_command_delivery_is_suppressed_by_the_inbox():
+    contract = next_command()
+    runs = []
+
+    async def handler(ctx):
+        runs.append(ctx.payload["text"])
+
+    worker = _cmd_bus("azapp1", contract, handler, sender=False, inbox=InMemoryInboxStore())
+    sender = _cmd_bus("azproducer", contract)
+    await worker.start()
+    await sender.start()
+    try:
+        # The same message id arrives twice (a publisher retry after an unknown outcome, or a redelivery): the broker delivers both, the handler runs once.
+        prepared = sender.prepare_command(contract, "azapp1", {"text": "once"})
+        await sender.transport.publish(prepared)
+        await sender.transport.publish(prepared)
+        await _until(lambda: len(runs) >= 1)
+        await asyncio.sleep(3)
+    finally:
+        await sender.stop()
+        await worker.stop()
+    assert runs == ["once"]
+
+
+@emulator
+async def test_a_failing_command_is_retried_on_the_queue_then_dead_lettered_with_the_fault_reason():
+    contract = next_command()
+    attempts = []
+
+    async def failing(ctx):
+        attempts.append(ctx.headers.get("x-retry-count", "0"))
+        raise RuntimeError("always")
+
+    worker = _cmd_bus("azapp1", contract, failing, sender=False, attempts=3)
+    sender = _cmd_bus("azproducer", contract)
+    await worker.start()
+    await sender.start()
+    try:
+        await sender.send(contract, "azapp1", {"text": "x"})
+        await _until(lambda: len(attempts) == 3)
+        await asyncio.sleep(2)
+    finally:
+        await sender.stop()
+        await worker.stop()
+    assert attempts == ["0", "1", "2"]                                           # copies went back onto the queue, not to anyone else
+    parked = await _raw_queue(command_queue_for("azapp1", contract), dead_letter=True)
+    assert [m.dead_letter_reason for m in parked] == ["fault"]
+
+
 @emulator
 async def test_a_stop_during_a_handler_gives_the_message_back_for_another_worker():
     topic = next_topic()
@@ -544,14 +747,18 @@ async def test_real_namespace_create_if_missing_then_events_flow_and_stay_unalte
     opts = dict(connection_string=REAL, provisioning_mode=TransportProvisioningMode.CREATE_IF_MISSING, use_management_api=True, receive_wait=2.0)
     consumer = Messaging(app, transport=AzureServiceBusTransport(app, AzureServiceBusOptions(**opts)))
     consumer.consumes(f"{topic}:1.0", handler, validate=False)
+    consumer.handles(f"{topic}.cmd:1.0", handler, validate=False)
     producer = Messaging("pyproducer", transport=AzureServiceBusTransport("pyproducer", AzureServiceBusOptions(**opts)))
     producer.publishes(f"{topic}:1.0", validate=False)
+    producer.sends(f"{topic}.cmd:1.0", validate=False)
     admin = ServiceBusAdministrationClient.from_connection_string(REAL)
     try:
         await consumer.start()
         await producer.start()
         await producer.publish(topic, {"text": "real"})
         await _until(lambda: got == ["real"], 60)
+        await producer.send(f"{topic}.cmd", app, {"text": "real-command"})
+        await _until(lambda: got == ["real", "real-command"], 60)
         rules = [r.name async for r in admin.list_rules(topic, app)]
         assert rules == ["polytransit-target"]                        # the default match-everything rule was replaced
         await producer.stop()
@@ -562,4 +769,6 @@ async def test_real_namespace_create_if_missing_then_events_flow_and_stay_unalte
         await consumer.stop()
         with __import__("contextlib").suppress(Exception):
             await admin.delete_topic(topic)
+        with __import__("contextlib").suppress(Exception):
+            await admin.delete_queue(f"{app}/{topic}.cmd._command")
         await admin.close()

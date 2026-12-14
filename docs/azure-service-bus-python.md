@@ -1,9 +1,9 @@
 # Azure Service Bus transport (Python)
 
-Contract-governed **events** over Azure Service Bus topics and subscriptions for the Python SDK (PT-930). It uses the same entity names, message properties and settlement
+Contract-governed **events** over Azure Service Bus topics and subscriptions, and point-to-point **commands** over queues, for the Python SDK (PT-930, PT-931). It uses the same entity names, message properties and settlement
 behaviour as the .NET adapter ([Azure Service Bus (.NET)](azure-service-bus.md), [ADR 016](adr/016-azure-service-bus-events.md)), so a Python producer and a .NET consumer (or the
-reverse, or two Python services) exchange real Service Bus messages. Commands, request/response, registry notifications and native scheduling are **not** supported and fail
-explicitly; the settlement, dead-letter and outbox interoperability work is the next story (PT-932).
+reverse, or two Python services) exchange real Service Bus messages. Request/response, registry notifications and native scheduling are **not** supported and fail
+explicitly; the settlement, dead-letter and outbox interoperability verification is a separate story (PT-932).
 
 The adapter is separately optional: `pip install "polytransit[azure]"` (adds `azure-servicebus`, `azure-identity` and `aiohttp`). `import polytransit` never loads the Azure SDK, so a
 RabbitMQ-only application is unaffected; `import polytransit.azure_servicebus` without the extra raises an `ImportError` that names it.
@@ -39,8 +39,25 @@ RabbitMQ. Messaging options that configure the RabbitMQ adapter (`prefetch`, `qu
 | `x-message-id` | the broker `MessageId` and the application property, so a publisher retry after an unknown outcome is de-duplicated by a topic that has duplicate detection |
 | headers (`x-correlation-id`, `traceparent`, `x-contract-version`, ...) | application properties, delivered unchanged; the correlation id is also the broker `CorrelationId` |
 | body | the canonical envelope JSON, content type `application/json` |
+| command contract `orders.cancel-order` to endpoint `billing` | queue `billing/orders.cancel-order._command` (up to 260 characters; the .NET name) |
+| workers of endpoint `billing` | compete on that queue; a command is never fanned out |
 
 A name that can never be a topic or subscription raises `ValueError` naming it and the rule it breaks (at startup), and a publish of such a contract is *rejected* (`PublishRejectedError`) before anything is sent; it is not a missing resource and is never retried.
+
+## Commands (PT-931)
+
+`m.sends("orders.cancel-order:1.0")` then `await m.send("orders.cancel-order", "billing", payload)` writes to the queue `<endpoint>/<contract>._command`; the application named `billing` consumes it when it
+registers `m.handles(...)`. As in .NET:
+
+* **Who creates the queue.** The *receiving* application, when it starts its handler: `CREATE_IF_MISSING` creates it (Manage), `VERIFY_EXISTING` (default) fails startup naming it
+  (`TransportResourceMissingError`, Listen is enough). A sender needs only **Send** and never creates a queue, so a typo in an endpoint name is an error, not a new queue.
+* **Missing destination.** A send to a queue that does not exist raises `EndpointNotFoundError` (outcome *unroutable*): never dropped, never sent as an event, never created. Other outcomes are as for events.
+* **Accepted is not handled.** `send` returns once Service Bus holds the command, whether or not a worker is running; it waits (up to the queue's time to live) for one. At-least-once: the same message id may
+  arrive twice (a publisher retry after an unknown outcome, a redelivery), so use the [inbox](idempotency.md).
+* **Competition.** Workers of one endpoint share the queue, so each command goes to exactly one of them. Command queues carry no target rule.
+* **Settlement.** The same mapping as events: retry and defer copies go back onto the queue (no target property), `invalid`/`fault` dead-letter on the queue's own dead-letter queue.
+* `ttl_seconds` becomes the message time to live; `persistent=False` has no Service Bus meaning and is ignored (messages are always durable).
+* The inbox consumer key is `<application>.<contract>._command`, as in every SDK.
 
 ## Provisioning and permissions
 
@@ -116,7 +133,8 @@ Invalid settings raise `ValueError` when the transport is constructed, before an
   application with the envelope intact, work sharing across workers, the wire format read and written the way the .NET adapter does, schema validation (a payload that breaks the contract is refused
   before sending; one that arrives anyway is dead-lettered `invalid` and never reaches the handler), missing subscription and topic, retry and dead-letter basics, a stop mid-handler, and a broker pause
   (`POLYTRANSIT_ASB_PAUSE_CMD`/`UNPAUSE_CMD`: unknown outcome, health, recovery). Its entities come from [`conformance/servicebus/emulator-config.json`](../conformance/servicebus/emulator-config.json)
-  (24 topics, subscriptions `azapp1`-`azapp4`); the emulator keeps messages, so restart it (`docker compose -f docker-compose.servicebus.yml down -v`) between local runs. CI runs this in its own job.
+  (24 topics with subscriptions `azapp1`-`azapp4`, and 8 command queues `azapp1/conf.cmd0._command`...); the emulator keeps messages, so restart it (`docker compose -f docker-compose.servicebus.yml down -v`) between local runs. CI runs this in its own job.
+* Commands (emulator): competing workers with every command handled once, a command waiting for a worker that starts later, the .NET queue name and properties read and written, a command to a missing endpoint (unroutable, never created, event subscribers of the same contract name see nothing), a handler whose queue is missing, inbox duplicate suppression, retry then dead-letter.
 * `test_real_namespace_*`: `CREATE_IF_MISSING` against a disposable Standard-tier namespace (`POLYTRANSIT_ASB_REAL_CONNECTION_STRING`, Manage rights): creates the topic and subscription with the target rule,
   events flow, a second start alters nothing, the topic is deleted. Opt-in only ([live cloud](live-cloud.md)); **no real-cloud run is recorded yet**, so the feature matrix keeps Azure
   emulator-verified.
@@ -125,7 +143,7 @@ Invalid settings raise `ValueError` when the transport is constructed, before an
 
 ## Limitations
 
-* Events only. Commands, request/response, registry notifications (`refresh_on_notification`) and native scheduling are refused at declaration (`UnsupportedTransportCapabilityError`).
+* Events and commands only. Request/response, registry notifications (`refresh_on_notification`) and native scheduling are refused (`UnsupportedTransportCapabilityError`).
 * A topic with no subscription accepts and drops a message (no unroutable detection).
 * At-least-once: a crash between scheduling a retry copy and completing the original delivers the message twice, with the same message id.
 * Subscription names are limited to 50 characters, so the application name must be too.

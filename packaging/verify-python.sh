@@ -44,7 +44,7 @@ python3 -m venv "$work/azure-env"
 from polytransit import TransportCapabilities
 from polytransit.azure_servicebus import AzureServiceBusOptions, AzureServiceBusTransport
 t = AzureServiceBusTransport("app", AzureServiceBusOptions(connection_string="Endpoint=sb://x;SharedAccessKeyName=k;SharedAccessKey=v"))
-assert t.provider == "azure-service-bus" and TransportCapabilities.EVENTS in t.capabilities and TransportCapabilities.COMMANDS not in t.capabilities
+assert t.provider == "azure-service-bus" and TransportCapabilities.EVENTS in t.capabilities and TransportCapabilities.COMMANDS in t.capabilities and TransportCapabilities.REQUEST_REPLY not in t.capabilities
 print("python azure extra ok")
 PY
 "$work/clean-env/bin/polytransit-admin" --help > /dev/null && echo "polytransit-admin entry point ok"

@@ -33,10 +33,10 @@ Real-cloud evidence: rabbitmq: **not-applicable**; azure-service-bus: **not-reco
 | Feature | RabbitMQ | Azure Service Bus | AWS SNS/SQS Standard |
 | --- | --- | --- | --- |
 | pubsub | native ([python-pubsub](#evidence-python-pubsub)) | native ([python-azure-events](#evidence-python-azure-events)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
-| commands | native ([python-commands](#evidence-python-commands)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
+| commands | native ([python-commands](#evidence-python-commands)) | native ([python-azure-events](#evidence-python-azure-events)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
 | replies | native ([python-replies](#evidence-python-replies)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
 | validation | native ([python-validation](#evidence-python-validation)) | native ([python-azure-events](#evidence-python-azure-events)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
-| inbox | native ([python-inbox](#evidence-python-inbox)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
+| inbox | native ([python-inbox](#evidence-python-inbox)) | native ([python-azure-events](#evidence-python-azure-events)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
 | outbox | native ([python-outbox](#evidence-python-outbox)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
 | scheduling | gateway ([python-scheduling](#evidence-python-scheduling)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
 | refresh | native ([python-refresh](#evidence-python-refresh)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
@@ -86,7 +86,7 @@ Real-cloud evidence: rabbitmq: **not-applicable**; azure-service-bus: **not-reco
 
 ### Evidence cloud-gaps
 
-TypeScript and Go have no shipped Azure/AWS adapters, and Python has no AWS adapter or Azure commands. Protocol interoperability and a pluggable transport interface do not provide native cloud SDK parity. No successful real-cloud runs are recorded here.
+TypeScript and Go have no shipped Azure/AWS adapters, and Python has no AWS adapter. Protocol interoperability and a pluggable transport interface do not provide native cloud SDK parity. No successful real-cloud runs are recorded here.
 
 Sources: [docs/transports.md](../docs/transports.md), [docs/live-cloud.md](../docs/live-cloud.md).
 
@@ -462,7 +462,7 @@ Tests: [go/admin_test.go](../go/admin_test.go).
 
 ### Evidence python-azure-events
 
-Optional azure extra (polytransit.azure_servicebus): contract-governed events over Service Bus topics and subscriptions with the .NET entity names and wire format, one copy per subscribed application, competing workers per application, schema validation, VERIFY_EXISTING and CREATE_IF_MISSING, publish-outcome classification, health. Tested against the Service Bus emulator in CI; the real-namespace CREATE_IF_MISSING test is gated and no real-cloud run is recorded. Events only: no commands, request/reply, notifications or native scheduling; settlement, dead-letter and outbox interoperability are verified by separate stories (PT-932).
+Optional azure extra (polytransit.azure_servicebus): contract-governed events over Service Bus topics and subscriptions with the .NET entity names and wire format, one copy per subscribed application, competing workers per application, schema validation, VERIFY_EXISTING and CREATE_IF_MISSING, publish-outcome classification, health. Tested against the Service Bus emulator in CI; the real-namespace CREATE_IF_MISSING test is gated and no real-cloud run is recorded. Events and commands (queues, missing endpoint unroutable): no request/reply, notifications or native scheduling; settlement, dead-letter and outbox interoperability are verified by separate stories (PT-932). The core inbox suppresses a duplicate delivery on Azure commands (tested with the in-memory store).
 
 Sources: [python/src/polytransit/azure_servicebus.py](../python/src/polytransit/azure_servicebus.py), [docs/azure-service-bus-python.md](../docs/azure-service-bus-python.md), [docs/azure-service-bus.md](../docs/azure-service-bus.md), [docker-compose.servicebus.yml](../docker-compose.servicebus.yml), [conformance/servicebus/emulator-config.json](../conformance/servicebus/emulator-config.json), [docs/adr/016-azure-service-bus-events.md](../docs/adr/016-azure-service-bus-events.md).
 
