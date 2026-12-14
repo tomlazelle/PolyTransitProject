@@ -80,6 +80,197 @@ CREATE INDEX IF NOT EXISTS polytransit_outbox_sent_idx ON polytransit_outbox (se
 """
 
 
+# The versioned functions every operation below calls (docs/outbox-postgres-functions.sql, ADR 018); a test keeps the two identical.
+FUNCTIONS = r"""-- PolyTransit outbox functions, version 1 (docs/adr/018-outbox-stored-functions.md). Apply AFTER docs/outbox-postgres.sql, as a migration, with a
+-- role that owns (or may use) the polytransit_outbox table and can create functions. Idempotent; the table and its rows are not changed.
+-- Every function is SECURITY DEFINER with a search_path pinned to the schema that holds the table, so a caller needs only EXECUTE and no table privilege. The scope (owner) is an argument: the functions do not authenticate it, exactly as the direct-SQL stores do not.
+-- Names end in _v1 and keep their signature and result forever; an incompatible change is a new _v2 function next to them, so old and new SDK
+-- releases can run side by side against one database. Rows are claimed and fenced as the .NET store does; see the ADR for the deliberate differences.
+BEGIN;
+SELECT pg_advisory_xact_lock(hashtextextended('polytransit_outbox_schema', 0));
+-- Pin the functions to the schema that holds the table (found by name, quoted), not to whatever the installing session happens to list first.
+DO $do$
+DECLARE
+    table_schema text;
+BEGIN
+    SELECT n.nspname INTO table_schema FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.oid = to_regclass('polytransit_outbox');
+    IF table_schema IS NULL THEN
+        RAISE EXCEPTION 'The polytransit_outbox table is not visible on this session''s search_path: apply docs/outbox-postgres.sql first (and install from a session whose search_path lists the table''s schema).';
+    END IF;
+    PERFORM set_config('search_path', quote_ident(table_schema) || ', pg_catalog, pg_temp', true);
+END
+$do$;
+
+-- Writer: store one message in the caller's transaction. Returns 'enqueued' (a row was written), 'duplicate' (an identical retry: same message id, owner
+-- and content, nothing written) or 'conflict' (the id is taken by different content or another owner, nothing written). A result, not an error, so the
+-- caller's transaction stays usable. Writers of one ordering key are serialized until commit (the .NET lock key), so commit order equals seq order.
+CREATE OR REPLACE FUNCTION polytransit_outbox_enqueue_v1(p_owner text, p_message_id uuid, p_contract text, p_endpoint text, p_ordering_key text, p_headers jsonb, p_body text)
+RETURNS text LANGUAGE plpgsql SECURITY DEFINER SET search_path FROM CURRENT AS $fn$
+DECLARE
+    existing polytransit_outbox%ROWTYPE;
+BEGIN
+    IF p_owner IS NULL OR p_message_id IS NULL OR p_contract IS NULL OR p_headers IS NULL OR p_body IS NULL THEN
+        RAISE EXCEPTION 'polytransit_outbox_enqueue_v1: owner, message id, contract, headers and body are required' USING ERRCODE = '22004';
+    END IF;
+    IF p_ordering_key IS NOT NULL THEN
+        PERFORM pg_advisory_xact_lock(hashtextextended(CASE WHEN p_owner = '' THEN p_ordering_key ELSE p_owner || chr(1) || p_ordering_key END, 1));
+    END IF;
+    INSERT INTO polytransit_outbox (message_id, contract, endpoint, ordering_key, headers, body, owner)
+    VALUES (p_message_id, p_contract, p_endpoint, p_ordering_key, p_headers, p_body, p_owner)
+    ON CONFLICT (message_id) DO NOTHING;
+    IF FOUND THEN
+        RETURN 'enqueued';
+    END IF;
+    SELECT * INTO existing FROM polytransit_outbox WHERE message_id = p_message_id;
+    IF FOUND AND existing.owner = p_owner AND existing.contract = p_contract AND existing.endpoint IS NOT DISTINCT FROM p_endpoint
+       AND existing.ordering_key IS NOT DISTINCT FROM p_ordering_key AND existing.body = p_body AND existing.headers = p_headers THEN
+        RETURN 'duplicate';
+    END IF;
+    RETURN 'conflict';
+END
+$fn$;
+
+-- Dispatcher: rows of this owner that used every attempt without a recorded result (a dispatcher crashed or was cancelled holding them, or
+-- max_attempts was lowered) become poison. Returns how many. polytransit_outbox_claim_v1 does this too unless told not to; call this first, then claim with p_reap = false, to learn the count.
+CREATE OR REPLACE FUNCTION polytransit_outbox_reap_v1(p_owner text, p_max_attempts integer)
+RETURNS integer LANGUAGE plpgsql SECURITY DEFINER SET search_path FROM CURRENT AS $fn$
+DECLARE
+    reaped integer;
+BEGIN
+    UPDATE polytransit_outbox SET state = 'failed', failed_at = now(), lease_until = NULL, claim_token = NULL,
+           last_error = COALESCE(last_error || E'\n', '') || 'Abandoned: ' || attempts || ' attempt(s) used (max_attempts ' || p_max_attempts
+                        || ') without a recorded result: a dispatcher crashed or was cancelled, or max_attempts was lowered.'
+     WHERE seq IN (SELECT o.seq FROM polytransit_outbox o
+                    WHERE o.owner = p_owner AND o.state = 'pending' AND o.attempts >= p_max_attempts AND (o.lease_until IS NULL OR o.lease_until < now())
+                    FOR UPDATE SKIP LOCKED);
+    GET DIAGNOSTICS reaped = ROW_COUNT;
+    RETURN reaped;
+END
+$fn$;
+
+-- Dispatcher: claim up to p_batch_size due rows of this owner under a lease (database clock) and the caller's fencing token. Every claim counts as
+-- an attempt. A row of an ordering key waits while an earlier row of that key is not 'sent' (a failed row blocks its key). Abandoned rows are reaped
+-- first, so a crash loop can never leave rows pending forever; pass p_reap = false only after calling polytransit_outbox_reap_v1 yourself (to learn
+-- the count) in the same transaction, which avoids scanning twice.
+CREATE OR REPLACE FUNCTION polytransit_outbox_claim_v1(p_owner text, p_batch_size integer, p_lease interval, p_token text, p_max_attempts integer, p_reap boolean DEFAULT true)
+RETURNS TABLE (seq bigint, message_id uuid, contract text, endpoint text, ordering_key text, headers jsonb, body text, attempts integer, claim_token text)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path FROM CURRENT AS $fn$
+#variable_conflict use_column
+BEGIN
+    IF p_reap THEN
+        PERFORM polytransit_outbox_reap_v1(p_owner, p_max_attempts);
+    END IF;
+    RETURN QUERY
+    WITH due AS (
+        SELECT o.seq FROM polytransit_outbox o
+         WHERE o.owner = p_owner AND o.state = 'pending' AND o.attempts < p_max_attempts AND o.next_attempt_at <= now()
+           AND (o.lease_until IS NULL OR o.lease_until < now())
+           AND (o.ordering_key IS NULL OR NOT EXISTS (
+                SELECT 1 FROM polytransit_outbox p
+                 WHERE p.owner = o.owner AND p.ordering_key = o.ordering_key AND p.seq < o.seq AND p.state <> 'sent'))
+         ORDER BY o.seq LIMIT p_batch_size
+         FOR UPDATE OF o SKIP LOCKED),
+    claimed AS (
+        UPDATE polytransit_outbox o SET attempts = o.attempts + 1, lease_until = now() + p_lease, claim_token = p_token
+          FROM due WHERE o.seq = due.seq
+        RETURNING o.seq, o.message_id, o.contract, o.endpoint, o.ordering_key, o.headers, o.body, o.attempts, o.claim_token)
+    SELECT c.seq, c.message_id, c.contract, c.endpoint, c.ordering_key, c.headers, c.body, c.attempts, c.claim_token FROM claimed c ORDER BY c.seq;
+END
+$fn$;
+
+-- Dispatcher: mark a claimed row sent. False when the claim expired or was replaced (the row is untouched).
+CREATE OR REPLACE FUNCTION polytransit_outbox_complete_v1(p_owner text, p_message_id uuid, p_token text)
+RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path FROM CURRENT AS $fn$
+BEGIN
+    UPDATE polytransit_outbox SET state = 'sent', sent_at = now(), lease_until = NULL, claim_token = NULL, last_error = NULL
+     WHERE owner = p_owner AND message_id = p_message_id AND claim_token = p_token AND state = 'pending' AND lease_until > now();
+    RETURN FOUND;
+END
+$fn$;
+
+-- Dispatcher: record a failed attempt. Returns 'pending' (retry after the backoff delay), 'failed' (poison) or NULL when the claim expired or was
+-- replaced. p_permanent poisons at once. p_not_sent (nothing left the process, e.g. the broker was unreachable) does not count the attempt against
+-- p_max_attempts and delays the retry by a quarter of the row's age, between p_initial_delay (at least 1 s) and p_max_delay. Otherwise the delay is
+-- p_initial_delay * p_factor^(attempts - 1), capped at p_max_delay.
+CREATE OR REPLACE FUNCTION polytransit_outbox_fail_v1(p_owner text, p_message_id uuid, p_token text, p_permanent boolean, p_not_sent boolean,
+        p_max_attempts integer, p_initial_delay double precision, p_max_delay double precision, p_factor double precision, p_error text)
+RETURNS text LANGUAGE plpgsql SECURITY DEFINER SET search_path FROM CURRENT AS $fn$
+DECLARE
+    uncounted boolean := COALESCE(p_not_sent, false) AND NOT COALESCE(p_permanent, false);
+    new_state text;
+BEGIN
+    UPDATE polytransit_outbox SET
+           state = CASE WHEN p_permanent OR (NOT uncounted AND attempts >= p_max_attempts) THEN 'failed' ELSE 'pending' END,
+           failed_at = CASE WHEN p_permanent OR (NOT uncounted AND attempts >= p_max_attempts) THEN now() END,
+           next_attempt_at = now() + make_interval(secs => CASE
+                WHEN uncounted THEN GREATEST(1.0, LEAST(p_max_delay, GREATEST(p_initial_delay, extract(epoch FROM now() - created_at) / 4)))
+                WHEN p_initial_delay = 0 THEN 0
+                ELSE LEAST(p_max_delay, p_initial_delay * power(p_factor, LEAST(GREATEST(attempts - 1, 0), 60))) END),
+           attempts = CASE WHEN uncounted THEN GREATEST(attempts - 1, 0) ELSE attempts END,
+           lease_until = NULL, claim_token = NULL, last_error = left(p_error, 4000)
+     WHERE owner = p_owner AND message_id = p_message_id AND claim_token = p_token AND state = 'pending' AND lease_until > now()
+    RETURNING state INTO new_state;
+    RETURN new_state;
+END
+$fn$;
+
+-- Dispatcher: give a claimed row back at once. p_count_attempt = false for a row never handed to the transport (the attempt is not charged).
+CREATE OR REPLACE FUNCTION polytransit_outbox_release_v1(p_owner text, p_message_id uuid, p_token text, p_count_attempt boolean)
+RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path FROM CURRENT AS $fn$
+BEGIN
+    UPDATE polytransit_outbox SET lease_until = NULL, claim_token = NULL, next_attempt_at = now(),
+           attempts = CASE WHEN p_count_attempt THEN attempts ELSE GREATEST(attempts - 1, 0) END
+     WHERE owner = p_owner AND message_id = p_message_id AND claim_token = p_token AND state = 'pending';
+    RETURN FOUND;
+END
+$fn$;
+
+-- Dispatcher: delete this owner's rows sent more than p_retention ago. Returns how many.
+CREATE OR REPLACE FUNCTION polytransit_outbox_purge_v1(p_owner text, p_retention interval)
+RETURNS integer LANGUAGE plpgsql SECURITY DEFINER SET search_path FROM CURRENT AS $fn$
+DECLARE
+    purged integer;
+BEGIN
+    DELETE FROM polytransit_outbox WHERE owner = p_owner AND state = 'sent' AND sent_at < now() - p_retention;
+    GET DIAGNOSTICS purged = ROW_COUNT;
+    RETURN purged;
+END
+$fn$;
+
+-- Diagnostics: this owner's poison rows, oldest failure first.
+CREATE OR REPLACE FUNCTION polytransit_outbox_failed_v1(p_owner text, p_limit integer)
+RETURNS TABLE (message_id uuid, contract text, endpoint text, attempts integer, last_error text)
+LANGUAGE sql SECURITY DEFINER SET search_path FROM CURRENT AS $fn$
+    SELECT o.message_id, o.contract, o.endpoint, o.attempts, o.last_error FROM polytransit_outbox o
+     WHERE o.owner = p_owner AND o.state = 'failed' ORDER BY o.failed_at, o.seq LIMIT p_limit
+$fn$;
+
+-- Diagnostics: this owner's rows per state (the backlog and poison gauges).
+CREATE OR REPLACE FUNCTION polytransit_outbox_counts_v1(p_owner text)
+RETURNS TABLE (state text, total bigint)
+LANGUAGE sql SECURITY DEFINER SET search_path FROM CURRENT AS $fn$
+    SELECT o.state, count(*) FROM polytransit_outbox o WHERE o.owner = p_owner GROUP BY o.state
+$fn$;
+
+-- Nobody but the owner may call them until you grant it. Example grants (roles are yours to name):
+--   GRANT EXECUTE ON FUNCTION polytransit_outbox_enqueue_v1(text, uuid, text, text, text, jsonb, text) TO app_writer;
+--   GRANT EXECUTE ON FUNCTION polytransit_outbox_reap_v1(text, integer), polytransit_outbox_claim_v1(text, integer, interval, text, integer, boolean),
+--         polytransit_outbox_complete_v1(text, uuid, text), polytransit_outbox_fail_v1(text, uuid, text, boolean, boolean, integer, double precision, double precision, double precision, text),
+--         polytransit_outbox_release_v1(text, uuid, text, boolean), polytransit_outbox_purge_v1(text, interval),
+--         polytransit_outbox_failed_v1(text, integer), polytransit_outbox_counts_v1(text) TO app_dispatcher;
+REVOKE ALL ON FUNCTION polytransit_outbox_enqueue_v1(text, uuid, text, text, text, jsonb, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION polytransit_outbox_reap_v1(text, integer) FROM PUBLIC;
+REVOKE ALL ON FUNCTION polytransit_outbox_claim_v1(text, integer, interval, text, integer, boolean) FROM PUBLIC;
+REVOKE ALL ON FUNCTION polytransit_outbox_complete_v1(text, uuid, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION polytransit_outbox_fail_v1(text, uuid, text, boolean, boolean, integer, double precision, double precision, double precision, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION polytransit_outbox_release_v1(text, uuid, text, boolean) FROM PUBLIC;
+REVOKE ALL ON FUNCTION polytransit_outbox_purge_v1(text, interval) FROM PUBLIC;
+REVOKE ALL ON FUNCTION polytransit_outbox_failed_v1(text, integer) FROM PUBLIC;
+REVOKE ALL ON FUNCTION polytransit_outbox_counts_v1(text) FROM PUBLIC;
+COMMIT;
+"""
+
+
 # -- errors ----------------------------------------------------------------------------------------------------------------
 class OutboxError(PolyTransitError):
     """Base class of outbox failures."""
@@ -120,9 +311,12 @@ def _schema_guard() -> Iterator[None]:
         raise RuntimeError("The PostgreSQL outbox needs asyncpg: pip install polytransit[postgres]") from ex
     try:
         yield
+    except asyncpg.UndefinedFunctionError as ex:
+        raise OutboxSchemaError("The outbox functions are not installed (or are an older version than this SDK needs). Apply "
+                                "docs/outbox-postgres-functions.sql as a migration, or call PostgresOutboxStore.create_schema().") from ex
     except asyncpg.UndefinedTableError as ex:
         raise OutboxSchemaError(f"The outbox table '{TABLE}' does not exist. Call PostgresOutboxStore.create_schema() once, or apply "
-                                "docs/outbox-postgres.sql as a migration.") from ex
+                                "docs/outbox-postgres.sql and docs/outbox-postgres-functions.sql as migrations.") from ex
 
 
 # -- records ---------------------------------------------------------------------------------------------------------------
@@ -196,13 +390,7 @@ class OutboxOptions:
 
 
 # -- writer ----------------------------------------------------------------------------------------------------------------
-_INSERT = f"""
-INSERT INTO {TABLE} (owner, message_id, contract, endpoint, headers, body)
-VALUES ($1, $2, $3, $4, $5::jsonb, $6)
-ON CONFLICT (message_id) DO NOTHING
-RETURNING seq
-"""
-_EXISTING = f"SELECT contract, endpoint, headers::text, body, owner FROM {TABLE} WHERE message_id = $1"
+_ENQUEUE = "SELECT polytransit_outbox_enqueue_v1($1, $2, $3, $4, $5, $6::jsonb, $7)"
 
 
 class PostgresOutboxWriter:
@@ -237,12 +425,10 @@ class PostgresOutboxWriter:
         message_id = uuid.UUID(message.message_id)
         contract, headers, body = message.contract.name, json.dumps(message.headers, ensure_ascii=False), message.body.decode("utf-8")
         with _schema_guard():
-            row = await connection.fetchrow(_INSERT, self.scope, message_id, contract, message.endpoint, headers, body)
-            if row is not None:
-                return True
-            existing = await connection.fetchrow(_EXISTING, message_id)
-        if existing is not None and existing[4] == self.scope and existing[0] == contract and existing[1] == message.endpoint and existing[3] == body \
-                and json.loads(existing[2]) == message.headers:
+            result = await connection.fetchval(_ENQUEUE, self.scope, message_id, contract, message.endpoint, None, headers, body)
+        if result == "enqueued":
+            return True
+        if result == "duplicate":
             return False
         raise OutboxMessageConflictError(f"Message id {message_id} is already in the outbox with different content or in another scope (or its row is "
                                          "not visible to this transaction). Message ids are unique across the whole table and a message is immutable "
@@ -282,52 +468,14 @@ class PostgresOutboxWriter:
 
 
 # -- store -----------------------------------------------------------------------------------------------------------------
-_COLUMNS_O = "o.seq, o.message_id::text, o.contract, o.endpoint, o.headers::text, o.body, o.attempts, o.claim_token"
-
-_POISON_EXHAUSTED = f"""
-UPDATE {TABLE} SET state = 'failed', failed_at = now(), lease_until = NULL, claim_token = NULL,
-       last_error = COALESCE(last_error || E'\\n', '') || 'Abandoned: ' || attempts || ' attempt(s) used (max_attempts ' || $2 || ') without a recorded result: a dispatcher crashed or was cancelled, or max_attempts was lowered.'
- WHERE seq IN (SELECT seq FROM {TABLE}
-                WHERE owner = $1 AND state = 'pending' AND attempts >= $2 AND (lease_until IS NULL OR lease_until < now())
-                FOR UPDATE SKIP LOCKED)
-"""
-_CLAIM = f"""
-WITH due AS (
-    SELECT o.seq FROM {TABLE} o
-     WHERE o.owner = $1 AND o.state = 'pending' AND o.attempts < $5 AND o.next_attempt_at <= now() AND (o.lease_until IS NULL OR o.lease_until < now())
-       AND (o.ordering_key IS NULL OR NOT EXISTS (
-            SELECT 1 FROM {TABLE} p
-             WHERE p.owner = o.owner AND p.ordering_key = o.ordering_key AND p.seq < o.seq AND p.state <> 'sent'))
-     ORDER BY o.seq LIMIT $2
-     FOR UPDATE OF o SKIP LOCKED)
-UPDATE {TABLE} o SET attempts = o.attempts + 1, lease_until = now() + $3::interval, claim_token = $4
-  FROM due WHERE o.seq = due.seq
-RETURNING {_COLUMNS_O}
-"""
-_COMPLETE = f"""
-UPDATE {TABLE} SET state = 'sent', sent_at = now(), lease_until = NULL, claim_token = NULL, last_error = NULL
- WHERE owner = $1 AND message_id = $2 AND claim_token = $3 AND state = 'pending' AND lease_until > now()
-RETURNING 1
-"""
-_FAIL = f"""
-UPDATE {TABLE} SET
-       state = CASE WHEN $4 OR (NOT $10 AND attempts >= $5) THEN 'failed' ELSE 'pending' END,
-       failed_at = CASE WHEN $4 OR (NOT $10 AND attempts >= $5) THEN now() END,
-       next_attempt_at = now() + make_interval(secs => CASE
-            WHEN $10 THEN GREATEST(1.0, LEAST($7::float8, GREATEST($6::float8, extract(epoch FROM now() - created_at) / 4)))
-            WHEN $6::float8 = 0 THEN 0
-            ELSE LEAST($7::float8, $6::float8 * power($8::float8, LEAST(GREATEST(attempts - 1, 0), 60))) END),
-       attempts = CASE WHEN $10 THEN GREATEST(attempts - 1, 0) ELSE attempts END,
-       lease_until = NULL, claim_token = NULL, last_error = $9
- WHERE owner = $1 AND message_id = $2 AND claim_token = $3 AND state = 'pending' AND lease_until > now()
-RETURNING state
-"""
-_RELEASE = f"""
-UPDATE {TABLE} SET lease_until = NULL, claim_token = NULL, next_attempt_at = now(),
-       attempts = CASE WHEN $4 THEN attempts ELSE GREATEST(attempts - 1, 0) END
- WHERE owner = $1 AND message_id = $2 AND claim_token = $3 AND state = 'pending'
-"""
-_PURGE = f"DELETE FROM {TABLE} WHERE owner = $1 AND state = 'sent' AND sent_at < now() - $2::interval"
+_REAP = "SELECT polytransit_outbox_reap_v1($1, $2)"
+_CLAIM = "SELECT seq, message_id::text, contract, endpoint, headers::text, body, attempts, claim_token FROM polytransit_outbox_claim_v1($1, $2, $3::interval, $4, $5, false)"
+_COMPLETE = "SELECT polytransit_outbox_complete_v1($1, $2, $3)"
+_FAIL = "SELECT polytransit_outbox_fail_v1($1, $2, $3, $4, $5, $6, $7::float8, $8::float8, $9::float8, $10)"
+_RELEASE = "SELECT polytransit_outbox_release_v1($1, $2, $3, $4)"
+_PURGE = "SELECT polytransit_outbox_purge_v1($1, $2::interval)"
+_FAILED = "SELECT message_id::text, contract, endpoint, attempts, last_error FROM polytransit_outbox_failed_v1($1, $2)"
+_COUNTS = "SELECT state, total FROM polytransit_outbox_counts_v1($1)"
 
 
 class PostgresOutboxStore:
@@ -364,7 +512,9 @@ class PostgresOutboxStore:
     async def create_schema(self) -> None:
         """Create the outbox table and indexes if missing (idempotent, serialized by an advisory lock). In production prefer applying
         ``docs/outbox-postgres.sql`` as a migration, so the application role needs no DDL rights."""
-        await (await self._get_pool()).execute(SCHEMA)
+        pool = await self._get_pool()
+        await pool.execute(SCHEMA)
+        await pool.execute(FUNCTIONS)
 
     async def claim(self, batch_size: int, lease: timedelta, max_attempts: int) -> list[OutboxRecord]:
         """Claim up to ``batch_size`` due rows under ``lease``; every claim counts as an attempt. Rows that already used ``max_attempts``
@@ -377,9 +527,8 @@ class PostgresOutboxStore:
         token = uuid.uuid4().hex
         with _schema_guard():
             async with pool.acquire() as conn, conn.transaction():
-                tag = await conn.execute(_POISON_EXHAUSTED, self.scope, max_attempts)
+                abandoned = await conn.fetchval(_REAP, self.scope, max_attempts)
                 rows = await conn.fetch(_CLAIM, self.scope, batch_size, lease, token, max_attempts)
-        abandoned = int(tag.rsplit(" ", 1)[-1])
         if abandoned:
             self.abandoned += abandoned
             log.error("Outbox '%s': %d message(s) used all %d attempts without a recorded result (a dispatcher crashed or was cancelled while "
@@ -390,16 +539,15 @@ class PostgresOutboxStore:
         """Mark the row sent. ``False`` when the claim expired or was replaced (the row is untouched and will be published again)."""
         pool = await self._get_pool()
         with _schema_guard():
-            return await pool.fetchrow(_COMPLETE, self.scope, uuid.UUID(record.message_id), record.claim_token) is not None
+            return bool(await pool.fetchval(_COMPLETE, self.scope, uuid.UUID(record.message_id), record.claim_token))
 
     async def fail(self, record: OutboxRecord, error: str, options: OutboxOptions, *, permanent: bool = False, not_sent: bool = False) -> FailOutcome:
         """Record a failed attempt: retry after the backoff delay, or poison when attempts are exhausted or ``permanent``. ``not_sent``: nothing
         left this process (the broker was unreachable), so the attempt is not charged against ``max_attempts``; the delay grows with the row's age (no extra column: the table is shared with .NET)."""
         pool = await self._get_pool()
         with _schema_guard():
-            state = await pool.fetchval(_FAIL, self.scope, uuid.UUID(record.message_id), record.claim_token, permanent and not not_sent,
-                                        options.max_attempts, options.retry_initial_delay, options.retry_max_delay, options.retry_backoff_factor,
-                                        error[:4000], not_sent and not permanent)
+            state = await pool.fetchval(_FAIL, self.scope, uuid.UUID(record.message_id), record.claim_token, permanent, not_sent,
+                                        options.max_attempts, options.retry_initial_delay, options.retry_max_delay, options.retry_backoff_factor, error)
         return FailOutcome.LOST if state is None else FailOutcome.POISON if state == "failed" else FailOutcome.RETRY
 
     async def release(self, records: list[OutboxRecord], *, count_attempt: bool) -> None:
@@ -416,21 +564,19 @@ class PostgresOutboxStore:
         """Delete this scope's rows sent more than ``retention`` ago."""
         pool = await self._get_pool()
         with _schema_guard():
-            tag = await pool.execute(_PURGE, self.scope, retention)
-        return int(tag.rsplit(" ", 1)[-1])
+            return await pool.fetchval(_PURGE, self.scope, retention)
 
     async def list_failed(self, limit: int = 100) -> list[FailedMessage]:
         pool = await self._get_pool()
         with _schema_guard():
-            rows = await pool.fetch(f"SELECT message_id::text, contract, endpoint, attempts, last_error FROM {TABLE} "
-                                    "WHERE owner = $1 AND state = 'failed' ORDER BY failed_at, seq LIMIT $2", self.scope, limit)
+            rows = await pool.fetch(_FAILED, self.scope, limit)
         return [FailedMessage(*r) for r in rows]
 
     async def counts(self) -> dict[str, int]:
         """Rows per state for this scope (``pending``, ``sent``, ``failed``): the backlog and poison gauges."""
         pool = await self._get_pool()
         with _schema_guard():
-            rows = await pool.fetch(f"SELECT state, count(*) FROM {TABLE} WHERE owner = $1 GROUP BY state", self.scope)
+            rows = await pool.fetch(_COUNTS, self.scope)
         counts = {"pending": 0, "sent": 0, "failed": 0}
         counts.update({r[0]: r[1] for r in rows})
         return counts
@@ -651,7 +797,7 @@ class OutboxDispatcher:
 
 
 __all__ = [
-    "TABLE", "SCHEMA", "OutboxError", "OutboxTransactionRequiredError", "OutboxMessageConflictError", "OutboxContractNotValidatedError", "OutboxSchemaError",
+    "TABLE", "SCHEMA", "FUNCTIONS", "OutboxError", "OutboxTransactionRequiredError", "OutboxMessageConflictError", "OutboxContractNotValidatedError", "OutboxSchemaError",
     "OutboxRecord", "FailedMessage", "FailOutcome", "OutboxOptions", "PostgresOutboxWriter", "PostgresOutboxStore", "DispatchResult",
     "DispatcherStats", "OutboxDispatcher",
 ]
