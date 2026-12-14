@@ -104,7 +104,7 @@ jobs:
       - name: Start the Service Bus emulator
         run: |
           docker compose -f docker-compose.servicebus.yml up -d --wait
-          for i in $(seq 1 60); do
+          for _ in $(seq 1 60); do
             logs="$(docker compose -f docker-compose.servicebus.yml logs servicebus 2>&1)"   # captured first: grep -q would SIGPIPE the writer under pipefail
             if grep -q "Emulator Service is Successfully Up" <<<"$logs"; then exit 0; fi
             sleep 5
