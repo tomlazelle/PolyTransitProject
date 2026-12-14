@@ -134,16 +134,16 @@ Rules:
 
 Every operation the Python writer and store perform is a call to a versioned PostgreSQL function, installed by [outbox-postgres-functions.sql](outbox-postgres-functions.sql)
 after the table script (`create_schema()` applies both; a test keeps the embedded copy identical to the file). The functions are described in [ADR 018](adr/018-outbox-stored-functions.md):
-enqueue, claim, complete, fail, release, purge, plus `reap` (abandoned rows), `failed` and `counts`. The table is unchanged, so a .NET service that still writes and claims with direct SQL
-keeps working on the same rows (the cross-SDK tests run exactly that).
+enqueue, claim, complete, fail, release, purge, plus `reap` (abandoned rows), `failed` and `counts`. The table is unchanged, so an older .NET release that still writes and claims with direct SQL
+keeps working on the same rows (an older .NET release that still writes direct SQL does too; the cross-SDK tests ran exactly that).
 
 - **Permissions shrink to `EXECUTE`.** The functions are `SECURITY DEFINER`. The writer role needs only `EXECUTE` on `polytransit_outbox_enqueue_v1` (no table, sequence or schema privilege);
   the worker role needs only `EXECUTE` on the dispatcher functions (grants are listed at the end of the script). This replaces the earlier `SELECT, INSERT` / `SELECT, UPDATE, DELETE` table grants.
 - **Scope is not a permission.** A role with `EXECUTE` can use any scope: it can enqueue rows another service's worker will publish and can probe for message ids. `EXECUTE`-only grants remove table access, not cross-scope access.
 - **Install first.** A database without the functions raises `OutboxSchemaError` naming the script. Apply it once per database; re-applying is harmless.
 - **A conflict is a result.** Enqueue reports a taken message id as a result (`OutboxMessageConflictError` in Python), not a database error, so the caller's transaction is not aborted by it.
-- Python is the first SDK on the functions. The .NET store, TypeScript and Go still carry their own SQL until they move over; the failure-accounting rule (a not-sent outcome is not charged
-  against `max_attempts`) is the functions' rule and so becomes .NET's when it moves. One edge of that rule changed: `fail(permanent=True, not_sent=True)` now poisons at once (it used to count as an ordinary failure); the dispatcher never passes both.
+- Python and the .NET PostgreSQL store both call the functions; TypeScript and Go still carry their own SQL until they move over. The failure-accounting rule (a not-sent outcome is not charged
+  against `max_attempts`) is the functions' rule and Python uses it; the .NET dispatcher decides retry versus poison for every storage provider and has not adopted it yet. One edge of that rule changed: `fail(permanent=True, not_sent=True)` now poisons at once (it used to count as an ordinary failure); the dispatcher never passes both.
 
 ## Tests
 

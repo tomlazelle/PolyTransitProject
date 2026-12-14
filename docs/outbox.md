@@ -72,7 +72,7 @@ what the consumer [inbox](idempotency.md) (deduplication by `messageId`) is for;
 | Backlog | `SELECT count(*), min(created_at) FROM polytransit_outbox WHERE state = 'pending'` |
 | Retention | Sent rows are deleted after `Retention` (7 days) by the dispatcher, checked every `PurgeInterval` (1 hour) |
 
-The schema is [outbox-postgres.sql](outbox-postgres.sql) (also created by the library unless you pass `createSchema: false`). The database clock decides leases and
+The schema is [outbox-postgres.sql](outbox-postgres.sql) and the functions are [outbox-postgres-functions.sql](outbox-postgres-functions.sql) (both also created by the library unless you pass `createSchema: false`). A message id that is already stored (even an identical retry) throws `OutboxDuplicateMessageException`. The database clock decides leases and
 due times, so application hosts need no synchronised clocks.
 
 Choose `Lease` well above the broker confirm timeout: a publish that outlives its lease can be published twice. Options are validated at startup (`MaxAttempts` ≥ 1, `Lease` > 0, `BatchSize` ≥ 1). Concurrent first-use schema creation is serialized with an advisory lock; production deployments should still run the SQL as a migration and pass `createSchema: false`. The table grows while the broker is down.
@@ -108,8 +108,9 @@ existing applications and there is no removal date.
 **Schema and migrations.** By default the library creates (and upgrades) `polytransit_outbox` on first use. In production, disable that and own the schema:
 
 1. Apply [outbox-postgres.sql](outbox-postgres.sql) with your migration tool before deploying (it is idempotent: `CREATE ... IF NOT EXISTS`, and a guarded upgrade that adds the `owner` column and `owner`-leading indexes to a table created by an older version).
-2. Register with `createSchema: false`. The application role then needs only `SELECT, INSERT, UPDATE, DELETE` on the table, not DDL rights.
-3. The `owner` column is the outbox scope ([ADR 014](adr/014-outbox-storage-providers.md)). Existing rows belong to the default scope (`''`).
+2. Keep the dispatcher `Lease` well above your longest publish: a result needs a live lease (the functions' fencing rule), so a publish that outlives it is published again rather than recorded as sent. Apply [outbox-postgres-functions.sql](outbox-postgres-functions.sql) after it (idempotent too). Since PT-954 the PostgreSQL store does every operation through these versioned functions ([ADR 018](adr/018-outbox-stored-functions.md)), the same ones the Python outbox calls, so the claim, ordering and fencing rules exist once. A database without them gives an `InvalidOperationException` naming the script.
+3. Register with `createSchema: false`. The application role then needs only `EXECUTE` on `polytransit_outbox_enqueue_v1` and the worker role only `EXECUTE` on the dispatcher functions, no table privileges and no DDL rights. Granting `EXECUTE` does not isolate scopes: the owner scope is an argument and is not authenticated.
+4. The `owner` column is the outbox scope ([ADR 014](adr/014-outbox-storage-providers.md)). Existing rows belong to the default scope (`''`).
 
 **Data source.** The outbox keeps its own data source registration, so an `NpgsqlDataSource` the application registered elsewhere is never substituted for the one you pass here.
 
@@ -164,7 +165,7 @@ publisher confirms are the core dispatcher's, unchanged. There is deliberately *
 * **Graceful shutdown:** on stop the dispatcher finishes or releases its batch. Rows not yet handed to the transport are released without counting an attempt; a publish in flight keeps its attempt counted and is published again by the next claim.
 * **Health:** `AddOutboxDispatcherCheck()` is unhealthy when the last dispatch round could not reach the database, or no round has finished for a long time while messaging is ready. It is healthy before the first round. Use it for readiness with `AddMessaging()` (the sample exposes `/health/live` and `/health/ready`).
 * **Metrics** (meter `PolyTransit.Outbox`, tag `scope`): `polytransit.outbox.published`, `.retried`, `.poisoned`, `.claims_lost`, `.round_errors`. Backlog is a query (`SELECT count(*), min(created_at) FROM polytransit_outbox WHERE owner = '<scope>' AND state = 'pending'`); alert on a growing backlog, a rising `.poisoned`, and `.round_errors`.
-* **Credentials:** use separate ones. The application's database role needs `INSERT` on the outbox table (plus its business tables); the worker's needs `SELECT, UPDATE, DELETE` on it and **no DDL** (run `outbox-postgres.sql` as a migration and use `createSchema: false`). The worker holds the broker credential for publishing. A `WriterOnly` application still starts the messaging runtime (it validates messages against their contracts and the sample configures a transport), so it needs the contract registry settings, but it never publishes through the broker.
+* **Credentials:** use separate ones. For PostgreSQL the application's database role needs only `EXECUTE` on `polytransit_outbox_enqueue_v1` (plus its business tables) and the worker's only `EXECUTE` on the dispatcher functions and **no DDL** (run `outbox-postgres.sql` and `outbox-postgres-functions.sql` as migrations and use `createSchema: false`); the other stores need `INSERT` for the application and `SELECT, UPDATE, DELETE` for the worker. The worker holds the broker credential for publishing. A `WriterOnly` application still starts the messaging runtime (it validates messages against their contracts and the sample configures a transport), so it needs the contract registry settings, but it never publishes through the broker.
 * **Failure behaviour:** a broker outage does not touch the application's transactions; rows wait and are published when it returns. A worker restart or absence only delays delivery. Rolled-back transactions leave no row, so nothing is ever published for them.
 
 ## SQL Server provider (PT-713)

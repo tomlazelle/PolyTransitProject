@@ -23,6 +23,7 @@ import enum
 import json
 import logging
 import random
+import re
 import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass, field
@@ -81,11 +82,13 @@ CREATE INDEX IF NOT EXISTS polytransit_outbox_sent_idx ON polytransit_outbox (se
 
 
 # The versioned functions every operation below calls (docs/outbox-postgres-functions.sql, ADR 018); a test keeps the two identical.
-FUNCTIONS = r"""-- PolyTransit outbox functions, version 1 (docs/adr/018-outbox-stored-functions.md). Apply AFTER docs/outbox-postgres.sql, as a migration, with a
+FUNCTIONS = r"""-- revision: 2
+-- PolyTransit outbox functions, version 1 (docs/adr/018-outbox-stored-functions.md). Apply AFTER docs/outbox-postgres.sql, as a migration, with a
 -- role that owns (or may use) the polytransit_outbox table and can create functions. Idempotent; the table and its rows are not changed.
 -- Every function is SECURITY DEFINER with a search_path pinned to the schema that holds the table, so a caller needs only EXECUTE and no table privilege. The scope (owner) is an argument: the functions do not authenticate it, exactly as the direct-SQL stores do not.
 -- Names end in _v1 and keep their signature and result forever; an incompatible change is a new _v2 function next to them, so old and new SDK
--- releases can run side by side against one database. Rows are claimed and fenced as the .NET store does; see the ADR for the deliberate differences.
+-- releases can run side by side against one database. The revision above (also stored as a comment on the enqueue function) counts bodies and additions within
+-- v1: an SDK that installs the functions itself does so only when the installed revision is older than its own, so an older build never overwrites a newer one. Rows are claimed and fenced as the .NET store does; see the ADR for the deliberate differences.
 BEGIN;
 SELECT pg_advisory_xact_lock(hashtextextended('polytransit_outbox_schema', 0));
 -- Pin the functions to the schema that holds the table (found by name, quoted), not to whatever the installing session happens to list first.
@@ -122,7 +125,11 @@ BEGIN
         RETURN 'enqueued';
     END IF;
     SELECT * INTO existing FROM polytransit_outbox WHERE message_id = p_message_id;
-    IF FOUND AND existing.owner = p_owner AND existing.contract = p_contract AND existing.endpoint IS NOT DISTINCT FROM p_endpoint
+    IF NOT FOUND THEN
+        -- The id is taken by a row committed after this transaction's snapshot (REPEATABLE READ or SERIALIZABLE): not a conflict we can judge, so retry the transaction.
+        RAISE EXCEPTION 'outbox message % exists but is not visible to this transaction; retry the transaction', p_message_id USING ERRCODE = '40001';
+    END IF;
+    IF existing.owner = p_owner AND existing.contract = p_contract AND existing.endpoint IS NOT DISTINCT FROM p_endpoint
        AND existing.ordering_key IS NOT DISTINCT FROM p_ordering_key AND existing.body = p_body AND existing.headers = p_headers THEN
         RETURN 'duplicate';
     END IF;
@@ -252,12 +259,32 @@ LANGUAGE sql SECURITY DEFINER SET search_path FROM CURRENT AS $fn$
     SELECT o.state, count(*) FROM polytransit_outbox o WHERE o.owner = p_owner GROUP BY o.state
 $fn$;
 
+-- Operator: return one of this owner's poison rows to pending with its attempts reset. False when there is no such failed row.
+CREATE OR REPLACE FUNCTION polytransit_outbox_requeue_failed_v1(p_owner text, p_message_id uuid)
+RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path FROM CURRENT AS $fn$
+BEGIN
+    UPDATE polytransit_outbox SET state = 'pending', attempts = 0, next_attempt_at = now(), failed_at = NULL, last_error = NULL
+     WHERE owner = p_owner AND message_id = p_message_id AND state = 'failed';
+    RETURN FOUND;
+END
+$fn$;
+
+-- Operator: delete one of this owner's poison rows (which also unblocks its ordering key). False when there is no such failed row.
+CREATE OR REPLACE FUNCTION polytransit_outbox_discard_failed_v1(p_owner text, p_message_id uuid)
+RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path FROM CURRENT AS $fn$
+BEGIN
+    DELETE FROM polytransit_outbox WHERE owner = p_owner AND message_id = p_message_id AND state = 'failed';
+    RETURN FOUND;
+END
+$fn$;
+
 -- Nobody but the owner may call them until you grant it. Example grants (roles are yours to name):
 --   GRANT EXECUTE ON FUNCTION polytransit_outbox_enqueue_v1(text, uuid, text, text, text, jsonb, text) TO app_writer;
 --   GRANT EXECUTE ON FUNCTION polytransit_outbox_reap_v1(text, integer), polytransit_outbox_claim_v1(text, integer, interval, text, integer, boolean),
 --         polytransit_outbox_complete_v1(text, uuid, text), polytransit_outbox_fail_v1(text, uuid, text, boolean, boolean, integer, double precision, double precision, double precision, text),
 --         polytransit_outbox_release_v1(text, uuid, text, boolean), polytransit_outbox_purge_v1(text, interval),
---         polytransit_outbox_failed_v1(text, integer), polytransit_outbox_counts_v1(text) TO app_dispatcher;
+--         polytransit_outbox_failed_v1(text, integer), polytransit_outbox_counts_v1(text),
+--         polytransit_outbox_requeue_failed_v1(text, uuid), polytransit_outbox_discard_failed_v1(text, uuid) TO app_dispatcher;
 REVOKE ALL ON FUNCTION polytransit_outbox_enqueue_v1(text, uuid, text, text, text, jsonb, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION polytransit_outbox_reap_v1(text, integer) FROM PUBLIC;
 REVOKE ALL ON FUNCTION polytransit_outbox_claim_v1(text, integer, interval, text, integer, boolean) FROM PUBLIC;
@@ -267,8 +294,13 @@ REVOKE ALL ON FUNCTION polytransit_outbox_release_v1(text, uuid, text, boolean) 
 REVOKE ALL ON FUNCTION polytransit_outbox_purge_v1(text, interval) FROM PUBLIC;
 REVOKE ALL ON FUNCTION polytransit_outbox_failed_v1(text, integer) FROM PUBLIC;
 REVOKE ALL ON FUNCTION polytransit_outbox_counts_v1(text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION polytransit_outbox_requeue_failed_v1(text, uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION polytransit_outbox_discard_failed_v1(text, uuid) FROM PUBLIC;
+COMMENT ON FUNCTION polytransit_outbox_enqueue_v1(text, uuid, text, text, text, jsonb, text) IS 'polytransit outbox functions revision 2';
 COMMIT;
 """
+
+FUNCTIONS_REVISION = int(re.search(r"^-- revision: (\d+)$", FUNCTIONS, re.MULTILINE).group(1))
 
 
 # -- errors ----------------------------------------------------------------------------------------------------------------
@@ -511,10 +543,13 @@ class PostgresOutboxStore:
 
     async def create_schema(self) -> None:
         """Create the outbox table and indexes if missing (idempotent, serialized by an advisory lock). In production prefer applying
-        ``docs/outbox-postgres.sql`` as a migration, so the application role needs no DDL rights."""
+        ``docs/outbox-postgres.sql`` and ``docs/outbox-postgres-functions.sql`` as migrations, so the application role needs no DDL rights. The functions are installed only when missing or older than this build's revision."""
         pool = await self._get_pool()
         await pool.execute(SCHEMA)
-        await pool.execute(FUNCTIONS)
+        comment = await pool.fetchval("SELECT obj_description(to_regprocedure('polytransit_outbox_enqueue_v1(text, uuid, text, text, text, jsonb, text)'), 'pg_proc')")
+        installed = re.search(r"revision (\d+)", comment or "")
+        if installed is None or int(installed.group(1)) < FUNCTIONS_REVISION:   # never overwrite functions a newer build installed
+            await pool.execute(FUNCTIONS)
 
     async def claim(self, batch_size: int, lease: timedelta, max_attempts: int) -> list[OutboxRecord]:
         """Claim up to ``batch_size`` due rows under ``lease``; every claim counts as an attempt. Rows that already used ``max_attempts``
@@ -797,7 +832,7 @@ class OutboxDispatcher:
 
 
 __all__ = [
-    "TABLE", "SCHEMA", "FUNCTIONS", "OutboxError", "OutboxTransactionRequiredError", "OutboxMessageConflictError", "OutboxContractNotValidatedError", "OutboxSchemaError",
+    "TABLE", "SCHEMA", "FUNCTIONS", "FUNCTIONS_REVISION", "OutboxError", "OutboxTransactionRequiredError", "OutboxMessageConflictError", "OutboxContractNotValidatedError", "OutboxSchemaError",
     "OutboxRecord", "FailedMessage", "FailOutcome", "OutboxOptions", "PostgresOutboxWriter", "PostgresOutboxStore", "DispatchResult",
     "DispatcherStats", "OutboxDispatcher",
 ]

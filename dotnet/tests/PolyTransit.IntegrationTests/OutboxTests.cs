@@ -167,6 +167,113 @@ public class OutboxTests(PostgresFixture pg)
     }
 
     [Fact]
+    public void The_embedded_functions_match_the_shared_functions_file()
+    {
+        string Normalize(string s) => string.Join('\n', s.Split('\n').Where(l => !l.TrimStart().StartsWith("--")).Select(l => l.Trim()).Where(l => l.Length > 0));
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (!File.Exists(Path.Combine(dir.FullName, "docs", "outbox-postgres-functions.sql"))) dir = dir.Parent!;
+        Assert.Equal(Normalize(File.ReadAllText(Path.Combine(dir.FullName, "docs", "outbox-postgres-functions.sql"))), Normalize(PostgresOutboxStore.Functions));
+    }
+
+    [Fact]
+    public async Task A_database_without_the_functions_names_the_migration()
+    {
+        var schema = "nofn_" + Guid.NewGuid().ToString("N")[..8];
+        await using (var setup = Source().CreateCommand($"CREATE SCHEMA {schema}")) await setup.ExecuteNonQueryAsync();
+        try
+        {
+            await using var source = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(pg.ConnectionString) { SearchPath = schema }.ConnectionString);
+            await using (var table = source.CreateCommand(PostgresOutboxStore.Schema)) await table.ExecuteNonQueryAsync();   // the table only, as a direct-SQL installation had it
+            var store = new PostgresOutboxStore(source, createSchema: false);
+            var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => store.ClaimAsync(1, TimeSpan.FromMinutes(1), default));
+            Assert.Contains("outbox-postgres-functions.sql", ex.Message);
+            await using var connection = await source.OpenConnectionAsync();
+            await using var tx = await connection.BeginTransactionAsync();
+            var entry = new NewOutboxEntry(Guid.NewGuid(), "c", null, null, new Dictionary<string, string>(), "{}");
+            ex = await Assert.ThrowsAsync<InvalidOperationException>(() => store.InsertAsync(tx, entry, default));
+            Assert.Contains("outbox-postgres-functions.sql", ex.Message);
+        }
+        finally
+        {
+            await using var drop = Source().CreateCommand($"DROP SCHEMA {schema} CASCADE");
+            await drop.ExecuteNonQueryAsync();
+        }
+    }
+
+    [Fact]
+    public async Task Creating_the_schema_never_overwrites_functions_a_newer_build_installed()
+    {
+        var schema = "rev_" + Guid.NewGuid().ToString("N")[..8];
+        await using (var setup = Source().CreateCommand($"CREATE SCHEMA {schema}")) await setup.ExecuteNonQueryAsync();
+        try
+        {
+            await using var source = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(pg.ConnectionString) { SearchPath = schema }.ConnectionString);
+            await new PostgresOutboxStore(source).EnsureSchemaAsync();
+            async Task<string?> Comment()
+            {
+                await using var read = source.CreateCommand("SELECT obj_description(to_regprocedure('polytransit_outbox_enqueue_v1(text, uuid, text, text, text, jsonb, text)'), 'pg_proc')");
+                return (string?)await read.ExecuteScalarAsync();
+            }
+            Assert.Equal($"polytransit outbox functions revision {PostgresOutboxStore.FunctionsRevision}", await Comment());
+            await using (var newer = source.CreateCommand("COMMENT ON FUNCTION polytransit_outbox_enqueue_v1(text, uuid, text, text, text, jsonb, text) IS 'polytransit outbox functions revision 99'"))
+                await newer.ExecuteNonQueryAsync();
+            await new PostgresOutboxStore(source).EnsureSchemaAsync();                       // a build with an older revision starts: leaves them alone
+            Assert.Equal("polytransit outbox functions revision 99", await Comment());
+        }
+        finally
+        {
+            await using var drop = Source().CreateCommand($"DROP SCHEMA {schema} CASCADE");
+            await drop.ExecuteNonQueryAsync();
+        }
+    }
+
+    [Fact]
+    public async Task A_writer_role_with_only_execute_on_enqueue_and_a_worker_role_with_only_execute_on_the_dispatcher_functions_work()
+    {
+        var store = NewStore();
+        await store.EnsureSchemaAsync();
+        var suffix = Guid.NewGuid().ToString("N")[..8];
+        string writer = "pt954_w_" + suffix, worker = "pt954_d_" + suffix, scope = "roles-" + suffix;
+        await using (var setup = Source().CreateCommand($"""
+            CREATE ROLE {writer} LOGIN PASSWORD 'pw'; CREATE ROLE {worker} LOGIN PASSWORD 'pw';
+            GRANT EXECUTE ON FUNCTION polytransit_outbox_enqueue_v1(text, uuid, text, text, text, jsonb, text) TO {writer};
+            GRANT EXECUTE ON FUNCTION polytransit_outbox_claim_v1(text, integer, interval, text, integer, boolean), polytransit_outbox_complete_v1(text, uuid, text),
+                polytransit_outbox_fail_v1(text, uuid, text, boolean, boolean, integer, double precision, double precision, double precision, text),
+                polytransit_outbox_release_v1(text, uuid, text, boolean), polytransit_outbox_purge_v1(text, interval),
+                polytransit_outbox_requeue_failed_v1(text, uuid), polytransit_outbox_discard_failed_v1(text, uuid) TO {worker};
+            """)) await setup.ExecuteNonQueryAsync();
+        try
+        {
+            NpgsqlDataSource As(string role) => NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(pg.ConnectionString) { Username = role, Password = "pw" }.ConnectionString);
+            await using var writerSource = As(writer);
+            await using var workerSource = As(worker);
+            var writerStore = new PostgresOutboxStore(writerSource, createSchema: false, scope);
+            var workerStore = new PostgresOutboxStore(workerSource, createSchema: false, scope);
+            var ids = new[] { Guid.NewGuid(), Guid.NewGuid() };
+            await using (var connection = await writerSource.OpenConnectionAsync())
+            await using (var tx = await connection.BeginTransactionAsync())
+            {
+                foreach (var id in ids) await writerStore.InsertAsync(tx, new NewOutboxEntry(id, "c", null, null, new Dictionary<string, string>(), "{}"), default);
+                await tx.CommitAsync();
+            }
+            await using (var read = writerSource.CreateCommand("SELECT count(*) FROM polytransit_outbox"))
+                await Assert.ThrowsAsync<PostgresException>(() => read.ExecuteScalarAsync());           // no table privilege
+            var claimed = await workerStore.ClaimAsync(10, TimeSpan.FromMinutes(1), default);
+            Assert.Equal(2, claimed.Count);
+            Assert.True(await workerStore.MarkSentAsync(claimed[0], default));
+            Assert.True(await workerStore.MarkFailedAsync(claimed[1], "poison", default));
+            Assert.True(await workerStore.RequeueFailedAsync(claimed[1].MessageId, default));
+            Assert.True(await workerStore.DiscardFailedAsync(claimed[1].MessageId, default) is false);   // pending again, not failed
+            Assert.Equal(1, await workerStore.PurgeSentAsync(TimeSpan.Zero, default));
+        }
+        finally
+        {
+            await using var cleanup = Source().CreateCommand($"DELETE FROM polytransit_outbox WHERE owner = '{scope}'; DROP OWNED BY {writer}; DROP ROLE {writer}; DROP OWNED BY {worker}; DROP ROLE {worker};");
+            await cleanup.ExecuteNonQueryAsync();
+        }
+    }
+
+    [Fact]
     public async Task The_row_commits_or_rolls_back_with_the_business_change()
     {
         var store = NewStore();

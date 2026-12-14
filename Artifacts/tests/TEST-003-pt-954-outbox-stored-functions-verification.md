@@ -99,3 +99,16 @@ Commands: `python -m pytest python/tests/test_outbox.py python/tests/test_outbox
 - **Environment:** repository working tree
 - **Performed by:** agent (Claude Code)
 - **Observed:** the ADR's table lists all nine functions with their arguments and results as the script defines them (claim with its `reap` argument), and states the claim, fencing and ordering semantics, the schema pinning, the `_v1` versioning rule, the failure-accounting decision (not-sent is not charged; permanent wins over not-sent), the unauthenticated scope and the trade-offs. The automated names check in VR-4 confirms every function name appears in the ADR. No human has reviewed the ADR's wording.
+
+### VR-7 — 2026-12-14T05:24:45Z
+- **Story:** US-003
+- **Kind:** automated
+- **Result:** passed
+- **Criteria:** AC-2, AC-3, AC-4, AC-5, AC-6
+- **Command:** `python -m pytest tests/test_outbox.py tests/test_outbox_dotnet.py -v -rs` (from `python/`, same environment as VR-4; the .NET sample services rebuilt from the tree with the PT-954 slice 2 store)
+- **Exit code:** 0
+- **Environment:** Linux, Python 3.14.4; PostgreSQL 17, RabbitMQ 4, the registry and the rebuilt .NET outbox samples via `docker compose --profile outbox`
+- **Performed by:** agent (Claude Code)
+- **Observed:** 70 passed, 0 skipped, after slice 2 extended the functions (`requeue_failed`, `discard_failed`, revision 2, serialization failure for an invisible id). Every scenario of VR-4 still passes; this is the same run as TEST-004 VR-2. Cross-SDK rows now move between the function-based Python store and the function-based .NET samples; the direct-SQL .NET compatibility was shown in VR-4 and is no longer exercisable with a current .NET build.
+- **Evidence:** [log](evidence/TEST-004-VR-2-python-outbox.log)
+
