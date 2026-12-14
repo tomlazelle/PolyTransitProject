@@ -70,8 +70,9 @@ runs the loop; `run_once()` runs one round for tests or your own scheduler. A di
 | --- | --- |
 | Broker confirms | Row becomes `sent` |
 | Publish fails after reaching the broker (nack, unroutable, unknown outcome, command endpoint not found) | Next attempt after an exponential delay (`retry_initial_delay` 1 s, factor 2, up to `retry_max_delay` 300 s); `last_error` records the neutral outcome; the attempt counts |
-| Nothing left the process (broker unreachable, the neutral *not-sent* outcome) | Same backoff, but the attempt is **not** charged against `max_attempts` ; its delay grows with the row's age): a long outage never poisons committed messages |
+| Nothing left the process because the broker was unreachable (`TransportUnavailableError`, the neutral *not-sent* outcome) | Same backoff, but the attempt is **not** charged against `max_attempts` ; its delay grows with the row's age): a long outage never poisons committed messages |
 | A not-sent retry with `retry_initial_delay=0` | Still waits at least one second, so a broker outage never turns into a tight claim loop |
+| The destination does not exist (`TransportResourceMissingError`, a missing Service Bus topic: also *not-sent*) | The attempt **is** charged: it is a configuration problem that will not clear by itself, so the row is poisoned after `max_attempts` (the .NET dispatcher behaves the same) |
 | `max_attempts` lowered below a row's attempt count | The row is poisoned on its next claim (it has already used that many attempts); raise the limit again and requeue it if that was a mistake |
 | `max_attempts` (default 10) reached | Row becomes **poison** (`failed`): kept, never retried automatically, logged as an error and counted in `stats.poisoned` |
 | A command on a transport without `COMMANDS` (or an event without `EVENTS`) | Poison at once with an explicit `unsupported: ...` reason; never published as something else |
@@ -127,7 +128,7 @@ Rules:
 * **Registry validation is required.** `enqueue_event` and `enqueue_command` refuse a contract declared with `validate=False`, or not declared, with `OutboxContractNotValidatedError` before anything is
   written (the caller's transaction fails). The worker republishes the stored bytes and does not re-validate them, and several publishers can share one scope, so the enqueue-time check is the only gate.
   Declare the contract with `publishes("name:1.0")` / `sends(...)` (validation is the default) and register it. Only a message you prepared yourself and pass to `writer.enqueue()` bypasses this check.
-* **Failure accounting is shared with the .NET PostgreSQL store.** A not-sent outcome (the broker was unreachable) is not charged against `max_attempts`, in Python and in the .NET PostgreSQL
+* **Failure accounting is shared with the .NET PostgreSQL store.** A not-sent outcome from an unreachable broker (not a missing destination, which is charged) is not charged against `max_attempts`, in Python and in the .NET PostgreSQL
   dispatcher alike (the stored function's `not_sent` rule, ADR 018), so a long outage never poisons rows; the delay grows with the row's age instead of an attempt counter, because the shared
   table has no spare column. The other .NET stores (SQL Server, MongoDB, RavenDB) still charge every failed publish against their attempt limit.
 

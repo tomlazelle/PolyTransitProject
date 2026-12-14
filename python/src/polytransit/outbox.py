@@ -32,7 +32,7 @@ from typing import TYPE_CHECKING, Any
 
 from .contracts import ContractIdentity
 from .envelope import H_CONTRACT_VERSION
-from .errors import PolyTransitError, StartupError
+from .errors import PolyTransitError, StartupError, TransportUnavailableError
 from .transport import (
     EventRouteTransport, MessageTransport, OutboundTransportMessage, PublishOutcome, TransportCapabilities, UnsupportedTransportCapabilityError,
     classify_publish_outcome,
@@ -802,7 +802,7 @@ class OutboxDispatcher:
                 label = type(ex).__name__
             log.warning("Outbox '%s': publishing message %s (%s) failed on attempt %d (%s): %s", self._store.scope, record.message_id,
                         record.contract, record.attempts, label, ex)
-            await self._record_failure(record, f"{label}: {ex}", result, not_sent=label == PublishOutcome.NOT_SENT.value)
+            await self._record_failure(record, f"{label}: {ex}", result, not_sent=label == PublishOutcome.NOT_SENT.value and isinstance(ex, TransportUnavailableError))
         else:
             if await self._store.complete(record):
                 result.sent += 1

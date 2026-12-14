@@ -27,7 +27,24 @@ assert not missing, f"__all__ names that do not exist: {missing}"
 from polytransit import Messaging, ContractIdentity, InMemoryInboxStore
 from polytransit.admin import main as admin_main
 assert callable(admin_main)
-# The clean environment has none of the optional extras (asyncpg, opentelemetry): reaching this line proves the package imports without them.
+# The clean environment has none of the optional extras (asyncpg, opentelemetry, azure): reaching this line proves the package imports without them.
+assert not any(m == "azure" or m.startswith("azure.") for m in sys.modules), "import polytransit must not load the Azure SDK"
+try:
+    import polytransit.azure_servicebus  # noqa: F401
+except ImportError as ex:
+    assert "polytransit[azure]" in str(ex), f"the missing-extra error must name the extra: {ex}"
+else:
+    raise SystemExit("polytransit.azure_servicebus imported without the azure extra")
 print("python package ok:", polytransit.__version__, "exports:", len(polytransit.__all__))
+PY
+# With the extra the Azure transport imports and declares only what it supports (PT-930).
+python3 -m venv "$work/azure-env"
+"$work/azure-env/bin/pip" install --quiet "$(ls "$work"/dist/*.whl)[azure]"
+"$work/azure-env/bin/python" -I - <<'PY'
+from polytransit import TransportCapabilities
+from polytransit.azure_servicebus import AzureServiceBusOptions, AzureServiceBusTransport
+t = AzureServiceBusTransport("app", AzureServiceBusOptions(connection_string="Endpoint=sb://x;SharedAccessKeyName=k;SharedAccessKey=v"))
+assert t.provider == "azure-service-bus" and TransportCapabilities.EVENTS in t.capabilities and TransportCapabilities.COMMANDS not in t.capabilities
+print("python azure extra ok")
 PY
 "$work/clean-env/bin/polytransit-admin" --help > /dev/null && echo "polytransit-admin entry point ok"

@@ -1,0 +1,565 @@
+"""PT-930: the Azure Service Bus event transport (docs/azure-service-bus-python.md).
+
+The first group needs no broker. The rest run against the Service Bus **emulator** (``docker compose -f docker-compose.servicebus.yml up -d --wait``,
+``POLYTRANSIT_ASB_CONNECTION_STRING``): its entities come from ``conformance/servicebus/emulator-config.json`` (topics ``conf.az00``..; subscriptions ``azapp1``..``azapp4``
+with the target rule), so the adapter runs ``VERIFY_EXISTING`` without the management API, exactly how a production namespace managed by infrastructure code is used.
+``test_real_namespace_*`` run only with ``POLYTRANSIT_ASB_REAL_CONNECTION_STRING`` (a disposable Standard-tier namespace with Manage rights; docs/live-cloud.md).
+"""
+from __future__ import annotations
+
+import asyncio
+import itertools
+import json
+import os
+import subprocess
+import uuid
+
+import pytest
+
+pytest.importorskip("azure.servicebus")
+
+from azure.servicebus import ServiceBusMessage  # noqa: E402
+from azure.servicebus.aio import ServiceBusClient  # noqa: E402
+
+from polytransit import (  # noqa: E402
+    Contract, ContractIdentity, ContractValidationError, Messaging, PublishOutcome, PublishOutcomeUnknownError, PublishRejectedError, SchemaValidator,
+    StartupError, TransportCapabilities, TransportUnavailableError, TransportProvisioningMode, TransportResourceMissingError, UnsupportedTransportCapabilityError, classify_publish_outcome,
+)
+from polytransit.azure_servicebus import (  # noqa: E402
+    AzureServiceBusOptions, AzureServiceBusTransport, subscription_for, target_filter, topic_for,
+)
+from polytransit.transport import OutboundTransportMessage  # noqa: E402
+
+EMULATOR = os.environ.get("POLYTRANSIT_ASB_CONNECTION_STRING")
+REAL = os.environ.get("POLYTRANSIT_ASB_REAL_CONNECTION_STRING")
+PAUSE = os.environ.get("POLYTRANSIT_ASB_PAUSE_CMD")
+UNPAUSE = os.environ.get("POLYTRANSIT_ASB_UNPAUSE_CMD")
+emulator = pytest.mark.skipif(not EMULATOR, reason="needs the Service Bus emulator (POLYTRANSIT_ASB_CONNECTION_STRING, docker-compose.servicebus.yml)")
+real = pytest.mark.skipif(not REAL, reason="needs a disposable real namespace (POLYTRANSIT_ASB_REAL_CONNECTION_STRING)")
+
+SCHEMA = {"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object", "required": ["text"], "properties": {"text": {"type": "string"}},
+          "additionalProperties": False}
+APPS = ["azapp1", "azapp2", "azapp3", "azapp4"]   # the subscriptions the emulator configuration creates on every topic
+_topics = itertools.count()
+
+
+def next_topic() -> str:
+    n = next(_topics)
+    assert n < 24, "the emulator configuration has 24 topics; add more to conformance/servicebus/emulator-config.json"
+    return f"conf.az{n:02d}"
+
+
+def _options(**kw) -> AzureServiceBusOptions:
+    base = dict(connection_string=EMULATOR, use_management_api=False, receive_wait=1.0, operation_timeout=10.0, max_retries=1)
+    base.update(kw)
+    return AzureServiceBusOptions(**base)
+
+
+def _bus(app: str, topic: str, handler=None, *, validate: bool = False, publish: bool = True, retry_delay: float = 0.0, attempts: int = 5, inbox=None, **options) -> Messaging:
+    m = Messaging(app, transport=AzureServiceBusTransport(app, _options(**options)), retry_initial_delay=retry_delay, retry_jitter=False, max_consumer_attempts=attempts,
+                  shutdown_timeout=5.0, inbox=inbox)
+    if publish:
+        m.publishes(f"{topic}:1.0", validate=validate)
+    if handler is not None:
+        m.consumes(f"{topic}:1.0", handler, validate=validate)
+    if validate:
+        m._store.add(Contract(ContractIdentity.parse(f"{topic}:1.0"), "sha256:x", SchemaValidator(SCHEMA)))   # no registry needed: the schema is loaded directly
+    return m
+
+
+async def _until(predicate, timeout: float = 30.0) -> None:
+    deadline = asyncio.get_running_loop().time() + timeout
+    while not predicate():
+        assert asyncio.get_running_loop().time() < deadline, "timed out waiting"
+        await asyncio.sleep(0.1)
+
+
+async def _dead_letters(topic: str, app: str, wait: float = 10.0) -> list:
+    async with ServiceBusClient.from_connection_string(EMULATOR) as client:
+        async with client.get_subscription_receiver(topic, app, sub_queue="deadletter", max_wait_time=wait) as receiver:
+            messages = await receiver.receive_messages(max_message_count=10, max_wait_time=wait)
+            for message in messages:
+                await receiver.complete_message(message)
+            return messages
+
+
+# -- no broker needed --------------------------------------------------------------------------------------------------
+def test_entity_names_follow_the_net_adapter():
+    assert topic_for("orders.order-submitted") == "orders.order-submitted"
+    assert subscription_for("billing") == "billing"
+    assert target_filter("billing") == "[x-target-application] IS NULL OR [x-target-application] = 'billing'"
+    assert target_filter("o'brien") == "[x-target-application] IS NULL OR [x-target-application] = 'o''brien'"
+
+
+@pytest.mark.parametrize("name", ["", "-a", "a-", "a b", "a" * 261, "a/"])
+def test_a_contract_name_that_cannot_be_a_topic_is_named_in_the_error(name):
+    with pytest.raises(ValueError, match="topic name"):
+        topic_for(name)
+
+
+@pytest.mark.parametrize("name", ["", "a/b", "-a", "a" * 51, "a b"])
+def test_an_application_name_that_cannot_be_a_subscription_is_named_in_the_error(name):
+    with pytest.raises(ValueError, match="subscription name"):
+        subscription_for(name)
+
+
+@pytest.mark.parametrize("kw, message", [
+    ({}, "exactly one"),
+    ({"connection_string": "x", "fully_qualified_namespace": "y"}, "exactly one"),
+    ({"fully_qualified_namespace": "ns.servicebus.windows.net"}, "needs a credential"),
+    ({"connection_string": "x", "credential": object()}, "only used with"),
+    ({"connection_string": "x", "provisioning_mode": TransportProvisioningMode.CREATE_IF_MISSING, "use_management_api": False}, "needs the management API"),
+    ({"connection_string": "x", "max_concurrent_calls": 0}, "max_concurrent_calls"),
+    ({"connection_string": "x", "prefetch_count": -1}, "prefetch_count"),
+    ({"connection_string": "x", "lock_duration": 1}, "lock_duration"),
+    ({"connection_string": "x", "max_delivery_count": 0}, "max_delivery_count"),
+    ({"connection_string": "x", "operation_timeout": 0}, "operation_timeout"),
+    ({"connection_string": "x", "max_retries": -1}, "max_retries"),
+])
+def test_options_that_cannot_work_fail_before_any_connection(kw, message):
+    with pytest.raises(ValueError, match=message):
+        AzureServiceBusTransport("app", AzureServiceBusOptions(**kw))
+
+
+def test_the_default_mode_creates_nothing():
+    assert AzureServiceBusOptions(connection_string="x").provisioning_mode is TransportProvisioningMode.VERIFY_EXISTING
+
+
+def test_capabilities_are_events_only_and_commands_and_requests_fail_when_declared():
+    t = AzureServiceBusTransport("app", AzureServiceBusOptions(connection_string="x"))
+    assert t.provider == "azure-service-bus"
+    for capability in (TransportCapabilities.EVENTS, TransportCapabilities.CONSUMING, TransportCapabilities.EVENT_ROUTE_PROVISIONING, TransportCapabilities.CREATES_RESOURCES,
+                       TransportCapabilities.PREPROVISIONED_RESOURCES):
+        assert capability in t.capabilities
+    for capability in (TransportCapabilities.COMMANDS, TransportCapabilities.REQUEST_REPLY, TransportCapabilities.NOTIFICATIONS, TransportCapabilities.DELAYED_DELIVERY,
+                       TransportCapabilities.UNROUTABLE_DETECTION):
+        assert capability not in t.capabilities
+    m = Messaging("app", transport=t)
+    with pytest.raises(UnsupportedTransportCapabilityError) as ex:
+        m.sends("scratch.do:1.0", validate=False)
+    assert ex.value.provider == "azure-service-bus" and ex.value.capability is TransportCapabilities.COMMANDS
+    with pytest.raises(UnsupportedTransportCapabilityError):
+        m.requests("a.ask:1.0", "a.answer:1.0", validate=False)
+
+
+def test_without_the_management_api_the_transport_does_not_claim_to_create_resources():
+    t = AzureServiceBusTransport("app", AzureServiceBusOptions(connection_string="x", use_management_api=False))
+    assert TransportCapabilities.CREATES_RESOURCES not in t.capabilities
+
+
+def test_the_consumer_name_is_the_one_every_sdk_keys_its_inbox_on():
+    t = AzureServiceBusTransport("billing", AzureServiceBusOptions(connection_string="x"))
+    assert t.consumer_name(ContractIdentity.parse("orders.order-submitted:1.0"), False) == "billing.orders.order-submitted"
+
+
+def test_a_missing_resource_is_not_sent_and_a_rejection_is_not():
+    assert classify_publish_outcome(TransportResourceMissingError("t")) is PublishOutcome.NOT_SENT
+    assert classify_publish_outcome(PublishRejectedError("x")) is PublishOutcome.REJECTED
+    assert classify_publish_outcome(PublishOutcomeUnknownError("x")) is PublishOutcome.UNKNOWN
+
+
+async def test_a_name_that_can_never_be_a_topic_is_rejected_not_retried_as_a_missing_resource():
+    t = AzureServiceBusTransport("app", AzureServiceBusOptions(connection_string="x"))
+    t._client, t._started = object(), True   # started, no broker needed: the name is refused before anything is sent
+    message = OutboundTransportMessage(ContractIdentity.parse(("a." * 130) + "a:1.0"), b"{}", {"x-message-id": str(uuid.uuid4())})
+    with pytest.raises(PublishRejectedError, match="topic name") as ex:
+        await t.publish(message)
+    assert classify_publish_outcome(ex.value) is PublishOutcome.REJECTED
+
+
+class _FakeAdmin:
+    """A management client whose topic operations are refused for lack of rights (a Send-only identity)."""
+
+    def __init__(self, status: int = 403):
+        from azure.core.exceptions import HttpResponseError
+        self.error = HttpResponseError(message="forbidden")
+        self.error.status_code = status
+        self.deleted: list[tuple] = []
+        self.rule_error: Exception | None = None
+
+    async def get_topic(self, name):
+        raise self.error
+
+    async def create_topic(self, name):
+        raise self.error
+
+    async def create_subscription(self, *a, **kw):
+        return None
+
+    async def create_rule(self, *a, **kw):
+        if self.rule_error:
+            raise self.rule_error
+
+    async def delete_rule(self, *a, **kw):
+        return None
+
+    async def delete_subscription(self, *a):
+        self.deleted.append(a)
+
+
+async def test_a_send_only_publisher_is_not_stopped_by_the_topic_check():
+    t = AzureServiceBusTransport("app", AzureServiceBusOptions(connection_string="x"))
+    t._client, t._admin = object(), _FakeAdmin()
+    await t.ensure_event_route(ContractIdentity.parse("a.b:1.0"))          # cannot verify: carries on, the first publish names a missing topic
+
+
+async def test_create_if_missing_without_manage_rights_names_the_problem():
+    t = AzureServiceBusTransport("app", AzureServiceBusOptions(connection_string="x", provisioning_mode=TransportProvisioningMode.CREATE_IF_MISSING))
+    t._client, t._admin = object(), _FakeAdmin()
+    with pytest.raises(TransportResourceMissingError, match="Manage"):
+        await t.ensure_event_route(ContractIdentity.parse("a.b:1.0"))
+
+
+async def test_a_subscription_whose_rule_could_not_be_created_is_removed_so_the_next_start_retries():
+    t = AzureServiceBusTransport("app", AzureServiceBusOptions(connection_string="x", provisioning_mode=TransportProvisioningMode.CREATE_IF_MISSING))
+    admin = _FakeAdmin()
+    admin.rule_error = RuntimeError("503")
+    admin.create_topic = lambda name: _done()
+    t._client, t._admin = object(), admin
+    with pytest.raises(RuntimeError):
+        await t._ensure_subscription("a.b", "app")
+    assert admin.deleted == [("a.b", "app")]
+
+
+async def _done():
+    return None
+
+
+async def test_publishing_before_start_is_not_sent():
+    t = AzureServiceBusTransport("app", AzureServiceBusOptions(connection_string="x"))
+    message = OutboundTransportMessage(ContractIdentity.parse("a.b:1.0"), b"{}", {"x-message-id": str(uuid.uuid4())})
+    with pytest.raises(TransportUnavailableError):
+        await t.publish(message)
+    assert not t.is_ready
+
+
+async def test_an_unreachable_namespace_fails_a_consumer_startup_with_a_transient_cause_and_a_publish_is_unknown():
+    cs = "Endpoint=sb://127.0.0.1:1;SharedAccessKeyName=k;SharedAccessKey=v;UseDevelopmentEmulator=true;"
+    t = AzureServiceBusTransport("app", AzureServiceBusOptions(connection_string=cs, use_management_api=False, max_retries=0, operation_timeout=3.0))
+    m = Messaging("app", transport=t)
+    m.consumes("a.b:1.0", lambda ctx: None, validate=False)
+    with pytest.raises(StartupError) as ex:
+        await m.start()
+    assert t.is_transient(ex.value.__cause__) and not t.is_ready
+    p = Messaging("app", transport=AzureServiceBusTransport("app", AzureServiceBusOptions(connection_string=cs, use_management_api=False, max_retries=0, operation_timeout=3.0)))
+    p.publishes("a.b:1.0", validate=False)
+    await p.start()                                      # the SDK connects on first use: a publisher starts, and its first publish says what happened
+    try:
+        with pytest.raises(PublishOutcomeUnknownError):
+            await p.publish("a.b", {"text": "x"})
+        assert not p.transport.is_ready
+    finally:
+        await p.stop()
+
+
+# -- against the emulator ----------------------------------------------------------------------------------------------
+@emulator
+async def test_every_subscribed_application_gets_one_copy_with_the_envelope_intact():
+    topic = next_topic()
+    got: dict[str, list] = {a: [] for a in APPS[:3]}
+
+    def handler_for(app):
+        async def handler(ctx):
+            got[app].append(ctx)
+        return handler
+
+    consumers = [_bus(app, topic, handler_for(app), publish=False) for app in got]
+    producer = _bus("azproducer", topic)
+    for m in (*consumers, producer):
+        await m.start()
+    try:
+        await producer.publish(topic, {"text": "hello"}, correlation_id="corr-1")
+        await _until(lambda: all(len(v) == 1 for v in got.values()))
+        await asyncio.sleep(2)   # nobody gets a second copy
+    finally:
+        for m in (producer, *consumers):
+            await m.stop()
+    contexts = [v[0] for v in got.values()]
+    assert all(len(v) == 1 for v in got.values())
+    assert {c.message_id for c in contexts} == {contexts[0].message_id}                # one message, the same id everywhere
+    assert all(c.payload == {"text": "hello"} and c.correlation_id == "corr-1" and c.contract == ContractIdentity.parse(f"{topic}:1.0") for c in contexts)
+    assert all(c.source == "azproducer" for c in contexts)
+
+
+@emulator
+async def test_workers_of_one_application_share_the_work():
+    topic = next_topic()
+    got: list[tuple[int, str]] = []
+
+    def worker(n):
+        async def handler(ctx):
+            await asyncio.sleep(0.05)
+            got.append((n, ctx.payload["text"]))
+        return handler
+
+    workers = [_bus("azapp1", topic, worker(n), publish=False) for n in (1, 2, 3)]
+    producer = _bus("azproducer", topic)
+    for m in (*workers, producer):
+        await m.start()
+    try:
+        for i in range(30):
+            await producer.publish(topic, {"text": str(i)})
+        await _until(lambda: len(got) >= 30)
+        await asyncio.sleep(2)
+    finally:
+        for m in (producer, *workers):
+            await m.stop()
+    assert sorted(t for _, t in got) == sorted(str(i) for i in range(30))              # every message once: no duplicates, none lost
+    assert len({n for n, _ in got}) > 1                                                # and more than one worker took part
+
+
+@emulator
+async def test_the_wire_format_is_the_one_the_net_adapter_writes_and_reads():
+    topic = next_topic()
+    got = []
+
+    async def handler(ctx):
+        got.append(ctx)
+
+    consumer = _bus("azapp1", topic, handler, publish=False)
+    producer = _bus("azproducer", topic)
+    await consumer.start()
+    await producer.start()
+    try:
+        await producer.publish(topic, {"text": "from python"}, correlation_id="c-9")
+        await _until(lambda: len(got) == 1)
+        # What a raw receiver of another SDK sees on a second subscription: the broker id, content type, correlation id and every header as an application property.
+        async with ServiceBusClient.from_connection_string(EMULATOR) as client:
+            async with client.get_subscription_receiver(topic, "azapp2", max_wait_time=10) as receiver:
+                (raw,) = await receiver.receive_messages(max_message_count=1, max_wait_time=10)
+                await receiver.complete_message(raw)
+        props = {(k.decode() if isinstance(k, bytes) else k): (v.decode() if isinstance(v, bytes) else v) for k, v in raw.application_properties.items()}
+        assert raw.message_id == props["x-message-id"] == str(got[0].message_id)
+        assert raw.content_type == "application/json" and raw.correlation_id == "c-9"
+        assert props["x-message-type"] == topic and props["x-contract-version"] == "1.0" and props["x-source"] == "azproducer" and props["x-correlation-id"] == "c-9"
+        assert json.loads(b"".join(bytes(s) for s in raw.body))["payload"] == {"text": "from python"}
+
+        # A message written the way the .NET transport writes one (broker id = x-message-id, every header an application property) is consumed unchanged.
+        net_id = str(uuid.uuid4())
+        envelope = {"messageId": net_id, "messageType": topic, "contractVersion": "1.0", "timestamp": "2026-01-01T00:00:00.000Z", "source": "dotnet-app", "correlationId": "net-corr",
+                    "payload": {"text": "from dotnet"}}
+        headers = {"x-message-id": net_id, "x-message-type": topic, "x-contract-version": "1.0", "x-messaging-protocol-version": "1", "x-source": "dotnet-app",
+                   "x-correlation-id": "net-corr"}
+        async with ServiceBusClient.from_connection_string(EMULATOR) as client:
+            async with client.get_topic_sender(topic) as sender:
+                await sender.send_messages(ServiceBusMessage(json.dumps(envelope), content_type="application/json", message_id=net_id, correlation_id="net-corr",
+                                                             application_properties=headers))
+        await _until(lambda: len(got) == 2)
+        assert str(got[1].message_id) == net_id and got[1].payload == {"text": "from dotnet"} and got[1].source == "dotnet-app" and got[1].correlation_id == "net-corr"
+    finally:
+        await producer.stop()
+        await consumer.stop()
+
+
+@emulator
+async def test_a_payload_that_breaks_the_contract_is_refused_before_anything_is_sent_and_a_bad_message_is_dead_lettered():
+    topic = next_topic()
+    got = []
+
+    async def handler(ctx):
+        got.append(ctx)
+
+    consumer = _bus("azapp1", topic, handler, publish=False, validate=True)
+    producer = _bus("azproducer", topic, validate=True)
+    await consumer.start()
+    await producer.start()
+    try:
+        with pytest.raises(ContractValidationError):
+            await producer.publish(topic, {"unexpected": 1})
+        # A producer that does not validate (or another SDK) sends a message that breaks the schema: the consumer parks it, it never reaches the handler.
+        lax = _bus("azlax", topic)
+        await lax.start()
+        try:
+            await lax.publish(topic, {"unexpected": 1})
+        finally:
+            await lax.stop()
+        await asyncio.sleep(4)
+    finally:
+        await producer.stop()
+        await consumer.stop()
+    assert got == []
+    parked = await _dead_letters(topic, "azapp1")
+    assert [m.dead_letter_reason for m in parked] == ["invalid"]
+    assert "validation" in (parked[0].dead_letter_error_description or "").lower()
+
+
+@emulator
+async def test_a_missing_subscription_fails_startup_naming_it_and_nothing_is_created():
+    topic = next_topic()
+    consumer = _bus("no-such-app", topic, lambda ctx: None, publish=False)
+    with pytest.raises(TransportResourceMissingError) as ex:
+        await consumer.start()
+    assert f"{topic}/no-such-app" in str(ex.value) and "polytransit-target" in str(ex.value)
+
+
+@emulator
+async def test_a_missing_topic_is_reported_not_sent_and_never_created():
+    topic = "conf.nosuchtopic"
+    producer = _bus("azproducer", topic)
+    await producer.start()
+    try:
+        with pytest.raises(TransportResourceMissingError) as ex:
+            await producer.publish(topic, {"text": "x"})
+        assert classify_publish_outcome(ex.value) is PublishOutcome.NOT_SENT and topic in str(ex.value)
+    finally:
+        await producer.stop()
+
+
+@emulator
+async def test_a_failing_handler_is_retried_with_the_attempt_counted_then_succeeds():
+    topic = next_topic()
+    attempts: list[str] = []
+
+    async def handler(ctx):
+        attempts.append(ctx.headers.get("x-retry-count", "0"))
+        if len(attempts) < 3:
+            raise RuntimeError("boom")
+
+    consumer = _bus("azapp1", topic, handler, publish=False)
+    producer = _bus("azproducer", topic)
+    await consumer.start()
+    await producer.start()
+    try:
+        await producer.publish(topic, {"text": "x"})
+        await _until(lambda: len(attempts) == 3)
+        await asyncio.sleep(2)
+    finally:
+        await producer.stop()
+        await consumer.stop()
+    assert attempts == ["0", "1", "2"]
+
+
+@emulator
+async def test_a_message_that_keeps_failing_is_dead_lettered_with_the_fault_reason_only_for_that_application():
+    topic = next_topic()
+    seen: dict[str, int] = {"azapp1": 0, "azapp2": 0}
+
+    async def failing(ctx):
+        seen["azapp1"] += 1
+        raise RuntimeError("always")
+
+    async def healthy(ctx):
+        seen["azapp2"] += 1
+
+    failing_app = _bus("azapp1", topic, failing, publish=False, attempts=2)
+    healthy_app = _bus("azapp2", topic, healthy, publish=False)
+    producer = _bus("azproducer", topic)
+    for m in (failing_app, healthy_app, producer):
+        await m.start()
+    try:
+        await producer.publish(topic, {"text": "x"})
+        await _until(lambda: seen["azapp1"] == 2 and seen["azapp2"] >= 1)
+        await asyncio.sleep(2)
+    finally:
+        for m in (producer, healthy_app, failing_app):
+            await m.stop()
+    assert seen == {"azapp1": 2, "azapp2": 1}                    # the retry copy was addressed to the failing application only
+    parked = await _dead_letters(topic, "azapp1")
+    assert [m.dead_letter_reason for m in parked] == ["fault"]
+    assert await _dead_letters(topic, "azapp2", wait=3) == []
+
+
+@emulator
+async def test_a_stop_during_a_handler_gives_the_message_back_for_another_worker():
+    topic = next_topic()
+    started, finished = asyncio.Event(), []
+
+    async def slow(ctx):
+        started.set()
+        await asyncio.sleep(60)
+
+    async def quick(ctx):
+        finished.append(ctx.payload["text"])
+
+    first = _bus("azapp1", topic, slow, publish=False)
+    producer = _bus("azproducer", topic)
+    await first.start()
+    await producer.start()
+    try:
+        await producer.publish(topic, {"text": "survives"})
+        await asyncio.wait_for(started.wait(), 20)
+        first._shutdown_timeout = 1.0
+        await first.stop()                         # the handler outlives the shutdown timeout and is cancelled: the message is abandoned, not lost
+        second = _bus("azapp1", topic, quick, publish=False)
+        await second.start()
+        try:
+            await _until(lambda: finished == ["survives"], 30)
+        finally:
+            await second.stop()
+    finally:
+        await producer.stop()
+
+
+@emulator
+@pytest.mark.skipif(not (PAUSE and UNPAUSE), reason="needs POLYTRANSIT_ASB_PAUSE_CMD and POLYTRANSIT_ASB_UNPAUSE_CMD (docker pause of the emulator)")
+async def test_a_broker_outage_is_an_unknown_publish_outcome_and_health_recovers():
+    topic = next_topic()
+    got = []
+
+    async def handler(ctx):
+        got.append(ctx.payload["text"])
+
+    consumer = _bus("azapp1", topic, handler, publish=False)
+    producer = _bus("azproducer", topic, operation_timeout=5.0, max_retries=0)
+    await consumer.start()
+    await producer.start()
+    try:
+        await producer.publish(topic, {"text": "before"})
+        await _until(lambda: got == ["before"])
+        assert producer.transport.is_ready
+        subprocess.run(PAUSE, shell=True, check=True)
+        try:
+            with pytest.raises(PublishOutcomeUnknownError) as ex:
+                await producer.publish(topic, {"text": "during"})
+            assert classify_publish_outcome(ex.value) is PublishOutcome.UNKNOWN
+            assert not producer.transport.is_ready                     # a connection problem is reported by the health check
+        finally:
+            subprocess.run(UNPAUSE, shell=True, check=True)
+        deadline = asyncio.get_running_loop().time() + 60
+        while True:                                                    # the SDK reconnects by itself; the same publish then succeeds
+            try:
+                await producer.publish(topic, {"text": "after"})
+                break
+            except (PublishOutcomeUnknownError, TransportUnavailableError):   # unknown while the SDK reconnects, not-sent while the health window is open
+                assert asyncio.get_running_loop().time() < deadline, "the producer never recovered"
+                await asyncio.sleep(1)
+        await _until(lambda: "after" in got, 60)
+    finally:
+        await producer.stop()
+        await consumer.stop()
+
+
+# -- a real namespace (gated; docs/live-cloud.md) ----------------------------------------------------------------------
+@real
+async def test_real_namespace_create_if_missing_then_events_flow_and_stay_unaltered():
+    """CREATE_IF_MISSING against a real namespace: the topic and the subscription (with the target rule) are created, events flow, and cleaning up is the test's job."""
+    from azure.servicebus.aio.management import ServiceBusAdministrationClient
+    run = uuid.uuid4().hex[:8]
+    topic, app = f"polytransit.py.{run}", f"pyapp{run}"
+    got = []
+
+    async def handler(ctx):
+        got.append(ctx.payload["text"])
+
+    opts = dict(connection_string=REAL, provisioning_mode=TransportProvisioningMode.CREATE_IF_MISSING, use_management_api=True, receive_wait=2.0)
+    consumer = Messaging(app, transport=AzureServiceBusTransport(app, AzureServiceBusOptions(**opts)))
+    consumer.consumes(f"{topic}:1.0", handler, validate=False)
+    producer = Messaging("pyproducer", transport=AzureServiceBusTransport("pyproducer", AzureServiceBusOptions(**opts)))
+    producer.publishes(f"{topic}:1.0", validate=False)
+    admin = ServiceBusAdministrationClient.from_connection_string(REAL)
+    try:
+        await consumer.start()
+        await producer.start()
+        await producer.publish(topic, {"text": "real"})
+        await _until(lambda: got == ["real"], 60)
+        rules = [r.name async for r in admin.list_rules(topic, app)]
+        assert rules == ["polytransit-target"]                        # the default match-everything rule was replaced
+        await producer.stop()
+        await consumer.stop()
+        await consumer.start()                                        # a second start finds everything and alters nothing
+    finally:
+        await producer.stop()
+        await consumer.stop()
+        with __import__("contextlib").suppress(Exception):
+            await admin.delete_topic(topic)
+        await admin.close()

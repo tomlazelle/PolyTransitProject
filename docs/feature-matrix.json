@@ -7,7 +7,7 @@
         "docs/live-cloud.md"
       ],
       "tests": [],
-      "note": "Python, TypeScript and Go have no shipped Azure/AWS adapters. Protocol interoperability and a pluggable transport interface do not provide native cloud SDK parity. No successful real-cloud runs are recorded here."
+      "note": "TypeScript and Go have no shipped Azure/AWS adapters, and Python has no AWS adapter or Azure commands. Protocol interoperability and a pluggable transport interface do not provide native cloud SDK parity. No successful real-cloud runs are recorded here."
     },
     "net-cloud-limits": {
       "sources": [
@@ -454,6 +454,20 @@
         "go/admin_test.go"
       ],
       "note": "RabbitMQ inspection/replay API and CLI; no native cloud admin tooling."
+    },
+    "python-azure-events": {
+      "sources": [
+        "python/src/polytransit/azure_servicebus.py",
+        "docs/azure-service-bus-python.md",
+        "docs/azure-service-bus.md",
+        "docker-compose.servicebus.yml",
+        "conformance/servicebus/emulator-config.json",
+        "docs/adr/016-azure-service-bus-events.md"
+      ],
+      "tests": [
+        "python/tests/test_azure_servicebus.py"
+      ],
+      "note": "Optional azure extra (polytransit.azure_servicebus): contract-governed events over Service Bus topics and subscriptions with the .NET entity names and wire format, one copy per subscribed application, competing workers per application, schema validation, VERIFY_EXISTING and CREATE_IF_MISSING, publish-outcome classification, health. Tested against the Service Bus emulator in CI; the real-namespace CREATE_IF_MISSING test is gated and no real-cloud run is recorded. Events only: no commands, request/reply, notifications or native scheduling; settlement, dead-letter and outbox interoperability are verified by separate stories (PT-932)."
     }
   },
   "rows": [
@@ -770,9 +784,9 @@
       },
       "features": {
         "pubsub": {
-          "implementation": "unsupported",
+          "implementation": "native",
           "evidence": [
-            "cloud-gaps"
+            "python-azure-events"
           ]
         },
         "commands": {
@@ -788,9 +802,9 @@
           ]
         },
         "validation": {
-          "implementation": "unsupported",
+          "implementation": "native",
           "evidence": [
-            "cloud-gaps"
+            "python-azure-events"
           ]
         },
         "inbox": {
