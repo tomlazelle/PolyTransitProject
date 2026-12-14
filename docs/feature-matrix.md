@@ -36,8 +36,8 @@ Real-cloud evidence: rabbitmq: **not-applicable**; azure-service-bus: **not-reco
 | commands | native ([python-commands](#evidence-python-commands)) | native ([python-azure-events](#evidence-python-azure-events)) | native ([python-aws-events](#evidence-python-aws-events)) |
 | replies | native ([python-replies](#evidence-python-replies)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
 | validation | native ([python-validation](#evidence-python-validation)) | native ([python-azure-events](#evidence-python-azure-events)) | native ([python-aws-events](#evidence-python-aws-events)) |
-| inbox | native ([python-inbox](#evidence-python-inbox)) | native ([python-azure-events](#evidence-python-azure-events)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
-| outbox | native ([python-outbox](#evidence-python-outbox)) | native ([python-azure-events](#evidence-python-azure-events), [python-outbox](#evidence-python-outbox)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
+| inbox | native ([python-inbox](#evidence-python-inbox)) | native ([python-azure-events](#evidence-python-azure-events)) | native ([python-aws-events](#evidence-python-aws-events)) |
+| outbox | native ([python-outbox](#evidence-python-outbox)) | native ([python-azure-events](#evidence-python-azure-events), [python-outbox](#evidence-python-outbox)) | native ([python-aws-events](#evidence-python-aws-events), [python-outbox](#evidence-python-outbox)) |
 | scheduling | gateway ([python-scheduling](#evidence-python-scheduling)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
 | refresh | native ([python-refresh](#evidence-python-refresh)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
 | notifications | native ([python-notifications](#evidence-python-notifications)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
@@ -86,7 +86,7 @@ Real-cloud evidence: rabbitmq: **not-applicable**; azure-service-bus: **not-reco
 
 ### Evidence cloud-gaps
 
-TypeScript and Go have no shipped Azure/AWS adapters, and Python's AWS adapter carries events and commands (outbox and failure/recovery are a separate story). Protocol interoperability and a pluggable transport interface do not provide native cloud SDK parity. No successful real-cloud runs are recorded here.
+TypeScript and Go have no shipped Azure/AWS adapters, and Python's AWS adapter carries events and commands with the outbox. Protocol interoperability and a pluggable transport interface do not provide native cloud SDK parity. No successful real-cloud runs are recorded here.
 
 Sources: [docs/transports.md](../docs/transports.md), [docs/live-cloud.md](../docs/live-cloud.md).
 
@@ -470,11 +470,11 @@ Tests: [python/tests/test_azure_servicebus.py](../python/tests/test_azure_servic
 
 ### Evidence python-aws-events
 
-Optional aws extra (polytransit.aws_sns_sqs): contract-governed events over SNS topics fanned out to SQS queues with the .NET names, raw message delivery and polytransit-headers wire format, one copy per subscribed application, competing workers per queue, schema validation, VERIFY_EXISTING and CREATE_IF_MISSING, publish-outcome classification, health, visibility extension, parking queue. Tested against LocalStack 4.4 in CI; the real-AWS CREATE_IF_MISSING test is gated and no real-cloud run is recorded. Events and commands (direct SQS queues, a missing endpoint unroutable, an inbox-suppressed duplicate tested with the in-memory store); request/reply, notifications and native scheduling raise UnsupportedTransportCapabilityError; the Python outbox through the adapter and failure/recovery on AWS are a separate story (PT-942).
+Optional aws extra (polytransit.aws_sns_sqs): contract-governed events over SNS topics fanned out to SQS queues with the .NET names, raw message delivery and polytransit-headers wire format, one copy per subscribed application, competing workers per queue, schema validation, VERIFY_EXISTING and CREATE_IF_MISSING, publish-outcome classification, health, visibility extension, parking queue. Tested against LocalStack 4.4 in CI; the real-AWS CREATE_IF_MISSING test is gated and no real-cloud run is recorded. Events and commands (direct SQS queues, a missing endpoint unroutable, an inbox-suppressed duplicate tested with the in-memory store); request/reply, notifications and native scheduling raise UnsupportedTransportCapabilityError; settlement, visibility extension and expiry, SQS redrive to the parking queue, replay identity, duplicates with the inbox, a paused broker and the Python outbox dispatching through the adapter are tested against LocalStack and PostgreSQL (PT-942); the .NET standalone outbox dispatcher is not run against it.
 
 Sources: [python/src/polytransit/aws_sns_sqs.py](../python/src/polytransit/aws_sns_sqs.py), [docs/aws-sns-sqs-python.md](../docs/aws-sns-sqs-python.md), [docs/aws-sns-sqs.md](../docs/aws-sns-sqs.md).
 
-Tests: [python/tests/test_aws_sns_sqs.py](../python/tests/test_aws_sns_sqs.py).
+Tests: [python/tests/test_aws_sns_sqs.py](../python/tests/test_aws_sns_sqs.py), [python/tests/test_aws_sns_sqs_reliability.py](../python/tests/test_aws_sns_sqs_reliability.py).
 
 ## Maintenance gate
 

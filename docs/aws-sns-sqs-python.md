@@ -1,9 +1,9 @@
 # AWS SNS/SQS transport (Python)
 
-Contract-governed **events** over AWS SNS topics fanned out to SQS **Standard** queues, and point-to-point **commands** over SQS queues, for the Python SDK (PT-940, PT-941). It uses the same topic and queue names, message attributes and
+Contract-governed **events** over AWS SNS topics fanned out to SQS **Standard** queues, and point-to-point **commands** over SQS queues, for the Python SDK (PT-940, PT-941, PT-942). It uses the same topic and queue names, message attributes and
 settlement behaviour as the .NET adapter ([AWS SNS/SQS (.NET)](aws-sns-sqs.md), [ADR 017](adr/017-aws-sns-sqs-events.md)), so a Python producer and a .NET consumer (or the reverse, or two
 Python services) exchange real SNS/SQS messages. **Request/response, registry notifications, FIFO and native scheduling are not supported** here and fail explicitly
-(`UnsupportedTransportCapabilityError`); the inbox and outbox through this adapter and the failure and recovery tests are a separate story (PT-942).
+(`UnsupportedTransportCapabilityError`); the transport's settlement, failure and recovery behaviour and the Python outbox through it are described under [Reliability](#reliability-how-settlement-maps-to-sqs).
 
 The adapter is separately optional: `pip install "polytransit[aws]"` (adds `aioboto3`). `import polytransit` never loads the AWS SDK, so a RabbitMQ-only application is unaffected;
 `import polytransit.aws_sns_sqs` without the extra raises an `ImportError` that names it.
@@ -106,6 +106,32 @@ described in the .NET guide); queues belong to the consuming application's accou
 * **Differences from .NET:** no OpenTelemetry meters and no parking-queue depth gauge yet (`transport.stats` counts published, failed publishes by outcome, settled by disposition, abandoned, unrecognized, visibility extended);
   `traceparent` propagation is the core's and works as on RabbitMQ. The health window is 10 seconds, not 30.
 
+## Reliability: how settlement maps to SQS
+
+The mapping is the .NET one ([reliability](aws-sns-sqs.md#reliability-how-settlement-maps-to-sqs)); this is what the Python adapter does and what its tests (`test_aws_sns_sqs_reliability.py`, and the settlement tests in `test_aws_sns_sqs.py`) prove.
+
+| PolyTransit result | SQS action | Notes |
+| --- | --- | --- |
+| `Ack`, `Discard` | `DeleteMessage` | `Discard` is dropped on purpose by the handler's decision; nothing is parked |
+| `Retry` (attempts left) | `SendMessage` of a copy to the same queue with `DelaySeconds`, then delete the original | `x-retry-count`, `x-retry-reason`, `x-retry-timestamp` (UTC) are set; `x-message-id` is unchanged (the SQS message id is always new); delay in whole seconds, at most 900 |
+| `Defer` | the same copy, `x-retry-count` **not** advanced | no attempt is spent; at least one second of delay |
+| `Fault`, `Invalid` | `SendMessage` to the parking queue with `polytransit-parked-reason`, then delete | the headers carry `x-error-*` / `x-invalid-*`; written first, so a crash in between duplicates rather than loses |
+| the handler's exception escapes the pipeline, the connection is lost, settling fails | `ChangeMessageVisibility(0)` after a 1 second pause | SQS delivers it again; after `max_receive_count` receives it redrives the message to the parking queue **without** a reason attribute |
+| shutdown timeout elapsed | `ChangeMessageVisibility(0)` | another worker gets it immediately |
+
+* **Two counters, no conflict.** `x-retry-count` governs handler failures: each retry is a new copy, so SQS's receive count restarts. `max_receive_count` governs infrastructure failures, ending in the parking queue, never in silent loss (tested: three abandoned receives, then the parked message with its original `x-message-id`).
+* **Visibility expiry.** SQS has no lock renewal: the transport extends the visibility at half its length while the handler runs, up to `max_visibility_extension` (a 13 second handler on a 5 second visibility is delivered once, tested). A handler that outlives it, or whose extension keeps failing, loses the message: SQS delivers it again **with the same message id** while the first handler is still running (tested). The first handler's later delete may then succeed or find the receipt handle stale; both are at-least-once. Use the [inbox](idempotency.md): a handler must tolerate being run twice.
+* **Settlement ambiguity.** A delete that fails after the handler succeeded leaves the message to be delivered again, and a retry copy followed by a failed delete delivers twice. SQS Standard may also deliver a message twice on its own. All of these are at-least-once with the same message id, never loss.
+* **Duplicates.** A message published twice under one id (a publisher retry after an unknown outcome) is delivered twice with that id; the inbox runs the handler once (tested for events and commands).
+* **Replay identity.** Replay a parked message with the recipe in the [.NET guide](aws-sns-sqs.md#operating-it): the parked body and `x-message-id`, minus `x-retry-*`, `x-error-*` and `x-invalid-*`, with `x-replay-count` incremented, sent to the failing application's *queue* (not the topic, which would fan out). Tested: the replay reaches only that application, with the original canonical id and a full set of attempts. There is no Python replay tool, and the RabbitMQ `polytransit-admin` does not read SQS.
+* **Transient connection failure and unknown outcomes.** A paused broker makes a publish *unknown* and `is_ready` false; the SDK reconnects by itself, the pollers retry every two seconds, and the same publish then succeeds (tested). A row whose outcome was unknown stays pending in the outbox, and its retry reuses the message id.
+* **Counters.** `transport.stats` (`TransportStats`): `published`, `publish_failed` by neutral outcome, `settled` by disposition, `abandoned`, `unrecognized`, `visibility_extended`. The .NET adapter's OpenTelemetry meter and parking-depth gauge have no Python counterpart; export the counters yourself, and watch the parking queue's `ApproximateNumberOfMessages` with CloudWatch.
+* **Unsupported, explicitly.** Request/response, notifications, native scheduling and FIFO queues raise `UnsupportedTransportCapabilityError`; retry delays use `DelaySeconds` on a copy, not a scheduler.
+
+### Outbox
+
+The [Python outbox](outbox-python.md) dispatches events and commands through this transport like any other (it creates the event route on demand and calls `publish` with the stored bytes and id). Tested against LocalStack and PostgreSQL: a row is delivered with its stored message id; an unknown outcome leaves the row pending and the retry reuses the id; a dispatcher that dies after SNS accepted a row (before recording "sent") publishes it again after its lease expires, with the same id, so the consumer sees it twice and the inbox once, and the row is never lost. A missing topic is *not sent* but is charged against `max_attempts` (a configuration problem), unlike an unreachable broker. The .NET standalone outbox dispatcher writes the same messages (the same wire format) to the same topics and queues; a live run of the .NET dispatcher against a Python consumer is not part of CI, and no Python-side claim is made beyond the wire format being tested in both directions.
+
 ## Configuration reference (`AwsSnsSqsOptions`)
 
 | Option | Default | Meaning |
@@ -131,11 +157,11 @@ described in the .NET guide); queues belong to the consuming application's accou
 
 `python/tests/test_aws_sns_sqs.py`: unit tests (names, options, outcome mapping, headers) need no broker; the rest run against **LocalStack 4.4** (`docker run -p 4566:4566 -e SERVICES=sns,sqs,sts localstack/localstack:4.4`,
 `POLYTRANSIT_AWS_ENDPOINT_URL=http://localhost:4566`): fan-out to independent applications, work sharing, the wire format both ways (a message written the way the .NET transport writes one is consumed),
-a command to one of several workers, never fanned out, a missing endpoint, a missing command queue at startup, a duplicate command with the inbox, validation and parking, `VERIFY_EXISTING` against provisioned and missing resources, the `CREATE_IF_MISSING` topology, retry then fault, a stop mid-handler, and visibility extension. CI job `python-aws-sns-sqs`.
+a command to one of several workers, never fanned out, a missing endpoint, a missing command queue at startup, a duplicate command with the inbox, validation and parking, `VERIFY_EXISTING` against provisioned and missing resources, the `CREATE_IF_MISSING` topology, retry then fault, a stop mid-handler, and visibility extension. `python/tests/test_aws_sns_sqs_reliability.py` adds the failure and recovery tests (the paused-broker ones need `POLYTRANSIT_AWS_PAUSE_CMD` / `POLYTRANSIT_AWS_UNPAUSE_CMD`, the outbox ones `POLYTRANSIT_POSTGRES_URL`). CI job `python-aws-sns-sqs`.
 `test_real_aws_*` run only with `POLYTRANSIT_AWS_REAL=1` and the default credential chain in a disposable account ([live cloud](live-cloud.md)); no real-cloud run is recorded.
 
 ## Limitations
 
-* The inbox and outbox through this adapter and the failure and recovery tests (PT-942) are a separate story; request/response, notifications, native scheduling and FIFO are not supported.
+* Request/response, notifications, native scheduling and FIFO are not supported. No replay tool, no OpenTelemetry meters.
 * LocalStack is an emulator: IAM is not enforced there, so the permission lists above are documented, not exercised.
 * No .NET process is run against the Python adapter here; the wire format is tested in both directions at the message level (a raw SQS read and a message written as .NET writes it).

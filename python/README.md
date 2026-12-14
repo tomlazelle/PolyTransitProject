@@ -65,7 +65,7 @@ notifications are not and fail explicitly. See [`docs/azure-service-bus-python.m
 ## AWS SNS/SQS (optional, events and commands)
 
 `pip install "polytransit[aws]"`, then `Messaging(app, transport=AwsSnsSqsTransport(app, AwsSnsSqsOptions(region=...)))` from `polytransit.aws_sns_sqs`: events over SNS topics fanned out to SQS queues with the .NET adapter's
-names and wire format, credentials from the usual AWS chain, `VERIFY_EXISTING` or `CREATE_IF_MISSING` provisioning, and the neutral publish outcomes. Commands (point-to-point SQS queues) are supported; request/response and notifications are not and fail
+names and wire format, credentials from the usual AWS chain, `VERIFY_EXISTING` or `CREATE_IF_MISSING` provisioning, and the neutral publish outcomes. Commands (point-to-point SQS queues), reliability and the Python outbox are supported; request/response and notifications are not and fail
 explicitly. See [`docs/aws-sns-sqs-python.md`](../docs/aws-sns-sqs-python.md).
 
 Status: alpha. Python 3.11+.
