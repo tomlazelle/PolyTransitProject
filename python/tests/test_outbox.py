@@ -172,12 +172,23 @@ def test_the_trace_context_is_captured_at_enqueue_time():
 
 
 # -- schema / options (no services) ----------------------------------------------------------------------------------------
-def test_the_documented_sql_is_the_code_schema():
-    assert (ROOT / "docs" / "outbox-python-postgres.sql").read_text() == ob.SCHEMA
+def _statements(sql: str) -> list[str]:
+    """The DDL without comments, the advisory-lock line and whitespace differences."""
+    lines = [l for l in sql.splitlines() if not l.lstrip().startswith("--") and "pg_advisory_xact_lock" not in l]
+    return [" ".join(stmt.split()).rstrip(";") for stmt in "\n".join(lines).split(";\n") if stmt.strip()]
 
 
-def test_the_python_table_is_isolated_from_the_dotnet_one():
-    assert ob.TABLE == "polytransit_py_outbox_v1" and ob.TABLE != "polytransit_outbox"
+def test_the_python_schema_is_the_dotnet_schema():
+    """One shared table: the Python DDL must equal docs/outbox-postgres.sql, which the .NET store's schema mirrors."""
+    assert ob.TABLE == "polytransit_outbox"
+    assert _statements(ob.SCHEMA) == _statements((ROOT / "docs" / "outbox-postgres.sql").read_text())
+
+
+def test_the_dotnet_store_creates_the_same_schema():
+    cs = (ROOT / "dotnet/src/PolyTransit.Outbox.Postgres/PostgresOutboxStore.cs").read_text()
+    ddl = cs[cs.index('public const string Schema = """') + len('public const string Schema = """'):]
+    ddl = ddl[:ddl.index('""";')]
+    assert _statements(ddl) == _statements(ob.SCHEMA)
 
 
 @pytest.mark.parametrize("scope", ["", "   ", "x" * 201])
@@ -322,6 +333,17 @@ async def test_a_retried_identical_message_is_idempotent_and_a_different_one_con
 
 
 @needs_pg
+async def test_the_contract_column_holds_the_name_only_like_dotnet(pool, scope):
+    m = await _loaded()
+    message = m.prepare_event(CONTRACT, _payload())
+    async with pool.acquire() as conn, conn.transaction():
+        await PostgresOutboxWriter(scope).enqueue(conn, message)
+    assert await pool.fetchval(f"SELECT contract FROM {ob.TABLE} WHERE message_id = $1", uuid.UUID(message.message_id)) == CONTRACT
+    [record] = await _store(pool, scope).claim(10, timedelta(seconds=30), 5)
+    assert record.to_message().contract == message.contract            # the version comes back from x-contract-version
+
+
+@needs_pg
 async def test_stored_bytes_headers_and_id_survive_the_round_trip(pool, scope):
     m = await _loaded()
     message = m.prepare_event(CONTRACT, {"id": str(uuid.uuid4()), **{}}, correlation_id="c-ü")
@@ -441,24 +463,24 @@ async def test_a_long_broker_outage_never_poisons_committed_messages(pool, scope
     dispatcher = OutboxDispatcher(store, transport, _opts(max_attempts=3))
     for _ in range(6):
         assert (await dispatcher.run_once()).retried == 1
-    row = await pool.fetchrow(f"SELECT state, attempts, deferrals FROM {ob.TABLE} WHERE owner = $1 AND message_id = $2", scope, mid)
-    assert (row["state"], row["attempts"], row["deferrals"]) == ("pending", 0, 6)
+    row = await _row(pool, scope, mid)
+    assert (row["state"], row["attempts"]) == ("pending", 0)
     assert (await dispatcher.run_once()).sent == 1                    # the broker is back: the message goes out, same id
     assert transport.published[-1].message_id == str(mid)
 
 
 @needs_pg
-async def test_the_not_sent_delay_still_grows(pool, scope):
+async def test_the_not_sent_delay_grows_with_the_rows_age(pool, scope):
     [mid] = await _enqueue(pool, scope)
     transport = CaptureTransport()
     transport.fail = [TransportUnavailableError("down")] * 3
-    dispatcher = OutboxDispatcher(_store(pool, scope), transport, _opts(retry_initial_delay=10, retry_max_delay=1000, retry_backoff_factor=2))
+    dispatcher = OutboxDispatcher(_store(pool, scope), transport, _opts(retry_initial_delay=10, retry_max_delay=1000))
     delays = []
-    for _ in range(3):
-        await pool.execute(f"UPDATE {ob.TABLE} SET next_attempt_at = now() WHERE owner = $1", scope)
+    for age in (20, 800, 20000):                                      # seconds since the row was written
+        await pool.execute(f"UPDATE {ob.TABLE} SET next_attempt_at = now(), created_at = now() - make_interval(secs => $2) WHERE owner = $1", scope, float(age))
         await dispatcher.run_once()
         delays.append(await pool.fetchval(f"SELECT extract(epoch FROM next_attempt_at - now()) FROM {ob.TABLE} WHERE owner = $1 AND message_id = $2", scope, mid))
-    assert [round(d / 10) for d in delays] == [1, 2, 4]
+    assert [round(d) for d in delays] == [10, 200, 1000]              # floor at the initial delay, then age/4, capped
 
 
 @needs_pg
@@ -655,11 +677,18 @@ async def test_the_dispatcher_waits_for_a_broker_that_is_not_up_yet():
     assert transport.tries == 3 and transport.ready
 
     class Broken(Late):
+        stopped = False
+
         async def start(self) -> None:
             raise StartupError("bad credentials") from PermissionError("no")
 
+        async def stop(self) -> None:
+            self.stopped = True
+
+    broken = Broken()
     with pytest.raises(StartupError):                                 # a non-transient failure is a configuration error: fail at once
-        await OutboxDispatcher(PostgresOutboxStore("s", "postgresql://unused"), Broken(), _opts())._start_transport()
+        await OutboxDispatcher(PostgresOutboxStore("s", "postgresql://unused"), broken, _opts())._start_transport()
+    assert broken.stopped                                             # and the half-started transport is closed, not leaked
 
 
 @needs_pg
@@ -732,3 +761,121 @@ async def test_the_writer_role_needs_only_select_and_insert(pool, scope):
         await conn.execute(f"SET LOCAL ROLE {role}")
         assert await writer.enqueue(conn, message) is True
         assert await writer.enqueue(conn, message) is False           # the duplicate check reads the table too
+
+
+# -- one table shared with the .NET outbox (AM-1) --------------------------------------------------------------------------
+async def _insert_dotnet_row(pool, scope, message, ordering_key=None):
+    """Insert a row exactly as the .NET PostgresOutboxStore does (its column list, its ordering key)."""
+    await pool.execute(f"INSERT INTO {ob.TABLE} (message_id, contract, endpoint, ordering_key, headers, body, owner) VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7)",
+                       uuid.UUID(message.message_id), message.contract.name, message.endpoint, ordering_key, json.dumps(message.headers),
+                       message.body.decode(), scope)
+
+
+@needs_pg
+async def test_a_worker_never_publishes_a_keyed_row_ahead_of_an_earlier_unsent_row_of_its_key(pool, scope):
+    m = await _loaded()
+    first, second, other = (m.prepare_event(CONTRACT, _payload()) for _ in range(3))
+    await _insert_dotnet_row(pool, scope, first, "order-1")
+    await _insert_dotnet_row(pool, scope, second, "order-1")
+    await _insert_dotnet_row(pool, scope, other, "order-2")
+    store = _store(pool, scope)
+    claimed = await store.claim(10, timedelta(seconds=30), 5)
+    assert {r.message_id for r in claimed} == {first.message_id, other.message_id}      # the second waits for the first
+    assert await store.claim(10, timedelta(seconds=30), 5) == []
+    await store.complete(next(r for r in claimed if r.message_id == first.message_id))
+    assert [r.message_id for r in await store.claim(10, timedelta(seconds=30), 5)] == [second.message_id]
+
+
+@needs_pg
+async def test_a_poison_row_blocks_its_key_like_in_dotnet(pool, scope):
+    m = await _loaded()
+    first, second = m.prepare_event(CONTRACT, _payload()), m.prepare_event(CONTRACT, _payload())
+    await _insert_dotnet_row(pool, scope, first, "k")
+    await _insert_dotnet_row(pool, scope, second, "k")
+    store = _store(pool, scope)
+    [record] = await store.claim(10, timedelta(seconds=30), 5)
+    assert await store.fail(record, "bad", _opts(), permanent=True) is ob.FailOutcome.POISON
+    assert await store.claim(10, timedelta(seconds=30), 5) == []                          # blocked until an operator decides
+
+
+@needs_pg
+async def test_rows_in_one_table_stay_with_their_scope_and_ids_are_unique_table_wide(pool, scope):
+    m = await _loaded()
+    message = m.prepare_event(CONTRACT, _payload())
+    async with pool.acquire() as conn, conn.transaction():
+        await PostgresOutboxWriter(scope).enqueue(conn, message)
+    with pytest.raises(OutboxMessageConflictError, match="another scope"):
+        async with pool.acquire() as conn, conn.transaction():
+            await PostgresOutboxWriter(scope + "-other").enqueue(conn, message)
+    assert await _store(pool, scope + "-other").claim(10, timedelta(seconds=30), 5) == []
+
+
+@needs_pg
+async def test_two_concurrent_starts_run_one_loop(pool, scope):
+    class Counting(CaptureTransport):
+        def __init__(self):
+            super().__init__()
+            self.ready, self.starts = False, 0
+
+        async def start(self) -> None:
+            self.starts += 1
+            await asyncio.sleep(0.05)
+            self.ready = True
+
+    transport = Counting()
+    dispatcher = OutboxDispatcher(_store(pool, scope), transport, _opts())
+    await asyncio.gather(dispatcher.start(), dispatcher.start())
+    assert transport.starts == 1
+    await dispatcher.stop()
+    assert dispatcher._task is None and not transport.ready
+
+
+@needs_pg
+async def test_a_failing_purge_is_not_a_failed_dispatch_round(pool, scope, caplog):
+    await _enqueue(pool, scope, n=2)
+    store = _store(pool, scope)
+
+    async def broken_purge(retention):
+        raise PermissionError("permission denied for table polytransit_outbox")
+
+    store.purge_sent = broken_purge
+    transport = CaptureTransport()
+    with caplog.at_level("ERROR", logger="polytransit.outbox"):
+        async with OutboxDispatcher(store, transport, _opts(purge_interval=timedelta(seconds=1))) as dispatcher:
+            for _ in range(100):
+                if len(transport.published) == 2:
+                    break
+                await asyncio.sleep(0.05)
+    assert len(transport.published) == 2 and dispatcher.stats.round_errors == 0 and "purging sent rows failed" in caplog.text
+
+
+@needs_pg
+async def test_a_database_error_while_releasing_still_returns_the_whole_batch(pool, scope):
+    await _enqueue(pool, scope, n=3)
+    store = _store(pool, scope)
+    real, calls = store.release, []
+
+    async def flaky(records, *, count_attempt):
+        calls.append(len(records))
+        if len(calls) == 1:
+            raise ConnectionError("database went away")
+        return await real(records, count_attempt=count_attempt)
+
+    store.release = flaky
+    dispatcher = OutboxDispatcher(store, CaptureTransport(), _opts())
+    dispatcher._stopping.set()                                        # the first iteration releases the batch (and that fails once)
+    with pytest.raises(ConnectionError):
+        await dispatcher.run_once()
+    rows = await pool.fetch(f"SELECT lease_until FROM {ob.TABLE} WHERE owner = $1", scope)
+    assert len(rows) == 3 and all(r["lease_until"] is None for r in rows)   # including the first row, which was not attempted
+
+
+@needs_pg
+async def test_each_run_reports_only_the_rows_it_poisoned(pool, scope):
+    await _enqueue(pool, scope, n=2)
+    store = _store(pool, scope)
+    for _ in range(2):
+        assert len(await store.claim(10, timedelta(milliseconds=100), 2)) == 2
+        await asyncio.sleep(0.2)
+    first, second = await asyncio.gather(store.claim_counted(10, timedelta(seconds=30), 2), store.claim_counted(10, timedelta(seconds=30), 2))
+    assert first[1] + second[1] == 2 and store.abandoned == 2         # no row is counted by both calls

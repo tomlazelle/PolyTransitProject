@@ -1,6 +1,6 @@
 # Transactional outbox (.NET: PostgreSQL, SQL Server, MongoDB, RavenDB)
 
-> Python has its own PostgreSQL outbox with isolated storage: see [outbox-python.md](outbox-python.md). The two tables are not interoperable.
+> Python writes to and drains this same table (separated by scope): see [outbox-python.md](outbox-python.md). Do not give a .NET and a Python service the same scope name.
 
 A service that changes its database and then publishes can crash between the two, or find the broker down: the change committed and the
 message is lost. The outbox stores the message **in the same local transaction as the change**; a background dispatcher publishes

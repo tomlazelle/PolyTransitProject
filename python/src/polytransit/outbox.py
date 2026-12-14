@@ -11,9 +11,9 @@ Three parts, deliberately separate:
   the database clock, so a holder whose lease was taken over cannot change the row.
 * :class:`OutboxDispatcher` publishes claimed rows through any :class:`~polytransit.transport.MessageTransport`.
 
-Storage is **isolated from the .NET outbox**: the Python table is ``polytransit_py_outbox_v1`` and every row has a mandatory, non-empty
-owner scope. The two SDKs' claim and retry bookkeeping is not compatible, so neither reads the other's table (docs/adr/014).
-Nothing here creates tables implicitly; call :meth:`PostgresOutboxStore.create_schema` or apply ``docs/outbox-python-postgres.sql``.
+Storage is the **same table as the .NET outbox** (``polytransit_outbox``, docs/outbox-postgres.sql): rows are separated by the owner scope,
+which Python requires to be non-empty. A Python worker claims with the .NET rule, so it also honours the ordering keys .NET writers set.
+Nothing here creates tables implicitly; call :meth:`PostgresOutboxStore.create_schema` or apply ``docs/outbox-postgres.sql``.
 """
 from __future__ import annotations
 
@@ -30,6 +30,7 @@ from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 
 from .contracts import ContractIdentity
+from .envelope import H_CONTRACT_VERSION
 from .errors import PolyTransitError, StartupError
 from .transport import (
     EventRouteTransport, MessageTransport, OutboundTransportMessage, PublishOutcome, TransportCapabilities, UnsupportedTransportCapabilityError,
@@ -41,28 +42,22 @@ if TYPE_CHECKING:
 
 log = logging.getLogger("polytransit.outbox")
 
-SCHEMA_VERSION = 1
-TABLE = "polytransit_py_outbox_v1"
+TABLE = "polytransit_outbox"
 MAX_SCOPE_LENGTH = 200
 
-SCHEMA = f"""-- PolyTransit Python outbox, schema version {SCHEMA_VERSION} (docs/outbox-python.md). Isolated from the .NET table 'polytransit_outbox'.
--- One row per message, written in the SAME PostgreSQL transaction as the caller's business change. owner is the mandatory logical scope:
--- a dispatcher claims only rows of its own scope. message_id is the envelope messageId, reused on every attempt; headers/body are the wire
--- message exactly. A claim sets claim_token and lease_until (database clock); state 'failed' is poison and is never retried automatically.
--- attempts counts claims that reached the broker's decision; deferrals counts claims that never left the process (broker unreachable) and are not
--- charged against max_attempts, so an outage never poisons committed messages.
-SELECT pg_advisory_xact_lock(hashtext('{TABLE}'));
-CREATE TABLE IF NOT EXISTS {TABLE} (
+# Identical to the .NET store's schema (docs/outbox-postgres.sql); a test keeps them equal. The advisory lock is the .NET one, so a .NET
+# and a Python process creating the table at the same time serialize with each other.
+SCHEMA = """SELECT pg_advisory_xact_lock(hashtextextended('polytransit_outbox_schema', 0));
+CREATE TABLE IF NOT EXISTS polytransit_outbox (
     seq             bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    owner           text        NOT NULL CHECK (owner <> '' AND length(owner) <= {MAX_SCOPE_LENGTH}),
-    message_id      uuid        NOT NULL,
+    message_id      uuid        NOT NULL UNIQUE,
     contract        text        NOT NULL,
     endpoint        text,
+    ordering_key    text,
     headers         jsonb       NOT NULL,
     body            text        NOT NULL,
     state           text        NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'sent', 'failed')),
     attempts        integer     NOT NULL DEFAULT 0,
-    deferrals       integer     NOT NULL DEFAULT 0,
     next_attempt_at timestamptz NOT NULL DEFAULT now(),
     lease_until     timestamptz,
     claim_token     text,
@@ -70,10 +65,18 @@ CREATE TABLE IF NOT EXISTS {TABLE} (
     created_at      timestamptz NOT NULL DEFAULT now(),
     sent_at         timestamptz,
     failed_at       timestamptz,
-    UNIQUE (owner, message_id)
+    owner           text        NOT NULL DEFAULT ''
 );
-CREATE INDEX IF NOT EXISTS {TABLE}_pending_idx ON {TABLE} (owner, next_attempt_at, seq) WHERE state = 'pending';
-CREATE INDEX IF NOT EXISTS {TABLE}_sent_idx ON {TABLE} (owner, sent_at) WHERE state = 'sent';
+DO $$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('polytransit_outbox') AND attname = 'owner' AND NOT attisdropped) THEN
+        ALTER TABLE polytransit_outbox ADD COLUMN owner text NOT NULL DEFAULT '';
+        DROP INDEX IF EXISTS polytransit_outbox_pending_idx;
+        DROP INDEX IF EXISTS polytransit_outbox_key_idx;
+    END IF;
+END $$;
+CREATE INDEX IF NOT EXISTS polytransit_outbox_pending_owner_idx ON polytransit_outbox (owner, next_attempt_at, seq) WHERE state = 'pending';
+CREATE INDEX IF NOT EXISTS polytransit_outbox_key_owner_idx ON polytransit_outbox (owner, ordering_key, seq) WHERE ordering_key IS NOT NULL AND state <> 'sent';
+CREATE INDEX IF NOT EXISTS polytransit_outbox_sent_idx ON polytransit_outbox (sent_at) WHERE state = 'sent';
 """
 
 
@@ -114,7 +117,7 @@ def _schema_guard() -> Iterator[None]:
         yield
     except asyncpg.UndefinedTableError as ex:
         raise OutboxSchemaError(f"The outbox table '{TABLE}' does not exist. Call PostgresOutboxStore.create_schema() once, or apply "
-                                "docs/outbox-python-postgres.sql as a migration.") from ex
+                                "docs/outbox-postgres.sql as a migration.") from ex
 
 
 # -- records ---------------------------------------------------------------------------------------------------------------
@@ -133,7 +136,10 @@ class OutboxRecord:
 
     def to_message(self) -> OutboundTransportMessage:
         """The stored wire message, unchanged: bytes, headers and message id are exactly what was enqueued."""
-        return OutboundTransportMessage(ContractIdentity.parse(self.contract), self.body, dict(self.headers), self.endpoint)
+        # The .NET store keeps only the contract *name* in the contract column; the version travels in x-contract-version.
+        version = self.headers.get(H_CONTRACT_VERSION)
+        identity = ContractIdentity(self.contract, version) if version is not None else ContractIdentity.parse(self.contract)
+        return OutboundTransportMessage(identity, self.body, dict(self.headers), self.endpoint)
 
 
 @dataclass(frozen=True)
@@ -188,10 +194,10 @@ class OutboxOptions:
 _INSERT = f"""
 INSERT INTO {TABLE} (owner, message_id, contract, endpoint, headers, body)
 VALUES ($1, $2, $3, $4, $5::jsonb, $6)
-ON CONFLICT (owner, message_id) DO NOTHING
+ON CONFLICT (message_id) DO NOTHING
 RETURNING seq
 """
-_EXISTING = f"SELECT contract, endpoint, headers::text, body FROM {TABLE} WHERE owner = $1 AND message_id = $2"
+_EXISTING = f"SELECT contract, endpoint, headers::text, body, owner FROM {TABLE} WHERE message_id = $1"
 
 
 class PostgresOutboxWriter:
@@ -222,17 +228,18 @@ class PostgresOutboxWriter:
             raise ValueError("An outbox message is stored and published as a persistent message with no expiry; ttl_seconds and persistent=False "
                              "cannot be stored. Use publish() for a message that expires.")
         message_id = uuid.UUID(message.message_id)
-        contract, headers, body = str(message.contract), json.dumps(message.headers, ensure_ascii=False), message.body.decode("utf-8")
+        contract, headers, body = message.contract.name, json.dumps(message.headers, ensure_ascii=False), message.body.decode("utf-8")
         with _schema_guard():
             row = await connection.fetchrow(_INSERT, self.scope, message_id, contract, message.endpoint, headers, body)
             if row is not None:
                 return True
-            existing = await connection.fetchrow(_EXISTING, self.scope, message_id)
-        if existing is not None and existing[0] == contract and existing[1] == message.endpoint and existing[3] == body \
+            existing = await connection.fetchrow(_EXISTING, message_id)
+        if existing is not None and existing[4] == self.scope and existing[0] == contract and existing[1] == message.endpoint and existing[3] == body \
                 and json.loads(existing[2]) == message.headers:
             return False
-        raise OutboxMessageConflictError(f"Message id {message_id} is already enqueued in scope '{self.scope}' with different content (or its row is not visible "
-                                         "to this transaction). A message is immutable once enqueued; use a new message id for a new message.")
+        raise OutboxMessageConflictError(f"Message id {message_id} is already in the outbox with different content or in another scope (or its row is "
+                                         "not visible to this transaction). Message ids are unique across the whole table and a message is immutable "
+                                         "once enqueued; use a new message id for a new message.")
 
     async def enqueue_event(self, connection: Any, contract_name: str, payload: Any, *, correlation_id: str | None = None,
                             causation_id: str | None = None) -> uuid.UUID:
@@ -256,7 +263,7 @@ class PostgresOutboxWriter:
 
 
 # -- store -----------------------------------------------------------------------------------------------------------------
-_COLUMNS = "seq, message_id::text, contract, endpoint, headers::text, body, attempts, claim_token"
+_COLUMNS_O = "o.seq, o.message_id::text, o.contract, o.endpoint, o.headers::text, o.body, o.attempts, o.claim_token"
 
 _POISON_EXHAUSTED = f"""
 UPDATE {TABLE} SET state = 'failed', failed_at = now(), lease_until = NULL, claim_token = NULL,
@@ -266,13 +273,17 @@ UPDATE {TABLE} SET state = 'failed', failed_at = now(), lease_until = NULL, clai
                 FOR UPDATE SKIP LOCKED)
 """
 _CLAIM = f"""
-UPDATE {TABLE} SET attempts = attempts + 1, lease_until = now() + $3::interval, claim_token = $4
- WHERE seq IN (SELECT seq FROM {TABLE}
-                WHERE owner = $1 AND state = 'pending' AND attempts < $5 AND next_attempt_at <= now()
-                  AND (lease_until IS NULL OR lease_until < now())
-                ORDER BY next_attempt_at, seq LIMIT $2
-                FOR UPDATE SKIP LOCKED)
-RETURNING {_COLUMNS}
+WITH due AS (
+    SELECT o.seq FROM {TABLE} o
+     WHERE o.owner = $1 AND o.state = 'pending' AND o.attempts < $5 AND o.next_attempt_at <= now() AND (o.lease_until IS NULL OR o.lease_until < now())
+       AND (o.ordering_key IS NULL OR NOT EXISTS (
+            SELECT 1 FROM {TABLE} p
+             WHERE p.owner = o.owner AND p.ordering_key = o.ordering_key AND p.seq < o.seq AND p.state <> 'sent'))
+     ORDER BY o.seq LIMIT $2
+     FOR UPDATE OF o SKIP LOCKED)
+UPDATE {TABLE} o SET attempts = o.attempts + 1, lease_until = now() + $3::interval, claim_token = $4
+  FROM due WHERE o.seq = due.seq
+RETURNING {_COLUMNS_O}
 """
 _COMPLETE = f"""
 UPDATE {TABLE} SET state = 'sent', sent_at = now(), lease_until = NULL, claim_token = NULL, last_error = NULL
@@ -283,9 +294,11 @@ _FAIL = f"""
 UPDATE {TABLE} SET
        state = CASE WHEN $4 OR (NOT $10 AND attempts >= $5) THEN 'failed' ELSE 'pending' END,
        failed_at = CASE WHEN $4 OR (NOT $10 AND attempts >= $5) THEN now() END,
-       next_attempt_at = now() + make_interval(secs => LEAST($7::float8, $6::float8 * power($8::float8, LEAST(GREATEST(attempts + deferrals - 1, 0), 60)))),
+       next_attempt_at = now() + make_interval(secs => CASE
+            WHEN $6::float8 = 0 THEN 0
+            WHEN $10 THEN LEAST($7::float8, GREATEST($6::float8, extract(epoch FROM now() - created_at) / 4))
+            ELSE LEAST($7::float8, $6::float8 * power($8::float8, LEAST(GREATEST(attempts - 1, 0), 60))) END),
        attempts = CASE WHEN $10 THEN GREATEST(attempts - 1, 0) ELSE attempts END,
-       deferrals = CASE WHEN $10 THEN deferrals + 1 ELSE deferrals END,
        lease_until = NULL, claim_token = NULL, last_error = $9
  WHERE owner = $1 AND message_id = $2 AND claim_token = $3 AND state = 'pending' AND lease_until > now()
 RETURNING state
@@ -331,12 +344,16 @@ class PostgresOutboxStore:
 
     async def create_schema(self) -> None:
         """Create the outbox table and indexes if missing (idempotent, serialized by an advisory lock). In production prefer applying
-        ``docs/outbox-python-postgres.sql`` as a migration, so the application role needs no DDL rights."""
+        ``docs/outbox-postgres.sql`` as a migration, so the application role needs no DDL rights."""
         await (await self._get_pool()).execute(SCHEMA)
 
     async def claim(self, batch_size: int, lease: timedelta, max_attempts: int) -> list[OutboxRecord]:
         """Claim up to ``batch_size`` due rows under ``lease``; every claim counts as an attempt. Rows that already used ``max_attempts``
         without a recorded result (a dispatcher crashed holding them) become poison instead of being claimed again."""
+        return (await self.claim_counted(batch_size, lease, max_attempts))[0]
+
+    async def claim_counted(self, batch_size: int, lease: timedelta, max_attempts: int) -> tuple[list[OutboxRecord], int]:
+        """:meth:`claim`, also returning how many rows this call poisoned for using every attempt without a result."""
         pool = await self._get_pool()
         token = uuid.uuid4().hex
         with _schema_guard():
@@ -348,7 +365,7 @@ class PostgresOutboxStore:
             self.abandoned += abandoned
             log.error("Outbox '%s': %d message(s) used all %d attempts without a recorded result (a dispatcher crashed or was cancelled while "
                       "holding them) and are now poison; see list_failed()", self.scope, abandoned, max_attempts)
-        return [OutboxRecord(r[0], r[1], r[2], r[3], json.loads(r[4]), r[5].encode("utf-8"), r[6], r[7]) for r in sorted(rows, key=lambda r: r[0])]
+        return [OutboxRecord(r[0], r[1], r[2], r[3], json.loads(r[4]), r[5].encode("utf-8"), r[6], r[7]) for r in sorted(rows, key=lambda r: r[0])], abandoned
 
     async def complete(self, record: OutboxRecord) -> bool:
         """Mark the row sent. ``False`` when the claim expired or was replaced (the row is untouched and will be published again)."""
@@ -358,7 +375,7 @@ class PostgresOutboxStore:
 
     async def fail(self, record: OutboxRecord, error: str, options: OutboxOptions, *, permanent: bool = False, not_sent: bool = False) -> FailOutcome:
         """Record a failed attempt: retry after the backoff delay, or poison when attempts are exhausted or ``permanent``. ``not_sent``: nothing
-        left this process (the broker was unreachable), so the attempt is not charged against ``max_attempts``; the delay still grows."""
+        left this process (the broker was unreachable), so the attempt is not charged against ``max_attempts``; the delay grows with the row's age (no extra column: the table is shared with .NET)."""
         pool = await self._get_pool()
         with _schema_guard():
             state = await pool.fetchval(_FAIL, self.scope, uuid.UUID(record.message_id), record.claim_token, permanent and not not_sent,
@@ -434,18 +451,20 @@ class OutboxDispatcher:
         self._routes: set[ContractIdentity] = set()
         self._task: asyncio.Task[None] | None = None
         self._stopping = asyncio.Event()
+        self._start_lock = asyncio.Lock()
         self._started_transport = False
 
     # -- lifecycle ------------------------------------------------------------------------------------------
     async def start(self) -> None:
         """Start the transport if it is not ready, then dispatch in the background until :meth:`stop`."""
-        if self._task is not None:
-            return
-        if not self._transport.is_ready:
-            await self._start_transport()
-            self._started_transport = True
-        self._stopping.clear()
-        self._task = asyncio.ensure_future(self._run())
+        async with self._start_lock:
+            if self._task is not None:
+                return
+            if not self._transport.is_ready:
+                await self._start_transport()
+                self._started_transport = True
+            self._stopping.clear()
+            self._task = asyncio.ensure_future(self._run())
 
     async def _start_transport(self) -> None:
         """Start the transport, retrying a transient failure (the broker is not up yet) within ``startup_retry_timeout``, like ``Messaging.start``."""
@@ -456,11 +475,11 @@ class OutboxDispatcher:
                 await self._transport.start()
                 return
             except StartupError as ex:
+                await self._transport.stop()   # a half-started transport must not leak its connection
                 if not self._transport.is_transient(ex.__cause__) or loop.time() >= deadline:
                     raise
                 wait = min(delay, 10.0) * (0.5 + random.random())
                 log.warning("Outbox '%s': the transport is not available yet (%s); retrying in %.1fs", self._store.scope, ex, wait)
-                await self._transport.stop()
                 await asyncio.sleep(wait)
                 delay *= 2
 
@@ -492,17 +511,22 @@ class OutboxDispatcher:
             idle = True
             try:
                 idle = (await self.run_once()).claimed == 0
-                if loop.time() >= next_purge:
-                    purged = await self._store.purge_sent(o.retention)
-                    next_purge = loop.time() + o.purge_interval.total_seconds()
-                    if purged:
-                        log.info("Outbox '%s': purged %d sent row(s)", self._store.scope, purged)
             except asyncio.CancelledError:
                 raise
             except Exception as ex:  # noqa: BLE001 - the loop must survive a database or transport outage
                 self.stats.round_errors += 1
                 self.stats.last_error = f"{type(ex).__name__}: {ex}"
                 log.error("Outbox '%s': dispatch round failed: %s", self._store.scope, ex)
+            if loop.time() >= next_purge:   # its own failure (for example a role without DELETE) is not a failed dispatch round
+                next_purge = loop.time() + o.purge_interval.total_seconds()
+                try:
+                    purged = await self._store.purge_sent(o.retention)
+                    if purged:
+                        log.info("Outbox '%s': purged %d sent row(s)", self._store.scope, purged)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as ex:  # noqa: BLE001
+                    log.error("Outbox '%s': purging sent rows failed (will retry in %s): %s", self._store.scope, o.purge_interval, ex)
             if idle:
                 with contextlib.suppress(asyncio.TimeoutError):
                     await asyncio.wait_for(self._stopping.wait(), max(o.poll_interval, 0.05))
@@ -511,9 +535,7 @@ class OutboxDispatcher:
     async def run_once(self) -> DispatchResult:
         """Claim a batch, publish each row with its stored message id, record every result. Cancellation hands the batch back first."""
         o, result = self._options, DispatchResult()
-        abandoned_before = self._store.abandoned
-        records = await self._store.claim(o.batch_size, o.lease, o.max_attempts)
-        abandoned = self._store.abandoned - abandoned_before
+        records, abandoned = await self._store.claim_counted(o.batch_size, o.lease, o.max_attempts)
         result.poisoned += abandoned
         self.stats.poisoned += abandoned
         result.claimed = len(records)
@@ -540,7 +562,7 @@ class OutboxDispatcher:
         except Exception:
             # The database failed while recording a result: hand the rest back at once instead of holding it for the lease. The row whose
             # result was lost stays leased and is published again after its lease (at-least-once).
-            await asyncio.shield(self._release_after_cancel(None, records[index + 1:]))
+            await asyncio.shield(self._release_after_cancel(None, records[index + 1:] if in_flight is not None else records[index:]))
             raise
         return result
 
@@ -604,7 +626,7 @@ class OutboxDispatcher:
 
 
 __all__ = [
-    "SCHEMA_VERSION", "TABLE", "SCHEMA", "OutboxError", "OutboxTransactionRequiredError", "OutboxMessageConflictError", "OutboxSchemaError",
+    "TABLE", "SCHEMA", "OutboxError", "OutboxTransactionRequiredError", "OutboxMessageConflictError", "OutboxSchemaError",
     "OutboxRecord", "FailedMessage", "FailOutcome", "OutboxOptions", "PostgresOutboxWriter", "PostgresOutboxStore", "DispatchResult",
     "DispatcherStats", "OutboxDispatcher",
 ]

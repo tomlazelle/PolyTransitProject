@@ -350,6 +350,11 @@ class Messaging:
         while True:
             try:
                 await self._load_contracts()
+                if not self._ready:   # a process that only prepares messages never calls stop(): do not leave the registry client open
+                    client, self._refresh_registry = self._refresh_registry, None
+                    if client is not None:
+                        await self._store.wait_idle()
+                        await client.aclose()
                 return
             except StartupError as ex:
                 if not self._is_transient(ex.__cause__) or asyncio.get_running_loop().time() >= deadline:

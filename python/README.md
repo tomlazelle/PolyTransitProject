@@ -53,7 +53,7 @@ Request/response: `m.requests("req:1.0", "resp:1.0")` then `await m.request("req
 ## Transactional outbox (optional)
 
 `pip install polytransit[postgres]`. Enqueue messages in your own `asyncpg` transaction with `PostgresOutboxWriter` and publish them reliably with
-`OutboxDispatcher`: at-least-once, scoped, with leases, retries and poison handling. Storage is isolated from the .NET outbox. See
+`OutboxDispatcher`: at-least-once, scoped, with leases, retries and poison handling. It uses the same table as the .NET outbox, separated by scope. See
 [`docs/outbox-python.md`](../docs/outbox-python.md).
 
 Status: alpha. Python 3.11+.

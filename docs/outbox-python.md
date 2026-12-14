@@ -34,7 +34,7 @@ async with pool.acquire() as conn, conn.transaction():                     # YOU
 
 # --- the worker (publishes; any number of instances) ---------------------------------------------------------
 store = PostgresOutboxStore("orders", pool=pool)                           # or a dsn
-await store.create_schema()                                                # once; in production apply docs/outbox-python-postgres.sql instead
+await store.create_schema()                                                # once; in production apply docs/outbox-postgres.sql instead
 async with OutboxDispatcher(store, RabbitMqTransport("orders-worker", AMQP), OutboxOptions()):
     await stop_event.wait()
 ```
@@ -69,7 +69,7 @@ runs the loop; `run_once()` runs one round for tests or your own scheduler. A di
 | --- | --- |
 | Broker confirms | Row becomes `sent` |
 | Publish fails after reaching the broker (nack, unroutable, unknown outcome, command endpoint not found) | Next attempt after an exponential delay (`retry_initial_delay` 1 s, factor 2, up to `retry_max_delay` 300 s); `last_error` records the neutral outcome; the attempt counts |
-| Nothing left the process (broker unreachable, the neutral *not-sent* outcome) | Same backoff, but the attempt is **not** charged against `max_attempts` (`deferrals` counts it): a long outage never poisons committed messages |
+| Nothing left the process (broker unreachable, the neutral *not-sent* outcome) | Same backoff, but the attempt is **not** charged against `max_attempts` ; its delay grows with the row's age): a long outage never poisons committed messages |
 | `max_attempts` (default 10) reached | Row becomes **poison** (`failed`): kept, never retried automatically, logged as an error and counted in `stats.poisoned` |
 | A command on a transport without `COMMANDS` (or an event without `EVENTS`) | Poison at once with an explicit `unsupported: ...` reason; never published as something else |
 | Dispatcher crashes mid-batch | Its rows are reclaimed once the lease expires. The crashed attempt counts, so a record that keeps killing its dispatcher ends as poison; that poisoning is logged as an error and counted in `stats.poisoned` and `store.abandoned` |
@@ -92,23 +92,39 @@ ordering guarantee** across several dispatchers, retries and backoff.
 | Task | How |
 | --- | --- |
 | Backlog and poison counts | `await store.counts()` -> `{"pending": n, "sent": n, "failed": n}` |
-| Look at poison rows | `await store.list_failed()`, or `SELECT message_id, contract, attempts, last_error, failed_at FROM polytransit_py_outbox_v1 WHERE owner = 'orders' AND state = 'failed'` |
-| Retry a poison message after fixing the cause | `UPDATE polytransit_py_outbox_v1 SET state = 'pending', attempts = 0, failed_at = NULL, next_attempt_at = now() WHERE owner = 'orders' AND message_id = '...'` |
-| Drop a poison message | `DELETE FROM polytransit_py_outbox_v1 WHERE owner = 'orders' AND message_id = '...' AND state = 'failed'` |
+| Look at poison rows | `await store.list_failed()`, or `SELECT message_id, contract, attempts, last_error, failed_at FROM polytransit_outbox WHERE owner = 'orders' AND state = 'failed'` |
+| Retry a poison message after fixing the cause | `UPDATE polytransit_outbox SET state = 'pending', attempts = 0, failed_at = NULL, next_attempt_at = now() WHERE owner = 'orders' AND message_id = '...'` |
+| Drop a poison message | `DELETE FROM polytransit_outbox WHERE owner = 'orders' AND message_id = '...' AND state = 'failed'` |
 | Retention | The dispatcher deletes sent rows older than `retention` (7 days), checked every `purge_interval` (1 hour); `store.purge_sent(timedelta)` does it on demand |
 | Dispatcher health | `dispatcher.stats` (`sent`, `retried`, `poisoned`, `lost`, `round_errors`, `last_error`); alert on a growing `pending`, a rising `failed` and `round_errors` |
 
 Credentials: the application's role needs `SELECT, INSERT` on the table (plus its business tables, and `USAGE` on the table's identity sequence): `INSERT ... RETURNING` and the duplicate check read it. The worker's needs `SELECT, UPDATE, DELETE` and no DDL.
 
-## Schema, scope and the .NET outbox
+## One table, shared with the .NET outbox
 
-The schema is [outbox-python-postgres.sql](outbox-python-postgres.sql): one idempotent script (`CREATE ... IF NOT EXISTS`, serialized by an advisory lock). Nothing
-creates tables implicitly. Call `PostgresOutboxStore.create_schema()` once, or run the script as a migration so the application role needs no DDL rights.
+Python and .NET use the **same table**, `polytransit_outbox` ([outbox-postgres.sql](outbox-postgres.sql)), and the same schema (a test compares the Python DDL with the
+.NET store's and with this file). Nothing creates tables implicitly: call `PostgresOutboxStore.create_schema()` once, or run the script as a migration so the application
+role needs no DDL rights. Creation takes the same advisory lock as the .NET store, so a .NET and a Python process starting together serialize.
 
-**Isolation, not interoperability.** The Python table is `polytransit_py_outbox_v1` (the `v1` is the schema version) and every row has a mandatory, non-empty
-`owner` scope (at most 200 characters). A dispatcher claims only rows of its own scope. The .NET table `polytransit_outbox` has a different shape and claim
-contract (ordering keys, a default `''` scope), and the two SDKs' bookkeeping is not compatible, so a Python worker never reads .NET rows and a .NET worker never
-reads Python rows, even in the same database. Pick one SDK per scope. To move a service between SDKs, drain the old outbox first.
+Rows are separated by the `owner` **scope**. Python requires a non-empty scope (at most 200 characters); the .NET default scope `''` is not used by Python writers. A worker
+claims only rows of its own scope, with the .NET claim rule, so mixed deployments are safe:
+
+| Combination | Works because |
+| --- | --- |
+| .NET writer, Python worker (same scope) | The worker honours the writer's **ordering keys**: a keyed row waits while an earlier row of its key is not `sent`, and a poison row blocks its key until an operator decides. The `contract` column holds the contract name only, as in .NET; the version comes from `x-contract-version`. |
+| Python writer, .NET worker (same scope) | Python rows carry no ordering key and the stored message is the canonical envelope, so the .NET dispatcher publishes them like its own. |
+| Different scopes | Never touched by each other's workers, claims, purges or requeues. |
+
+Rules:
+
+* **Never give a .NET service and a Python service the same scope name** unless you mean them to share one outbox. Nothing registers who owns a scope, so a collision is not detected and
+  either worker would publish the other's rows through its own broker credential.
+* **Message ids are unique across the whole table** (`UNIQUE (message_id)`, as in .NET): the same id under another scope, or with different content, is an `OutboxMessageConflictError`.
+* **Python does not write ordering keys.** If you need ordered delivery per key, use the .NET writer.
+* **Use registry validation for every publisher** that writes to a shared scope (no `validate=False`): the worker republishes whatever bytes it finds and does not re-validate, so the enqueue-time check
+  is the only gate. The outbox does not enforce this yet.
+* **Failure accounting differs from .NET on purpose.** .NET charges every failed publish against its attempt limit, so a long broker outage can poison rows. Python does not charge a not-sent
+  outcome (and keeps the delay growing with the row's age instead of an attempt counter, because the shared table has no spare column). Each worker applies its own rule to the rows it claims.
 
 ## Tests
 
@@ -116,3 +132,5 @@ reads Python rows, even in the same database. Pick one SDK per scope. To move a 
 immutable idempotent enqueue, concurrent claims that never overlap, scope isolation, lease expiry, reclaim and fencing, crash-to-poison, retry and poison,
 unknown-outcome identity, cancellation, retention, and events and commands delivered to real consumers. Set `POLYTRANSIT_POSTGRES_URL` and `POLYTRANSIT_AMQP_URL`;
 without them the service tests are skipped, which is not evidence.
+
+`python/tests/test_outbox_dotnet.py` runs the real .NET `Outbox.Writer` and `Outbox.Worker` samples (Compose profile `outbox`, scope `orders`): a .NET writer (ordering keys, committed and rolled-back orders) feeding a Python worker, and a Python writer feeding the .NET worker, each delivered to a real consumer. It needs `POLYTRANSIT_OUTBOX_WRITER_URL` and the worker stop/start commands (see the file header).

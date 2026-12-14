@@ -32,12 +32,13 @@
       "sources": [
         "python/src/polytransit/outbox.py",
         "docs/outbox-python.md",
-        "docs/outbox-python-postgres.sql"
+        "docs/outbox-postgres.sql"
       ],
       "tests": [
-        "python/tests/test_outbox.py"
+        "python/tests/test_outbox.py",
+        "python/tests/test_outbox_dotnet.py"
       ],
-      "note": "Optional transactional PostgreSQL outbox: enqueue in the caller's asyncpg transaction, scoped claims with leases and fencing tokens, bounded retries, poison rows, retention, and a dispatcher over any transport with events and commands. PostgreSQL only. The Python table is isolated from the .NET outbox table; the two are not interoperable. At-least-once, no ordering keys, no automatic poison replay."
+      "note": "Optional transactional PostgreSQL outbox: enqueue in the caller's asyncpg transaction, scoped claims with leases and fencing tokens, bounded retries, poison rows, retention, and a dispatcher over any transport with events and commands. PostgreSQL only. Uses the .NET outbox table (scope-separated) and its claim rule, with cross-SDK tests against the .NET writer and worker samples. At-least-once; Python writes no ordering keys; no automatic poison replay."
     },
     "net-rabbitmq": {
       "sources": [
