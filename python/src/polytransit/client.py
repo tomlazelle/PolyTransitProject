@@ -341,7 +341,52 @@ class Messaging:
     def _is_transient(self, error: BaseException | None) -> bool:
         return error is not None and (isinstance(error, _TRANSIENT) or self._transport.is_transient(error))
 
+    async def load_contracts(self) -> None:
+        """Load and check every declared contract without connecting to the broker, so :meth:`prepare_event`, :meth:`prepare_command` and an
+        outbox writer (:mod:`polytransit.outbox`) work in a process that never publishes itself. Idempotent; :meth:`start` does it too.
+        Retries a transient registry failure within ``startup_retry_timeout``, like :meth:`start`."""
+        deadline = asyncio.get_running_loop().time() + self._startup_retry
+        delay = 0.5
+        while True:
+            created_client = self._refresh_registry is None   # only close a client this call created, never one start() or a refresh is using
+            try:
+                await self._load_contracts()
+                if created_client and not self._ready:   # a process that only prepares messages never calls stop(): do not leave it open
+                    client, self._refresh_registry = self._refresh_registry, None
+                    if client is not None:
+                        await self._store.wait_idle()
+                        await client.aclose()
+                return
+            except StartupError as ex:
+                if not self._is_transient(ex.__cause__) or asyncio.get_running_loop().time() >= deadline:
+                    raise
+                wait = min(delay, 10.0) * (0.5 + random.random())
+                log.warning("Contract registry unavailable (%s); retrying in %.1fs", ex, wait)
+                await asyncio.sleep(wait)
+                delay *= 2
+
     async def _start_once(self) -> None:
+        await self._load_contracts()
+        transport = self._transport
+        for identity in self._publishes.values():
+            transport.declare_publisher(identity)
+        await transport.start()
+        if self._consumes or self._commands:
+            transport.require(TransportCapabilities.CONSUMING, "Consuming events and commands needs a transport that delivers messages.")
+            assert isinstance(transport, ConsumerTransport)
+            endpoints = [ConsumerEndpoint(identity, self._pipeline_handler(identity, handler, command), command)
+                         for command, group in ((False, self._consumes), (True, self._commands)) for identity, handler in group]
+            await transport.start_consuming(endpoints, ConsumeSettings(self._schedule, self._shutdown_timeout))
+        if self._requests:
+            self._reply_queue = await self._request_transport().start_reply_consumer(self._on_reply)
+        if self._notify_handler is not None or self._refresh_on_notification:
+            await self._start_notifications()
+        self._ready = True
+        if self._refresh_interval > 0 and (self._refresh_task is None or self._refresh_task.done()):
+            self._refresh_task = asyncio.ensure_future(self._reconcile_loop())
+        log.info("Messaging runtime ready (%d contract(s))", len(self._store.items))
+
+    async def _load_contracts(self) -> None:
         wanted = self._declared()
         required = {*self._publishes.values(), *self._sends.values(), *(i for i, _ in self._consumes),
                     *(i for i, _ in self._commands), *self._request_contracts()}   # a failure to load these fails startup
@@ -381,25 +426,6 @@ class Messaging:
             err = StartupError("Messaging startup failed:\n  - " + "\n  - ".join(problems))
             err.__cause__ = transient
             raise err
-
-        transport = self._transport
-        for identity in self._publishes.values():
-            transport.declare_publisher(identity)
-        await transport.start()
-        if self._consumes or self._commands:
-            transport.require(TransportCapabilities.CONSUMING, "Consuming events and commands needs a transport that delivers messages.")
-            assert isinstance(transport, ConsumerTransport)
-            endpoints = [ConsumerEndpoint(identity, self._pipeline_handler(identity, handler, command), command)
-                         for command, group in ((False, self._consumes), (True, self._commands)) for identity, handler in group]
-            await transport.start_consuming(endpoints, ConsumeSettings(self._schedule, self._shutdown_timeout))
-        if self._requests:
-            self._reply_queue = await self._request_transport().start_reply_consumer(self._on_reply)
-        if self._notify_handler is not None or self._refresh_on_notification:
-            await self._start_notifications()
-        self._ready = True
-        if self._refresh_interval > 0 and (self._refresh_task is None or self._refresh_task.done()):
-            self._refresh_task = asyncio.ensure_future(self._reconcile_loop())
-        log.info("Messaging runtime ready (%d contract(s))", len(self._store.items))
 
     async def _start_notifications(self) -> None:
         self._transport.require(TransportCapabilities.NOTIFICATIONS, "Registry notifications are delivered over the broker.")
@@ -673,7 +699,20 @@ class Messaging:
     async def _publish(self, identity: ContractIdentity, payload: Any, correlation_id: str | None, causation_id: str | None,
                        span: Any, endpoint: str | None = None, *, message_id: uuid.UUID | None = None,
                        extra_headers: dict[str, str] | None = None, ttl_seconds: float | None = None) -> uuid.UUID:
-        contract = self._store.items[identity]
+        message = self._prepare(identity, payload, correlation_id, causation_id, span, endpoint, message_id=message_id,
+                                extra_headers=extra_headers, ttl_seconds=ttl_seconds)
+        await self._transport.publish(message)
+        log.info("Published message %s for contract %s", message.message_id, identity)
+        return uuid.UUID(message.message_id)
+
+    def _prepare(self, identity: ContractIdentity, payload: Any, correlation_id: str | None, causation_id: str | None,
+                 span: Any, endpoint: str | None = None, *, message_id: uuid.UUID | None = None,
+                 extra_headers: dict[str, str] | None = None, ttl_seconds: float | None = None) -> OutboundTransportMessage:
+        """Validate ``payload`` and build the canonical envelope, headers and trace context. Shared by publishing and the outbox, so a
+        message that waited in a table is byte-for-byte what a direct publish would have sent. Touches no broker."""
+        contract = self._store.items.get(identity)
+        if contract is None:
+            raise StartupError(f"Contract {identity} is not loaded: call start() or load_contracts() first.")
 
         # Validate exactly the JSON that will be sent.
         payload_json = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
@@ -703,9 +742,37 @@ class Messaging:
             headers.update(extra_headers)
         telemetry.inject(self._tracing, headers)
         body = json.dumps(envelope, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-        await self._transport.publish(OutboundTransportMessage(identity, body, headers, endpoint, ttl_seconds))
-        log.info("Published message %s for contract %s", message_id, identity)
-        return message_id
+        return OutboundTransportMessage(identity, body, headers, endpoint, ttl_seconds)
+
+    def is_validated(self, contract_name: str, *, command: bool = False) -> bool:
+        """Whether ``contract_name`` is declared (``publishes``, or ``sends`` with ``command=True``) **with** registry validation. False when it was
+        declared ``validate=False`` or not declared at all."""
+        identity = (self._sends if command else self._publishes).get(contract_name)
+        return identity is not None and identity in self._strict
+
+    # -- preparing without publishing (the transactional outbox, docs/outbox-python.md) ------------------------
+    def prepare_event(self, contract_name: str, payload: Any, *, correlation_id: str | None = None,
+                      causation_id: str | None = None) -> OutboundTransportMessage:
+        """Validate ``payload`` and build the event exactly as :meth:`publish` would send it, but send nothing and need no broker
+        connection (contracts must be loaded: :meth:`start` or :meth:`load_contracts`). Trace context and correlation are captured now."""
+        identity = self._publishes.get(contract_name)
+        if identity is None:
+            raise ValueError(f"{contract_name} is not declared for publishing. Call publishes('{contract_name}:<version>').")
+        with telemetry.publish_span(self._tracing, identity.name, identity.version, topology.exchange_name(identity.name)) as span:
+            return self._prepare(identity, payload, correlation_id, causation_id, span)
+
+    def prepare_command(self, contract_name: str, endpoint: str, payload: Any, *, correlation_id: str | None = None,
+                        causation_id: str | None = None) -> OutboundTransportMessage:
+        """The command counterpart of :meth:`prepare_event`: the message :meth:`send` would publish to ``endpoint``."""
+        if not topology.valid_endpoint(endpoint):
+            raise ValueError(f"{endpoint!r} is not a valid endpoint name: use 1-128 ASCII letters, digits, '.', '_' or '-', "
+                             "starting with a letter or digit.")
+        identity = self._sends.get(contract_name)
+        if identity is None:
+            raise ValueError(f"{contract_name} is not declared for sending. Call sends('{contract_name}:<version>').")
+        queue = topology.command_queue_name(endpoint, identity.name)
+        with telemetry.publish_span(self._tracing, identity.name, identity.version, queue, command=True) as span:
+            return self._prepare(identity, payload, correlation_id, causation_id, span, endpoint)
 
 
 class _PipelineHandler:

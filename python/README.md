@@ -50,4 +50,10 @@ Commands: `m.sends("name:1.0")` / `await m.send("name", "endpoint", payload)` se
 Request/response: `m.requests("req:1.0", "resp:1.0")` then `await m.request("req", "endpoint", payload, timeout=30)` returns the response payload; `m.responds("req:1.0", "resp:1.0", handler)` answers
 (the handler returns the response; `raise RequestFailure("code", "text")` rejects on purpose). Errors: `RequestTimeoutError`, `RequestFailedError`, `InvalidResponseError`. See [`docs/request-response.md`](../docs/request-response.md).
 
+## Transactional outbox (optional)
+
+`pip install polytransit[postgres]`. Enqueue messages in your own `asyncpg` transaction with `PostgresOutboxWriter` and publish them reliably with
+`OutboxDispatcher`: at-least-once, scoped, with leases, retries and poison handling. It uses the same table as the .NET outbox, separated by scope. See
+[`docs/outbox-python.md`](../docs/outbox-python.md).
+
 Status: alpha. Python 3.11+.

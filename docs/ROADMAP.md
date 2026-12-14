@@ -58,5 +58,5 @@ The ordered stories above (PT-101 to PT-405) are delivered; the issues are the r
 
 ## Next
 
-Tracked as open issues, in this order: the release pipeline check; the pluggable transport abstraction in Python, TypeScript and Go, then Azure Service Bus and AWS SNS/SQS adapters for each; Go parity (contract refresh and notifications, inbox, failed-message replay, generated models); PostgreSQL outbox for Python, TypeScript and Go; and a machine-readable SDK x transport x feature parity matrix. The README's table is the current, honest state until then.
+Tracked as open issues, in this order: the release pipeline check; the pluggable transport abstraction in Python, TypeScript and Go, then Azure Service Bus and AWS SNS/SQS adapters for each; Go parity (contract refresh and notifications, inbox, failed-message replay, generated models); PostgreSQL outbox for TypeScript and Go (Python's is done: [outbox-python](outbox-python.md)); and a machine-readable SDK x transport x feature parity matrix. The README's table is the current, honest state until then.
 

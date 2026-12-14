@@ -107,7 +107,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Build and start the stack
-        run: docker compose --profile inbox up -d --build --wait
+        run: docker compose --profile inbox --profile outbox up -d --build --wait
       - name: Smoke test
         run: |
           curl -sf localhost:5051/health/ready
@@ -126,6 +126,9 @@ jobs:
           POLYTRANSIT_MGMT_URL: http://localhost:15672
           POLYTRANSIT_PAUSE_BROKER_CMD: docker compose pause rabbitmq
           POLYTRANSIT_UNPAUSE_BROKER_CMD: docker compose unpause rabbitmq
+          POLYTRANSIT_OUTBOX_WRITER_URL: http://localhost:5053
+          POLYTRANSIT_OUTBOX_WORKER_STOP_CMD: docker compose --profile outbox stop outbox-worker
+          POLYTRANSIT_OUTBOX_WORKER_START_CMD: docker compose --profile outbox up -d --wait outbox-worker
         run: |
           pip install -e ".[test]"
           pytest -q

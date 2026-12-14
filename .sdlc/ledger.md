@@ -6,4 +6,6 @@ Allocated and retired IDs are recorded here so IDs are never reused within a che
 | ID | Kind | State | Date | Note |
 |---|---|---|---|---|
 | US-001 | document | Allocated | 2026-12-13 |  |
+| US-002 | document | Allocated | 2026-12-13 |  |
 | TEST-001 | document | Allocated | 2026-12-13 |  |
+| TEST-002 | document | Allocated | 2026-12-13 |  |

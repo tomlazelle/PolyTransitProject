@@ -1,0 +1,17 @@
+........................................................................ [ 15%]
+.............................................s.......................... [ 30%]
+........................................................................ [ 45%]
+........................................................................ [ 60%]
+........................................................................ [ 75%]
+.................................sssssss................................ [ 91%]
+..........................................                               [100%]
+=========================== short test summary info ============================
+SKIPPED [1] tests/test_integration.py:235: no .NET sample producer configured
+SKIPPED [1] tests/test_scheduling_live.py:71: no scheduling gateway / RabbitMQ / registry configured
+SKIPPED [1] tests/test_scheduling_live.py:91: no scheduling gateway / RabbitMQ / registry configured
+SKIPPED [1] tests/test_scheduling_live.py:117: no scheduling gateway / RabbitMQ / registry configured
+SKIPPED [1] tests/test_scheduling_live.py:146: no scheduling gateway / RabbitMQ / registry configured
+SKIPPED [1] tests/test_scheduling_live.py:175: no scheduling gateway / RabbitMQ / registry configured
+SKIPPED [1] tests/test_scheduling_live.py:184: set POLYTRANSIT_SCHEDULING_COMPOSE=1 to restart services
+SKIPPED [1] tests/test_scheduling_live.py:198: set POLYTRANSIT_SCHEDULING_COMPOSE=1 to stop the broker
+466 passed, 8 skipped in 91.37s (0:01:31)

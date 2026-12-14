@@ -1,5 +1,7 @@
 # Transactional outbox (.NET: PostgreSQL, SQL Server, MongoDB, RavenDB)
 
+> Python writes to and drains this same table (separated by scope): see [outbox-python.md](outbox-python.md). Do not give a .NET and a Python service the same scope name.
+
 A service that changes its database and then publishes can crash between the two, or find the broker down: the change committed and the
 message is lost. The outbox stores the message **in the same local transaction as the change**; a background dispatcher publishes
 committed messages afterwards and retries until the broker confirms. The decision record is [ADR 004](adr/004-transactional-outbox.md).

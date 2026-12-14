@@ -26,7 +26,19 @@
         "go/README.md"
       ],
       "tests": [],
-      "note": "Transactional application outboxes are currently .NET-only. A scheduling gateway does not join a caller\u2019s business transaction and is not an outbox substitute."
+      "note": "Transactional application outboxes for TypeScript and Go are not yet implemented (.NET and Python have them). A scheduling gateway does not join a caller\u2019s business transaction and is not an outbox substitute."
+    },
+    "python-outbox": {
+      "sources": [
+        "python/src/polytransit/outbox.py",
+        "docs/outbox-python.md",
+        "docs/outbox-postgres.sql"
+      ],
+      "tests": [
+        "python/tests/test_outbox.py",
+        "python/tests/test_outbox_dotnet.py"
+      ],
+      "note": "Optional transactional PostgreSQL outbox: enqueue in the caller's asyncpg transaction, scoped claims with leases and fencing tokens, bounded retries, poison rows, retention, and a dispatcher over any transport with events and commands. PostgreSQL only. Uses the .NET outbox table (scope-separated) and its claim rule, with cross-SDK tests against the .NET writer and worker samples. At-least-once; Python writes no ordering keys; no automatic poison replay."
     },
     "net-rabbitmq": {
       "sources": [
@@ -687,9 +699,9 @@
           ]
         },
         "outbox": {
-          "implementation": "unsupported",
+          "implementation": "native",
           "evidence": [
-            "outbox-gap"
+            "python-outbox"
           ]
         },
         "scheduling": {
