@@ -177,6 +177,12 @@ type ConsumerTransport interface {
 	Consume(endpoints []ConsumerEndpoint, settings ConsumeSettings)
 }
 
+// EventRouteTransport is implemented by transports that can create or verify an event's route on demand and idempotently (the outbox
+// dispatcher learns its contracts from the rows it claims). It declares CapEventRouteProvisioning.
+type EventRouteTransport interface {
+	EnsureEventRoute(ctx context.Context, contract ContractIdentity) error
+}
+
 // RequestTransport is implemented by transports that can carry request / response.
 type RequestTransport interface {
 	// ValidateReplyOwner returns an error when applicationName cannot own a reply address on this broker.

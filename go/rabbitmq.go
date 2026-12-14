@@ -275,6 +275,25 @@ func (t *RabbitMQTransport) DeclarePublisher(contract ContractIdentity) {
 	t.mu.Unlock()
 }
 
+// EnsureEventRoute declares the event's exchange now (idempotent) and keeps it declared across reconnects.
+func (t *RabbitMQTransport) EnsureEventRoute(_ context.Context, contract ContractIdentity) error {
+	s, err := t.current()
+	if err != nil {
+		return err
+	}
+	if err := withChannel(s.conn, func(ch *amqp.Channel) error {
+		return ch.ExchangeDeclare(exchangeName(contract.Name), "fanout", true, false, false, false, nil)
+	}); err != nil {
+		var ae *amqp.Error
+		if errors.As(err, &ae) && ae.Server { // the broker refused it (a different exchange type, no permission): a configuration problem, not an outage
+			return fmt.Errorf("%w: the broker refused to declare the exchange for %s: %v", ErrPublishRejected, contract, err)
+		}
+		return fmt.Errorf("%w: cannot declare the exchange for %s: %v", ErrTransportUnavailable, contract, err)
+	}
+	t.DeclarePublisher(contract)
+	return nil
+}
+
 func (t *RabbitMQTransport) ConsumerName(contract ContractIdentity, command bool) string {
 	if command {
 		return CommandQueueName(t.cfg.ApplicationName, contract.Name)

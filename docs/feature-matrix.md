@@ -73,7 +73,7 @@ Real-cloud evidence: rabbitmq: **not-applicable**; azure-service-bus: **not-reco
 | replies | native ([go-replies](#evidence-go-replies)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
 | validation | native ([go-validation](#evidence-go-validation)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
 | inbox | native ([go-inbox](#evidence-go-inbox)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
-| outbox | unsupported ([outbox-gap](#evidence-outbox-gap)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
+| outbox | native ([go-outbox](#evidence-go-outbox)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
 | scheduling | gateway ([go-scheduling](#evidence-go-scheduling)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
 | refresh | native ([go-refresh](#evidence-go-refresh)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
 | notifications | native ([go-notifications](#evidence-go-notifications)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
@@ -100,14 +100,6 @@ Sources: [docs/transports.md](../docs/transports.md), [docs/adr/016-azure-servic
 
 Tests: [dotnet/tests/PolyTransit.Client.Tests/TransportCapabilityTests.cs](../dotnet/tests/PolyTransit.Client.Tests/TransportCapabilityTests.cs).
 
-### Evidence outbox-gap
-
-A transactional application outbox for Go is not yet implemented (.NET, Python and TypeScript have one). A scheduling gateway does not join a caller’s business transaction and is not an outbox substitute.
-
-Sources: [docs/transports.md](../docs/transports.md), [go/README.md](../go/README.md).
-
-Tests: No shipped implementation to test.
-
 ### Evidence python-outbox
 
 Optional transactional PostgreSQL outbox: enqueue in the caller's asyncpg transaction, scoped claims with leases and fencing tokens, bounded retries, poison rows, retention, and a dispatcher over any transport with events and commands. PostgreSQL only. Uses the .NET outbox table (scope-separated) and calls the same versioned stored functions as the .NET PostgreSQL store (ADR 018), with cross-SDK tests against the .NET writer and worker samples. At-least-once; Python writes no ordering keys; no automatic poison replay.
@@ -123,6 +115,14 @@ Optional transactional PostgreSQL outbox: enqueue in the caller's own pg transac
 Sources: [typescript/src/outbox.ts](../typescript/src/outbox.ts), [typescript/src/outbox-sql.ts](../typescript/src/outbox-sql.ts), [docs/outbox-typescript.md](../docs/outbox-typescript.md), [docs/outbox-postgres.sql](../docs/outbox-postgres.sql), [docs/outbox-postgres-functions.sql](../docs/outbox-postgres-functions.sql), [docs/adr/018-outbox-stored-functions.md](../docs/adr/018-outbox-stored-functions.md).
 
 Tests: [typescript/test/outbox.test.ts](../typescript/test/outbox.test.ts).
+
+### Evidence go-outbox
+
+Optional transactional PostgreSQL outbox on database/sql (no driver dependency; a pgx adapter is a few lines): enqueue in the caller's own transaction, scoped claims with leases and fencing tokens, bounded retries, poison rows, retention, and a dispatcher over any transport with events and commands. PostgreSQL only. Uses the .NET outbox table (scope-separated) and calls the same versioned stored functions as the other SDKs (ADR 018). At-least-once; Go writes no ordering keys; no automatic poison replay. Not yet run against the .NET writer and worker samples. A scheduling gateway does not join a caller's business transaction and is not an outbox substitute.
+
+Sources: [go/outbox.go](../go/outbox.go), [go/outbox_sql.go](../go/outbox_sql.go), [docs/outbox-go.md](../docs/outbox-go.md), [docs/outbox-postgres.sql](../docs/outbox-postgres.sql), [docs/outbox-postgres-functions.sql](../docs/outbox-postgres-functions.sql), [docs/adr/018-outbox-stored-functions.md](../docs/adr/018-outbox-stored-functions.md).
+
+Tests: [go/outbox_test.go](../go/outbox_test.go).
 
 ### Evidence net-rabbitmq
 

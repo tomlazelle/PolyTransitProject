@@ -20,14 +20,6 @@
       ],
       "note": "Cloud adapters do not implement request/reply or registry notification listeners. SDK admin tooling is RabbitMQ-only; cloud operator replay recipes are not an SDK admin API."
     },
-    "outbox-gap": {
-      "sources": [
-        "docs/transports.md",
-        "go/README.md"
-      ],
-      "tests": [],
-      "note": "A transactional application outbox for Go is not yet implemented (.NET, Python and TypeScript have one). A scheduling gateway does not join a caller\u2019s business transaction and is not an outbox substitute."
-    },
     "python-outbox": {
       "sources": [
         "python/src/polytransit/outbox.py",
@@ -55,6 +47,20 @@
         "typescript/test/outbox.test.ts"
       ],
       "note": "Optional transactional PostgreSQL outbox: enqueue in the caller's own pg transaction, scoped claims with leases and fencing tokens, bounded retries, poison rows, retention, and a dispatcher over any transport with events and commands. PostgreSQL only. Uses the .NET outbox table (scope-separated) and calls the same versioned stored functions as the .NET and Python PostgreSQL stores (ADR 018). At-least-once; TypeScript writes no ordering keys; no automatic poison replay. Not yet run against the .NET writer and worker samples."
+    },
+    "go-outbox": {
+      "sources": [
+        "go/outbox.go",
+        "go/outbox_sql.go",
+        "docs/outbox-go.md",
+        "docs/outbox-postgres.sql",
+        "docs/outbox-postgres-functions.sql",
+        "docs/adr/018-outbox-stored-functions.md"
+      ],
+      "tests": [
+        "go/outbox_test.go"
+      ],
+      "note": "Optional transactional PostgreSQL outbox on database/sql (no driver dependency; a pgx adapter is a few lines): enqueue in the caller's own transaction, scoped claims with leases and fencing tokens, bounded retries, poison rows, retention, and a dispatcher over any transport with events and commands. PostgreSQL only. Uses the .NET outbox table (scope-separated) and calls the same versioned stored functions as the other SDKs (ADR 018). At-least-once; Go writes no ordering keys; no automatic poison replay. Not yet run against the .NET writer and worker samples. A scheduling gateway does not join a caller's business transaction and is not an outbox substitute."
     },
     "net-rabbitmq": {
       "sources": [
@@ -1174,9 +1180,9 @@
           ]
         },
         "outbox": {
-          "implementation": "unsupported",
+          "implementation": "native",
           "evidence": [
-            "outbox-gap"
+            "go-outbox"
           ]
         },
         "scheduling": {

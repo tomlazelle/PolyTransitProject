@@ -73,7 +73,7 @@ cd go && go run ./examples/quickstart
 
 ## Not in this release
 
-Accepted versions and the periodic refresh timer (runtime refresh and registry notifications are available: `RefreshContract`, `ReconcileContracts`, `OnContractPublished`, `Config.RefreshOnNotification`), and the transactional outbox are not implemented. They are optional or opt-in in the protocol and each needs its own surface; the
+Accepted versions and the periodic refresh timer (runtime refresh and registry notifications are available: `RefreshContract`, `ReconcileContracts`, `OnContractPublished`, `Config.RefreshOnNotification`) are not implemented. The transactional PostgreSQL outbox is available: see [`docs/outbox-go.md`](../docs/outbox-go.md). They are optional or opt-in in the protocol and each needs its own surface; the
 SDK never claims them.
 
 ## Tests
