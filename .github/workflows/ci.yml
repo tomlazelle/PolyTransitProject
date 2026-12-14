@@ -95,7 +95,18 @@ jobs:
   # PT-930: the Python Azure Service Bus adapter against the Service Bus emulator (SQL Server + emulator containers; its own job so the stack job stays short).
   python-azure-servicebus:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
+    services:
+      postgres:   # the outbox tests dispatch through the adapter (PT-932)
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: polytransit
+          POSTGRES_PASSWORD: polytransit
+          POSTGRES_DB: polytransit
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U polytransit" --health-interval 5s --health-timeout 5s --health-retries 10
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -116,9 +127,10 @@ jobs:
           POLYTRANSIT_ASB_CONNECTION_STRING: Endpoint=sb://localhost;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;
           POLYTRANSIT_ASB_PAUSE_CMD: docker pause polytransit-servicebus-servicebus-1
           POLYTRANSIT_ASB_UNPAUSE_CMD: docker unpause polytransit-servicebus-servicebus-1
+          POLYTRANSIT_POSTGRES_URL: postgresql://polytransit:polytransit@localhost:5432/polytransit
         run: |
           pip install -e ".[test]"
-          pytest tests/test_azure_servicebus.py -v
+          pytest tests/test_azure_servicebus.py tests/test_azure_servicebus_reliability.py -v
       - name: Emulator logs on failure
         if: failure()
         run: docker compose -f docker-compose.servicebus.yml logs
