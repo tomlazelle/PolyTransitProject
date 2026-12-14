@@ -1,0 +1,71 @@
+  Determining projects to restore...
+  All projects are up-to-date for restore.
+  PolyTransit.Abstractions -> /run/media/tom/Samsung_T5/projects/PolyTransitProject/dotnet/src/PolyTransit.Abstractions/bin/Release/net10.0/PolyTransit.Abstractions.dll
+  PolyTransit.ContractRegistry.Client -> /run/media/tom/Samsung_T5/projects/PolyTransitProject/dotnet/src/PolyTransit.ContractRegistry.Client/bin/Release/net10.0/PolyTransit.ContractRegistry.Client.dll
+  Sample.Contracts -> /run/media/tom/Samsung_T5/projects/PolyTransitProject/dotnet/samples/Sample.Contracts/bin/Release/net10.0/Sample.Contracts.dll
+  PolyTransit.ContractCli -> /run/media/tom/Samsung_T5/projects/PolyTransitProject/dotnet/src/PolyTransit.ContractCli/bin/Release/net10.0/polytransit-contracts.dll
+  PolyTransit.Client -> /run/media/tom/Samsung_T5/projects/PolyTransitProject/dotnet/src/PolyTransit.Client/bin/Release/net10.0/PolyTransit.Client.dll
+  PolyTransit.ContractRegistry.Api -> /run/media/tom/Samsung_T5/projects/PolyTransitProject/dotnet/src/PolyTransit.ContractRegistry.Api/bin/Release/net10.0/PolyTransit.ContractRegistry.Api.dll
+  PolyTransit.RabbitMQ -> /run/media/tom/Samsung_T5/projects/PolyTransitProject/dotnet/src/PolyTransit.RabbitMQ/bin/Release/net10.0/PolyTransit.RabbitMQ.dll
+  PolyTransit.Scheduling.Hangfire -> /run/media/tom/Samsung_T5/projects/PolyTransitProject/dotnet/src/PolyTransit.Scheduling.Hangfire/bin/Release/net10.0/PolyTransit.Scheduling.Hangfire.dll
+  PolyTransit.Scheduling.BodyStore.Aws -> /run/media/tom/Samsung_T5/projects/PolyTransitProject/dotnet/src/PolyTransit.Scheduling.BodyStore.Aws/bin/Release/net10.0/PolyTransit.Scheduling.BodyStore.Aws.dll
+  PolyTransit.Scheduling.BodyStore.FileSystem -> /run/media/tom/Samsung_T5/projects/PolyTransitProject/dotnet/src/PolyTransit.Scheduling.BodyStore.FileSystem/bin/Release/net10.0/PolyTransit.Scheduling.BodyStore.FileSystem.dll
+  PolyTransit.AzureServiceBus -> /run/media/tom/Samsung_T5/projects/PolyTransitProject/dotnet/src/PolyTransit.AzureServiceBus/bin/Release/net10.0/PolyTransit.AzureServiceBus.dll
+  PolyTransit.Transport.Conformance -> /run/media/tom/Samsung_T5/projects/PolyTransitProject/dotnet/tests/PolyTransit.Transport.Conformance/bin/Release/net10.0/PolyTransit.Transport.Conformance.dll
+  PolyTransit.Outbox.MongoDb -> /run/media/tom/Samsung_T5/projects/PolyTransitProject/dotnet/src/PolyTransit.Outbox.MongoDb/bin/Release/net10.0/PolyTransit.Outbox.MongoDb.dll
+  PolyTransit.AwsSnsSqs -> /run/media/tom/Samsung_T5/projects/PolyTransitProject/dotnet/src/PolyTransit.AwsSnsSqs/bin/Release/net10.0/PolyTransit.AwsSnsSqs.dll
+  PolyTransit.Scheduling.BodyStore.Azure -> /run/media/tom/Samsung_T5/projects/PolyTransitProject/dotnet/src/PolyTransit.Scheduling.BodyStore.Azure/bin/Release/net10.0/PolyTransit.Scheduling.BodyStore.Azure.dll
+  PolyTransit.Outbox.SqlServer -> /run/media/tom/Samsung_T5/projects/PolyTransitProject/dotnet/src/PolyTransit.Outbox.SqlServer/bin/Release/net10.0/PolyTransit.Outbox.SqlServer.dll
+  PolyTransit.Inbox.Postgres -> /run/media/tom/Samsung_T5/projects/PolyTransitProject/dotnet/src/PolyTransit.Inbox.Postgres/bin/Release/net10.0/PolyTransit.Inbox.Postgres.dll
+  PolyTransit.Scheduling.Quartz -> /run/media/tom/Samsung_T5/projects/PolyTransitProject/dotnet/src/PolyTransit.Scheduling.Quartz/bin/Release/net10.0/PolyTransit.Scheduling.Quartz.dll
+  PolyTransit.Outbox.Conformance -> /run/media/tom/Samsung_T5/projects/PolyTransitProject/dotnet/tests/PolyTransit.Outbox.Conformance/bin/Release/net10.0/PolyTransit.Outbox.Conformance.dll
+  PolyTransit.Scheduling.Postgres -> /run/media/tom/Samsung_T5/projects/PolyTransitProject/dotnet/src/PolyTransit.Scheduling.Postgres/bin/Release/net10.0/PolyTransit.Scheduling.Postgres.dll
+  PolyTransit.Outbox.RavenDb -> /run/media/tom/Samsung_T5/projects/PolyTransitProject/dotnet/src/PolyTransit.Outbox.RavenDb/bin/Release/net10.0/PolyTransit.Outbox.RavenDb.dll
+  PolyTransit.ContractRegistry.Tests -> /run/media/tom/Samsung_T5/projects/PolyTransitProject/dotnet/tests/PolyTransit.ContractRegistry.Tests/bin/Release/net10.0/PolyTransit.ContractRegistry.Tests.dll
+  PolyTransit.AwsSnsSqs.Tests -> /run/media/tom/Samsung_T5/projects/PolyTransitProject/dotnet/tests/PolyTransit.AwsSnsSqs.Tests/bin/Release/net10.0/PolyTransit.AwsSnsSqs.Tests.dll
+Test run for /run/media/tom/Samsung_T5/projects/PolyTransitProject/dotnet/tests/PolyTransit.AwsSnsSqs.Tests/bin/Release/net10.0/PolyTransit.AwsSnsSqs.Tests.dll (.NETCoreApp,Version=v10.0)
+Test run for /run/media/tom/Samsung_T5/projects/PolyTransitProject/dotnet/tests/PolyTransit.ContractRegistry.Tests/bin/Release/net10.0/PolyTransit.ContractRegistry.Tests.dll (.NETCoreApp,Version=v10.0)
+  PolyTransit.Client.Tests -> /run/media/tom/Samsung_T5/projects/PolyTransitProject/dotnet/tests/PolyTransit.Client.Tests/bin/Release/net10.0/PolyTransit.Client.Tests.dll
+Test run for /run/media/tom/Samsung_T5/projects/PolyTransitProject/dotnet/tests/PolyTransit.Client.Tests/bin/Release/net10.0/PolyTransit.Client.Tests.dll (.NETCoreApp,Version=v10.0)
+  PolyTransit.AzureServiceBus.Tests -> /run/media/tom/Samsung_T5/projects/PolyTransitProject/dotnet/tests/PolyTransit.AzureServiceBus.Tests/bin/Release/net10.0/PolyTransit.AzureServiceBus.Tests.dll
+  PolyTransit.RabbitMQ.Tests -> /run/media/tom/Samsung_T5/projects/PolyTransitProject/dotnet/tests/PolyTransit.RabbitMQ.Tests/bin/Release/net10.0/PolyTransit.RabbitMQ.Tests.dll
+Test run for /run/media/tom/Samsung_T5/projects/PolyTransitProject/dotnet/tests/PolyTransit.AzureServiceBus.Tests/bin/Release/net10.0/PolyTransit.AzureServiceBus.Tests.dll (.NETCoreApp,Version=v10.0)
+Test run for /run/media/tom/Samsung_T5/projects/PolyTransitProject/dotnet/tests/PolyTransit.RabbitMQ.Tests/bin/Release/net10.0/PolyTransit.RabbitMQ.Tests.dll (.NETCoreApp,Version=v10.0)
+A total of 1 test files matched the specified pattern.
+A total of 1 test files matched the specified pattern.
+A total of 1 test files matched the specified pattern.
+A total of 1 test files matched the specified pattern.
+A total of 1 test files matched the specified pattern.
+
+Passed!  - Failed:     0, Passed:    18, Skipped:     0, Total:    18, Duration: 338 ms - PolyTransit.AwsSnsSqs.Tests.dll (net10.0)
+
+Passed!  - Failed:     0, Passed:    37, Skipped:     0, Total:    37, Duration: 212 ms - PolyTransit.RabbitMQ.Tests.dll (net10.0)
+
+Passed!  - Failed:     0, Passed:    15, Skipped:     0, Total:    15, Duration: 246 ms - PolyTransit.AzureServiceBus.Tests.dll (net10.0)
+  PolyTransit.Outbox.Postgres -> /run/media/tom/Samsung_T5/projects/PolyTransitProject/dotnet/src/PolyTransit.Outbox.Postgres/bin/Release/net10.0/PolyTransit.Outbox.Postgres.dll
+
+Passed!  - Failed:     0, Passed:   484, Skipped:     0, Total:   484, Duration: 5 s - PolyTransit.Client.Tests.dll (net10.0)
+
+Passed!  - Failed:     0, Passed:   366, Skipped:     0, Total:   366, Duration: 20 s - PolyTransit.ContractRegistry.Tests.dll (net10.0)
+  PolyTransit.SchedulingGateway -> /run/media/tom/Samsung_T5/projects/PolyTransitProject/dotnet/src/PolyTransit.SchedulingGateway/bin/Release/net10.0/PolyTransit.SchedulingGateway.dll
+  PolyTransit.IntegrationTests -> /run/media/tom/Samsung_T5/projects/PolyTransitProject/dotnet/tests/PolyTransit.IntegrationTests/bin/Release/net10.0/PolyTransit.IntegrationTests.dll
+Test run for /run/media/tom/Samsung_T5/projects/PolyTransitProject/dotnet/tests/PolyTransit.IntegrationTests/bin/Release/net10.0/PolyTransit.IntegrationTests.dll (.NETCoreApp,Version=v10.0)
+A total of 1 test files matched the specified pattern.
+[xUnit.net 00:00:00.24]     PolyTransit.IntegrationTests.AzureServiceBusRealNamespaceTests.Sweep_entities_left_by_interrupted_smoke_runs [SKIP]
+[xUnit.net 00:00:00.24]     PolyTransit.IntegrationTests.AwsSnsSqsRealAwsTests.Create_if_missing_provisions_topic_queue_and_subscription_and_an_event_flows_end_to_end [SKIP]
+[xUnit.net 00:00:00.25]     PolyTransit.IntegrationTests.AzureServiceBusRealNamespaceTests.Create_if_missing_provisions_a_topic_and_subscription_and_an_event_flows_end_to_end [SKIP]
+[xUnit.net 00:00:00.25]     PolyTransit.IntegrationTests.AwsSnsSqsRealAwsTests.Outbox_dispatch_keeps_identity_and_trace_context_on_real_aws [SKIP]
+[xUnit.net 00:00:00.25]     PolyTransit.IntegrationTests.AzureServiceBusRealNamespaceTests.Outbox_dispatch_keeps_identity_and_trace_context_on_a_real_namespace [SKIP]
+[xUnit.net 00:00:00.25]     PolyTransit.IntegrationTests.AwsSnsSqsRealAwsTests.Commands_missing_endpoints_and_parking_work_on_real_aws [SKIP]
+[xUnit.net 00:00:00.25]     PolyTransit.IntegrationTests.AzureServiceBusRealNamespaceTests.Commands_missing_endpoints_and_dead_lettering_work_on_a_real_namespace [SKIP]
+  Skipped PolyTransit.IntegrationTests.AwsSnsSqsRealAwsTests.Create_if_missing_provisions_topic_queue_and_subscription_and_an_event_flows_end_to_end [1 ms]
+  Skipped PolyTransit.IntegrationTests.AzureServiceBusRealNamespaceTests.Sweep_entities_left_by_interrupted_smoke_runs [1 ms]
+  Skipped PolyTransit.IntegrationTests.AzureServiceBusRealNamespaceTests.Create_if_missing_provisions_a_topic_and_subscription_and_an_event_flows_end_to_end [1 ms]
+  Skipped PolyTransit.IntegrationTests.AwsSnsSqsRealAwsTests.Outbox_dispatch_keeps_identity_and_trace_context_on_real_aws [1 ms]
+  Skipped PolyTransit.IntegrationTests.AzureServiceBusRealNamespaceTests.Outbox_dispatch_keeps_identity_and_trace_context_on_a_real_namespace [1 ms]
+  Skipped PolyTransit.IntegrationTests.AwsSnsSqsRealAwsTests.Commands_missing_endpoints_and_parking_work_on_real_aws [1 ms]
+  Skipped PolyTransit.IntegrationTests.AzureServiceBusRealNamespaceTests.Commands_missing_endpoints_and_dead_lettering_work_on_a_real_namespace [1 ms]
+[xUnit.net 00:00:00.27]     PolyTransit.IntegrationTests.AwsSnsSqsRealAwsTests.The_queue_policy_admits_only_the_contracts_own_topic [SKIP]
+  Skipped PolyTransit.IntegrationTests.AwsSnsSqsRealAwsTests.The_queue_policy_admits_only_the_contracts_own_topic [1 ms]
+
+Passed!  - Failed:     0, Passed:   499, Skipped:     8, Total:   507, Duration: 5 m 13 s - PolyTransit.IntegrationTests.dll (net10.0)

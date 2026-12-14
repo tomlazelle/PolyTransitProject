@@ -799,7 +799,8 @@ _WRITER_GRANT = "GRANT EXECUTE ON FUNCTION polytransit_outbox_enqueue_v1(text, u
 _WORKER_GRANTS = ("GRANT EXECUTE ON FUNCTION polytransit_outbox_reap_v1(text, integer), polytransit_outbox_claim_v1(text, integer, interval, text, integer, boolean), "
                   "polytransit_outbox_complete_v1(text, uuid, text), polytransit_outbox_release_v1(text, uuid, text, boolean), "
                   "polytransit_outbox_fail_v1(text, uuid, text, boolean, boolean, integer, double precision, double precision, double precision, text), "
-                  "polytransit_outbox_purge_v1(text, interval), polytransit_outbox_failed_v1(text, integer), polytransit_outbox_counts_v1(text) TO {role}")
+                  "polytransit_outbox_purge_v1(text, interval), polytransit_outbox_failed_v1(text, integer), polytransit_outbox_counts_v1(text), "
+                  "polytransit_outbox_requeue_failed_v1(text, uuid), polytransit_outbox_discard_failed_v1(text, uuid) TO {role}")
 
 
 async def _role(pool, role: str, *grants: str) -> None:
@@ -872,7 +873,7 @@ def test_the_python_functions_are_the_migration_script():
     sql = (ROOT / "docs" / "outbox-postgres-functions.sql").read_text()
     assert ob.FUNCTIONS == sql
     names = sorted(set(re.findall(r"CREATE OR REPLACE FUNCTION (polytransit_outbox_\w+_v1)", sql)))
-    assert len(names) == 9 and all(name.endswith("_v1") for name in names)
+    assert len(names) == 11 and all(name.endswith("_v1") for name in names)
     adr = (ROOT / "docs" / "adr" / "018-outbox-stored-functions.md").read_text()
     assert [name for name in names if name not in adr] == []
 
@@ -921,6 +922,43 @@ async def test_the_functions_are_pinned_to_the_schema_that_holds_the_table(pool,
         await pool.execute(f"DROP SCHEMA {odd} CASCADE")
         await pool.execute("DROP SCHEMA pt954_empty CASCADE")
         await pool.execute(ob.FUNCTIONS)                                        # restore the public installation
+
+
+@needs_pg
+async def test_creating_the_schema_never_overwrites_functions_a_newer_build_installed(pool):
+    """A build with an older embedded revision starts against functions a newer one installed: it leaves them alone."""
+    sql = "SELECT obj_description(to_regprocedure('polytransit_outbox_enqueue_v1(text, uuid, text, text, text, jsonb, text)'), 'pg_proc')"
+    comment = "COMMENT ON FUNCTION polytransit_outbox_enqueue_v1(text, uuid, text, text, text, jsonb, text) IS '{}'"
+    await PostgresOutboxStore("rev-scope", pool=pool).create_schema()
+    assert await pool.fetchval(sql) == f"polytransit outbox functions revision {ob.FUNCTIONS_REVISION}"
+    try:
+        await pool.execute(comment.format("polytransit outbox functions revision 99"))
+        await PostgresOutboxStore("rev-scope", pool=pool).create_schema()
+        assert await pool.fetchval(sql) == "polytransit outbox functions revision 99"
+        await pool.execute(comment.format("polytransit outbox functions revision 0"))
+        await PostgresOutboxStore("rev-scope", pool=pool).create_schema()        # older than this build: reinstalled
+        assert await pool.fetchval(sql) == f"polytransit outbox functions revision {ob.FUNCTIONS_REVISION}"
+    finally:
+        await pool.execute(comment.format(f"polytransit outbox functions revision {ob.FUNCTIONS_REVISION}"))
+
+
+@needs_pg
+async def test_enqueue_of_an_id_committed_after_the_snapshot_asks_for_a_retry_instead_of_reporting_a_conflict(pool, scope):
+    """Under REPEATABLE READ a row committed by another transaction after this one's snapshot is invisible: the function must not call that a conflict."""
+    import asyncpg
+    m = await _loaded()
+    message = m.prepare_event(CONTRACT, _payload())
+    async with pool.acquire() as a, pool.acquire() as b:
+        txn = a.transaction(isolation="repeatable_read")
+        await txn.start()
+        try:
+            await a.fetchval("SELECT 1")                          # the snapshot starts
+            async with b.transaction():
+                assert await PostgresOutboxWriter(scope).enqueue(b, message) is True
+            with pytest.raises(asyncpg.SerializationError):
+                await PostgresOutboxWriter(scope).enqueue(a, message)
+        finally:
+            await txn.rollback()
 
 
 @needs_pg

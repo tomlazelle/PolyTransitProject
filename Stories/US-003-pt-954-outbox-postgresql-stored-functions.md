@@ -55,3 +55,11 @@ Slice authorization: human 2026-12-13, reply "Go" to the full slice brief (sent 
 - **Ref:** working tree (uncommitted), branch `main` at 0f984e8
 - **Tests run:** `python -m pytest tests/test_outbox.py tests/test_outbox_dotnet.py -v -rs`: exit 0, 68 passed, 0 skipped. `python -m pytest tests -q -rs`: exit 0, 475 passed, 8 skipped (scheduling and sample-producer tests needing unconfigured services). A mutation (pinning to `current_schema()` again) made the new pinning test fail; restored. `git diff --check` clean.
 - **Discoveries:** Functions are created in the first schema of the search_path at install time, so the migration sets it to the table's schema first; they therefore live next to the table and callers reach them by unqualified name on the same path as the table. The review's date finding was not a defect: run timestamps are UTC (`Z`) and document dates are local (2026-12-13 here); US-002's amendments mix both, which is left as it was.
+
+### IR-3 — 2026-12-13
+- **Summary:** No code change for this Story. Slice 2 ([US-004](US-004-pt-954-dotnet-postgresql-outbox-store-on-stored-functions.md)) extended the shared functions (two functions, revision 2, 40001 for an invisible id) and the Python store gained revision-gated installation; the TEST-003 scenarios were re-run (VR-7).
+- **Files changed:** none for this Story (see US-004 IR-1).
+- **Ref:** working tree (uncommitted), branch `feature/pt954-dotnet-functions`
+- **Tests run:** see TEST-003 VR-7: exit 0, 70 passed.
+- **Discoveries:** AC-5's "old direct-SQL .NET services keep working" was demonstrated in VR-4 against the pre-slice-2 .NET samples; with the .NET store now on the functions, that compatibility is only guaranteed by the unchanged table and the shared lock key and claim rule.
+

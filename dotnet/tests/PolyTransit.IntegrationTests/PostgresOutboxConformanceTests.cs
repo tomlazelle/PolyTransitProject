@@ -27,7 +27,7 @@ public sealed class PostgresOutboxConformanceTests(PostgresFixture pg) : OutboxP
             await Run(_source, "CREATE TABLE IF NOT EXISTS conformance_orders (id uuid PRIMARY KEY)");
         }
 
-        public bool IsDuplicateRejection(Exception exception) => exception is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation };
+        public bool IsDuplicateRejection(Exception exception) => exception is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation } or OutboxDuplicateMessageException;
 
         public OutboxProviderSession OpenSession(string scope)
         {
