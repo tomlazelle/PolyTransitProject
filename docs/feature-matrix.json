@@ -1,0 +1,1336 @@
+{
+  "schema_version": 1,
+  "evidence": {
+    "cloud-gaps": {
+      "sources": [
+        "docs/transports.md",
+        "docs/live-cloud.md"
+      ],
+      "tests": [],
+      "note": "Python, TypeScript and Go have no shipped Azure/AWS adapters. Protocol interoperability and a pluggable transport interface do not provide native cloud SDK parity. No successful real-cloud runs are recorded here."
+    },
+    "net-cloud-limits": {
+      "sources": [
+        "docs/transports.md",
+        "docs/adr/016-azure-service-bus-events.md",
+        "docs/adr/017-aws-sns-sqs-events.md"
+      ],
+      "tests": [
+        "dotnet/tests/PolyTransit.Client.Tests/TransportCapabilityTests.cs"
+      ],
+      "note": "Cloud adapters do not implement request/reply or registry notification listeners. SDK admin tooling is RabbitMQ-only; cloud operator replay recipes are not an SDK admin API."
+    },
+    "outbox-gap": {
+      "sources": [
+        "docs/transports.md",
+        "go/README.md"
+      ],
+      "tests": [],
+      "note": "Transactional application outboxes are currently .NET-only. A scheduling gateway does not join a caller\u2019s business transaction and is not an outbox substitute."
+    },
+    "net-rabbitmq": {
+      "sources": [
+        "dotnet/src/PolyTransit.RabbitMQ/Publishing/RabbitMqTransport.cs",
+        "docs/transports.md"
+      ],
+      "tests": [
+        "dotnet/tests/PolyTransit.IntegrationTests/RabbitMqTransportConformanceTests.cs",
+        "dotnet/tests/PolyTransit.Transport.Conformance/TransportConformanceTests.cs"
+      ],
+      "note": "Native event and command transport. Shared conformance coverage uses RabbitMQ, the Azure Service Bus emulator, or LocalStack respectively; test source is not a live-cloud execution record. AWS supports Standard, not FIFO."
+    },
+    "net-azure-service-bus": {
+      "sources": [
+        "dotnet/src/PolyTransit.AzureServiceBus/AzureServiceBusTransport.cs",
+        "docs/transports.md"
+      ],
+      "tests": [
+        "dotnet/tests/PolyTransit.IntegrationTests/AzureServiceBusTransportConformanceTests.cs",
+        "dotnet/tests/PolyTransit.Transport.Conformance/TransportConformanceTests.cs"
+      ],
+      "note": "Native event and command transport. Shared conformance coverage uses RabbitMQ, the Azure Service Bus emulator, or LocalStack respectively; test source is not a live-cloud execution record. AWS supports Standard, not FIFO."
+    },
+    "net-aws-sns-sqs": {
+      "sources": [
+        "dotnet/src/PolyTransit.AwsSnsSqs/AwsSnsSqsTransport.cs",
+        "docs/transports.md"
+      ],
+      "tests": [
+        "dotnet/tests/PolyTransit.IntegrationTests/AwsSnsSqsTransportConformanceTests.cs",
+        "dotnet/tests/PolyTransit.Transport.Conformance/TransportConformanceTests.cs"
+      ],
+      "note": "Native event and command transport. Shared conformance coverage uses RabbitMQ, the Azure Service Bus emulator, or LocalStack respectively; test source is not a live-cloud execution record. AWS supports Standard, not FIFO."
+    },
+    "net-replies": {
+      "sources": [
+        "dotnet/src/PolyTransit.Client/Publishing/RequestSender.cs"
+      ],
+      "tests": [
+        "dotnet/tests/PolyTransit.Client.Tests/RequestTests.cs"
+      ],
+      "note": "Request/reply is supported on RabbitMQ only."
+    },
+    "net-validation": {
+      "sources": [
+        "dotnet/src/PolyTransit.Client/Contracts/JsonSchemaMessageValidator.cs"
+      ],
+      "tests": [
+        "dotnet/tests/PolyTransit.Client.Tests/ValidatorTests.cs"
+      ],
+      "note": "Local JSON Schema validation in the shared client pipeline, independent of the broker; opt-out is explicit."
+    },
+    "net-inbox": {
+      "sources": [
+        "dotnet/src/PolyTransit.Client/Inbox/InboxGuard.cs"
+      ],
+      "tests": [
+        "dotnet/tests/PolyTransit.Client.Tests/InboxTests.cs"
+      ],
+      "note": "Opt-in inbox with in-memory and PostgreSQL stores; duplicate suppression does not imply exactly-once external side effects."
+    },
+    "net-outbox": {
+      "sources": [
+        "dotnet/src/PolyTransit.Client/Outbox/OutboxDispatcher.cs"
+      ],
+      "tests": [
+        "dotnet/tests/PolyTransit.Client.Tests/TransportCapabilityTests.cs"
+      ],
+      "note": "Native transactional outbox with PostgreSQL, SQL Server, MongoDB and RavenDB stores. Shared dispatcher supports events and commands; provider storage conformance is separate."
+    },
+    "net-scheduling": {
+      "sources": [
+        "dotnet/src/PolyTransit.Client/Scheduling/ScheduledMessageDispatcher.cs"
+      ],
+      "tests": [
+        "dotnet/tests/PolyTransit.Client.Tests/SchedulingTests.cs"
+      ],
+      "note": "Native in-process scheduling providers dispatch through IMessageTransport. This is not broker-native delayed delivery. Cloud dispatch is supported by the abstraction; linked scheduling tests do not establish cloud end-to-end verification."
+    },
+    "net-refresh": {
+      "sources": [
+        "dotnet/src/PolyTransit.Client/Contracts/ContractRefresh.cs"
+      ],
+      "tests": [
+        "dotnet/tests/PolyTransit.Client.Tests/RefreshTests.cs"
+      ],
+      "note": "Manual/reconcile refresh and version/periodic policies in the .NET client; registry HTTP, not broker notifications."
+    },
+    "net-notifications": {
+      "sources": [
+        "dotnet/src/PolyTransit.RabbitMQ/Publishing/ContractNotificationListener.cs"
+      ],
+      "tests": [
+        "dotnet/tests/PolyTransit.IntegrationTests/ContractNotificationTests.cs",
+        "dotnet/tests/PolyTransit.Client.Tests/NotificationConformanceTests.cs"
+      ],
+      "note": "Registry change notifications travel over RabbitMQ only."
+    },
+    "net-admin": {
+      "sources": [
+        "dotnet/src/PolyTransit.RabbitMQ/Admin/FailedMessageAdmin.cs"
+      ],
+      "tests": [
+        "dotnet/tests/PolyTransit.IntegrationTests/FailedMessageAdminTests.cs"
+      ],
+      "note": "RabbitMQ failed-message inspection/replay; cloud replay remains an operator recipe."
+    },
+    "dotnet-generation": {
+      "sources": [
+        "dotnet/src/PolyTransit.ContractCli/CodeGen/Generator.cs"
+      ],
+      "tests": [
+        "dotnet/tests/PolyTransit.Client.Tests/CodeGenRoundTripTests.cs"
+      ],
+      "note": "Shared .NET CLI generates dotnet models from canonical schemas. Transport-independent tooling, not a cloud SDK adapter. Unsupported schema constructs fail explicitly."
+    },
+    "python-generation": {
+      "sources": [
+        "dotnet/src/PolyTransit.ContractCli/CodeGen/Generator.cs"
+      ],
+      "tests": [
+        "python/tests/test_codegen.py"
+      ],
+      "note": "Shared .NET CLI generates python models from canonical schemas. Transport-independent tooling, not a cloud SDK adapter. Unsupported schema constructs fail explicitly."
+    },
+    "typescript-generation": {
+      "sources": [
+        "dotnet/src/PolyTransit.ContractCli/CodeGen/Generator.cs"
+      ],
+      "tests": [
+        "typescript/test/codegen.test.ts"
+      ],
+      "note": "Shared .NET CLI generates typescript models from canonical schemas. Transport-independent tooling, not a cloud SDK adapter. Unsupported schema constructs fail explicitly."
+    },
+    "go-generation": {
+      "sources": [
+        "dotnet/src/PolyTransit.ContractCli/CodeGen/Generator.cs"
+      ],
+      "tests": [
+        "go/codegen_test.go"
+      ],
+      "note": "Shared .NET CLI generates go models from canonical schemas. Transport-independent tooling, not a cloud SDK adapter. Unsupported schema constructs fail explicitly."
+    },
+    "python-pubsub": {
+      "sources": [
+        "python/src/polytransit/rabbitmq.py"
+      ],
+      "tests": [
+        "python/tests/test_integration.py"
+      ],
+      "note": "Native RabbitMQ event publish/subscribe."
+    },
+    "python-commands": {
+      "sources": [
+        "python/src/polytransit/client.py"
+      ],
+      "tests": [
+        "python/tests/test_commands.py"
+      ],
+      "note": "Native RabbitMQ point-to-point commands."
+    },
+    "python-replies": {
+      "sources": [
+        "python/src/polytransit/client.py"
+      ],
+      "tests": [
+        "python/tests/test_requests.py"
+      ],
+      "note": "Native RabbitMQ request/reply."
+    },
+    "python-validation": {
+      "sources": [
+        "python/src/polytransit/contracts.py"
+      ],
+      "tests": [
+        "python/tests/test_conformance.py"
+      ],
+      "note": "Local JSON Schema validation in the client pipeline; explicit opt-out available."
+    },
+    "python-inbox": {
+      "sources": [
+        "python/src/polytransit/inbox.py"
+      ],
+      "tests": [
+        "python/tests/test_inbox.py"
+      ],
+      "note": "Opt-in in-memory/PostgreSQL inbox; business transaction integration depends on the store API."
+    },
+    "python-scheduling": {
+      "sources": [
+        "python/src/polytransit/scheduling_gateway.py",
+        "dotnet/src/PolyTransit.SchedulingGateway/GatewayApp.cs"
+      ],
+      "tests": [
+        "python/tests/test_scheduling_gateway.py"
+      ],
+      "note": "HTTP client for the shipped .NET scheduling gateway, which currently selects RabbitMQ. No native durable scheduling engine in this SDK."
+    },
+    "python-refresh": {
+      "sources": [
+        "python/src/polytransit/refresh.py"
+      ],
+      "tests": [
+        "python/tests/test_refresh.py"
+      ],
+      "note": "Manual/reconcile contract refresh; Version policies and periodic refresh are also available."
+    },
+    "python-notifications": {
+      "sources": [
+        "python/src/polytransit/notifications.py"
+      ],
+      "tests": [
+        "python/tests/test_notifications.py"
+      ],
+      "note": "Registry notifications over RabbitMQ; no cloud listener."
+    },
+    "python-admin": {
+      "sources": [
+        "python/src/polytransit/admin.py"
+      ],
+      "tests": [
+        "python/tests/test_admin.py"
+      ],
+      "note": "RabbitMQ inspection/replay API and CLI; no native cloud admin tooling."
+    },
+    "typescript-pubsub": {
+      "sources": [
+        "typescript/src/rabbitmq.ts"
+      ],
+      "tests": [
+        "typescript/test/integration.test.ts"
+      ],
+      "note": "Native RabbitMQ event publish/subscribe."
+    },
+    "typescript-commands": {
+      "sources": [
+        "typescript/src/client.ts"
+      ],
+      "tests": [
+        "typescript/test/commands.test.ts"
+      ],
+      "note": "Native RabbitMQ point-to-point commands."
+    },
+    "typescript-replies": {
+      "sources": [
+        "typescript/src/client.ts"
+      ],
+      "tests": [
+        "typescript/test/requests.test.ts"
+      ],
+      "note": "Native RabbitMQ request/reply."
+    },
+    "typescript-validation": {
+      "sources": [
+        "typescript/src/contracts.ts"
+      ],
+      "tests": [
+        "typescript/test/conformance.test.ts"
+      ],
+      "note": "Local JSON Schema validation in the client pipeline; explicit opt-out available."
+    },
+    "typescript-inbox": {
+      "sources": [
+        "typescript/src/inbox.ts"
+      ],
+      "tests": [
+        "typescript/test/inbox.test.ts"
+      ],
+      "note": "Opt-in in-memory/PostgreSQL inbox; business transaction integration depends on the store API."
+    },
+    "typescript-scheduling": {
+      "sources": [
+        "typescript/src/scheduling-gateway.ts",
+        "dotnet/src/PolyTransit.SchedulingGateway/GatewayApp.cs"
+      ],
+      "tests": [
+        "typescript/test/scheduling-gateway.test.ts"
+      ],
+      "note": "HTTP client for the shipped .NET scheduling gateway, which currently selects RabbitMQ. No native durable scheduling engine in this SDK."
+    },
+    "typescript-refresh": {
+      "sources": [
+        "typescript/src/refresh.ts"
+      ],
+      "tests": [
+        "typescript/test/refresh.test.ts"
+      ],
+      "note": "Manual/reconcile contract refresh; Version policies and periodic refresh are also available."
+    },
+    "typescript-notifications": {
+      "sources": [
+        "typescript/src/notifications.ts"
+      ],
+      "tests": [
+        "typescript/test/notifications.test.ts"
+      ],
+      "note": "Registry notifications over RabbitMQ; no cloud listener."
+    },
+    "typescript-admin": {
+      "sources": [
+        "typescript/src/admin.ts"
+      ],
+      "tests": [
+        "typescript/test/admin.test.ts"
+      ],
+      "note": "RabbitMQ inspection/replay API and CLI; no native cloud admin tooling."
+    },
+    "go-pubsub": {
+      "sources": [
+        "go/rabbitmq.go"
+      ],
+      "tests": [
+        "go/integration_test.go"
+      ],
+      "note": "Native RabbitMQ event publish/subscribe."
+    },
+    "go-commands": {
+      "sources": [
+        "go/client.go",
+        "go/publish.go"
+      ],
+      "tests": [
+        "go/integration_test.go"
+      ],
+      "note": "Native RabbitMQ point-to-point commands."
+    },
+    "go-replies": {
+      "sources": [
+        "go/client.go",
+        "go/request.go"
+      ],
+      "tests": [
+        "go/integration_test.go"
+      ],
+      "note": "Native RabbitMQ request/reply."
+    },
+    "go-validation": {
+      "sources": [
+        "go/contracts.go"
+      ],
+      "tests": [
+        "go/conformance_test.go"
+      ],
+      "note": "Local JSON Schema validation in the client pipeline; explicit opt-out available."
+    },
+    "go-inbox": {
+      "sources": [
+        "go/inbox.go"
+      ],
+      "tests": [
+        "go/inbox_test.go"
+      ],
+      "note": "Opt-in in-memory/PostgreSQL inbox; business transaction integration depends on the store API."
+    },
+    "go-scheduling": {
+      "sources": [
+        "go/scheduling_gateway.go",
+        "dotnet/src/PolyTransit.SchedulingGateway/GatewayApp.cs"
+      ],
+      "tests": [
+        "go/scheduling_gateway_test.go"
+      ],
+      "note": "HTTP client for the shipped .NET scheduling gateway, which currently selects RabbitMQ. No native durable scheduling engine in this SDK."
+    },
+    "go-refresh": {
+      "sources": [
+        "go/refresh.go"
+      ],
+      "tests": [
+        "go/refresh_test.go"
+      ],
+      "note": "Manual/reconcile contract refresh; Go does not implement accepted versions or the periodic refresh timer."
+    },
+    "go-notifications": {
+      "sources": [
+        "go/notifications.go"
+      ],
+      "tests": [
+        "go/notifications_test.go"
+      ],
+      "note": "Registry notifications over RabbitMQ; no cloud listener."
+    },
+    "go-admin": {
+      "sources": [
+        "go/admin.go"
+      ],
+      "tests": [
+        "go/admin_test.go"
+      ],
+      "note": "RabbitMQ inspection/replay API and CLI; no native cloud admin tooling."
+    }
+  },
+  "rows": [
+    {
+      "sdk": "dotnet",
+      "transport": "rabbitmq",
+      "real_cloud": {
+        "status": "not-applicable",
+        "runs": []
+      },
+      "features": {
+        "pubsub": {
+          "implementation": "native",
+          "evidence": [
+            "net-rabbitmq"
+          ]
+        },
+        "commands": {
+          "implementation": "native",
+          "evidence": [
+            "net-rabbitmq"
+          ]
+        },
+        "replies": {
+          "implementation": "native",
+          "evidence": [
+            "net-replies"
+          ]
+        },
+        "validation": {
+          "implementation": "native",
+          "evidence": [
+            "net-validation"
+          ]
+        },
+        "inbox": {
+          "implementation": "native",
+          "evidence": [
+            "net-inbox"
+          ]
+        },
+        "outbox": {
+          "implementation": "native",
+          "evidence": [
+            "net-outbox"
+          ]
+        },
+        "scheduling": {
+          "implementation": "native",
+          "evidence": [
+            "net-scheduling"
+          ]
+        },
+        "refresh": {
+          "implementation": "native",
+          "evidence": [
+            "net-refresh"
+          ]
+        },
+        "notifications": {
+          "implementation": "native",
+          "evidence": [
+            "net-notifications"
+          ]
+        },
+        "admin": {
+          "implementation": "native",
+          "evidence": [
+            "net-admin"
+          ]
+        },
+        "generation": {
+          "implementation": "shared-tooling",
+          "evidence": [
+            "dotnet-generation"
+          ]
+        }
+      }
+    },
+    {
+      "sdk": "dotnet",
+      "transport": "azure-service-bus",
+      "real_cloud": {
+        "status": "not-recorded",
+        "runs": []
+      },
+      "features": {
+        "pubsub": {
+          "implementation": "native",
+          "evidence": [
+            "net-azure-service-bus"
+          ]
+        },
+        "commands": {
+          "implementation": "native",
+          "evidence": [
+            "net-azure-service-bus"
+          ]
+        },
+        "replies": {
+          "implementation": "unsupported",
+          "evidence": [
+            "net-cloud-limits"
+          ]
+        },
+        "validation": {
+          "implementation": "native",
+          "evidence": [
+            "net-validation"
+          ]
+        },
+        "inbox": {
+          "implementation": "native",
+          "evidence": [
+            "net-inbox"
+          ]
+        },
+        "outbox": {
+          "implementation": "native",
+          "evidence": [
+            "net-outbox"
+          ]
+        },
+        "scheduling": {
+          "implementation": "native",
+          "evidence": [
+            "net-scheduling"
+          ]
+        },
+        "refresh": {
+          "implementation": "native",
+          "evidence": [
+            "net-refresh"
+          ]
+        },
+        "notifications": {
+          "implementation": "unsupported",
+          "evidence": [
+            "net-cloud-limits"
+          ]
+        },
+        "admin": {
+          "implementation": "unsupported",
+          "evidence": [
+            "net-cloud-limits"
+          ]
+        },
+        "generation": {
+          "implementation": "shared-tooling",
+          "evidence": [
+            "dotnet-generation"
+          ]
+        }
+      }
+    },
+    {
+      "sdk": "dotnet",
+      "transport": "aws-sns-sqs",
+      "real_cloud": {
+        "status": "not-recorded",
+        "runs": []
+      },
+      "features": {
+        "pubsub": {
+          "implementation": "native",
+          "evidence": [
+            "net-aws-sns-sqs"
+          ]
+        },
+        "commands": {
+          "implementation": "native",
+          "evidence": [
+            "net-aws-sns-sqs"
+          ]
+        },
+        "replies": {
+          "implementation": "unsupported",
+          "evidence": [
+            "net-cloud-limits"
+          ]
+        },
+        "validation": {
+          "implementation": "native",
+          "evidence": [
+            "net-validation"
+          ]
+        },
+        "inbox": {
+          "implementation": "native",
+          "evidence": [
+            "net-inbox"
+          ]
+        },
+        "outbox": {
+          "implementation": "native",
+          "evidence": [
+            "net-outbox"
+          ]
+        },
+        "scheduling": {
+          "implementation": "native",
+          "evidence": [
+            "net-scheduling"
+          ]
+        },
+        "refresh": {
+          "implementation": "native",
+          "evidence": [
+            "net-refresh"
+          ]
+        },
+        "notifications": {
+          "implementation": "unsupported",
+          "evidence": [
+            "net-cloud-limits"
+          ]
+        },
+        "admin": {
+          "implementation": "unsupported",
+          "evidence": [
+            "net-cloud-limits"
+          ]
+        },
+        "generation": {
+          "implementation": "shared-tooling",
+          "evidence": [
+            "dotnet-generation"
+          ]
+        }
+      }
+    },
+    {
+      "sdk": "python",
+      "transport": "rabbitmq",
+      "real_cloud": {
+        "status": "not-applicable",
+        "runs": []
+      },
+      "features": {
+        "pubsub": {
+          "implementation": "native",
+          "evidence": [
+            "python-pubsub"
+          ]
+        },
+        "commands": {
+          "implementation": "native",
+          "evidence": [
+            "python-commands"
+          ]
+        },
+        "replies": {
+          "implementation": "native",
+          "evidence": [
+            "python-replies"
+          ]
+        },
+        "validation": {
+          "implementation": "native",
+          "evidence": [
+            "python-validation"
+          ]
+        },
+        "inbox": {
+          "implementation": "native",
+          "evidence": [
+            "python-inbox"
+          ]
+        },
+        "outbox": {
+          "implementation": "unsupported",
+          "evidence": [
+            "outbox-gap"
+          ]
+        },
+        "scheduling": {
+          "implementation": "gateway",
+          "evidence": [
+            "python-scheduling"
+          ]
+        },
+        "refresh": {
+          "implementation": "native",
+          "evidence": [
+            "python-refresh"
+          ]
+        },
+        "notifications": {
+          "implementation": "native",
+          "evidence": [
+            "python-notifications"
+          ]
+        },
+        "admin": {
+          "implementation": "native",
+          "evidence": [
+            "python-admin"
+          ]
+        },
+        "generation": {
+          "implementation": "shared-tooling",
+          "evidence": [
+            "python-generation"
+          ]
+        }
+      }
+    },
+    {
+      "sdk": "python",
+      "transport": "azure-service-bus",
+      "real_cloud": {
+        "status": "not-recorded",
+        "runs": []
+      },
+      "features": {
+        "pubsub": {
+          "implementation": "unsupported",
+          "evidence": [
+            "cloud-gaps"
+          ]
+        },
+        "commands": {
+          "implementation": "unsupported",
+          "evidence": [
+            "cloud-gaps"
+          ]
+        },
+        "replies": {
+          "implementation": "unsupported",
+          "evidence": [
+            "cloud-gaps"
+          ]
+        },
+        "validation": {
+          "implementation": "unsupported",
+          "evidence": [
+            "cloud-gaps"
+          ]
+        },
+        "inbox": {
+          "implementation": "unsupported",
+          "evidence": [
+            "cloud-gaps"
+          ]
+        },
+        "outbox": {
+          "implementation": "unsupported",
+          "evidence": [
+            "cloud-gaps"
+          ]
+        },
+        "scheduling": {
+          "implementation": "unsupported",
+          "evidence": [
+            "cloud-gaps"
+          ]
+        },
+        "refresh": {
+          "implementation": "unsupported",
+          "evidence": [
+            "cloud-gaps"
+          ]
+        },
+        "notifications": {
+          "implementation": "unsupported",
+          "evidence": [
+            "cloud-gaps"
+          ]
+        },
+        "admin": {
+          "implementation": "unsupported",
+          "evidence": [
+            "cloud-gaps"
+          ]
+        },
+        "generation": {
+          "implementation": "shared-tooling",
+          "evidence": [
+            "python-generation"
+          ]
+        }
+      }
+    },
+    {
+      "sdk": "python",
+      "transport": "aws-sns-sqs",
+      "real_cloud": {
+        "status": "not-recorded",
+        "runs": []
+      },
+      "features": {
+        "pubsub": {
+          "implementation": "unsupported",
+          "evidence": [
+            "cloud-gaps"
+          ]
+        },
+        "commands": {
+          "implementation": "unsupported",
+          "evidence": [
+            "cloud-gaps"
+          ]
+        },
+        "replies": {
+          "implementation": "unsupported",
+          "evidence": [
+            "cloud-gaps"
+          ]
+        },
+        "validation": {
+          "implementation": "unsupported",
+          "evidence": [
+            "cloud-gaps"
+          ]
+        },
+        "inbox": {
+          "implementation": "unsupported",
+          "evidence": [
+            "cloud-gaps"
+          ]
+        },
+        "outbox": {
+          "implementation": "unsupported",
+          "evidence": [
+            "cloud-gaps"
+          ]
+        },
+        "scheduling": {
+          "implementation": "unsupported",
+          "evidence": [
+            "cloud-gaps"
+          ]
+        },
+        "refresh": {
+          "implementation": "unsupported",
+          "evidence": [
+            "cloud-gaps"
+          ]
+        },
+        "notifications": {
+          "implementation": "unsupported",
+          "evidence": [
+            "cloud-gaps"
+          ]
+        },
+        "admin": {
+          "implementation": "unsupported",
+          "evidence": [
+            "cloud-gaps"
+          ]
+        },
+        "generation": {
+          "implementation": "shared-tooling",
+          "evidence": [
+            "python-generation"
+          ]
+        }
+      }
+    },
+    {
+      "sdk": "typescript",
+      "transport": "rabbitmq",
+      "real_cloud": {
+        "status": "not-applicable",
+        "runs": []
+      },
+      "features": {
+        "pubsub": {
+          "implementation": "native",
+          "evidence": [
+            "typescript-pubsub"
+          ]
+        },
+        "commands": {
+          "implementation": "native",
+          "evidence": [
+            "typescript-commands"
+          ]
+        },
+        "replies": {
+          "implementation": "native",
+          "evidence": [
+            "typescript-replies"
+          ]
+        },
+        "validation": {
+          "implementation": "native",
+          "evidence": [
+            "typescript-validation"
+          ]
+        },
+        "inbox": {
+          "implementation": "native",
+          "evidence": [
+            "typescript-inbox"
+          ]
+        },
+        "outbox": {
+          "implementation": "unsupported",
+          "evidence": [
+            "outbox-gap"
+          ]
+        },
+        "scheduling": {
+          "implementation": "gateway",
+          "evidence": [
+            "typescript-scheduling"
+          ]
+        },
+        "refresh": {
+          "implementation": "native",
+          "evidence": [
+            "typescript-refresh"
+          ]
+        },
+        "notifications": {
+          "implementation": "native",
+          "evidence": [
+            "typescript-notifications"
+          ]
+        },
+        "admin": {
+          "implementation": "native",
+          "evidence": [
+            "typescript-admin"
+          ]
+        },
+        "generation": {
+          "implementation": "shared-tooling",
+          "evidence": [
+            "typescript-generation"
+          ]
+        }
+      }
+    },
+    {
+      "sdk": "typescript",
+      "transport": "azure-service-bus",
+      "real_cloud": {
+        "status": "not-recorded",
+        "runs": []
+      },
+      "features": {
+        "pubsub": {
+          "implementation": "unsupported",
+          "evidence": [
+            "cloud-gaps"
+          ]
+        },
+        "commands": {
+          "implementation": "unsupported",
+          "evidence": [
+            "cloud-gaps"
+          ]
+        },
+        "replies": {
+          "implementation": "unsupported",
+          "evidence": [
+            "cloud-gaps"
+          ]
+        },
+        "validation": {
+          "implementation": "unsupported",
+          "evidence": [
+            "cloud-gaps"
+          ]
+        },
+        "inbox": {
+          "implementation": "unsupported",
+          "evidence": [
+            "cloud-gaps"
+          ]
+        },
+        "outbox": {
+          "implementation": "unsupported",
+          "evidence": [
+            "cloud-gaps"
+          ]
+        },
+        "scheduling": {
+          "implementation": "unsupported",
+          "evidence": [
+            "cloud-gaps"
+          ]
+        },
+        "refresh": {
+          "implementation": "unsupported",
+          "evidence": [
+            "cloud-gaps"
+          ]
+        },
+        "notifications": {
+          "implementation": "unsupported",
+          "evidence": [
+            "cloud-gaps"
+          ]
+        },
+        "admin": {
+          "implementation": "unsupported",
+          "evidence": [
+            "cloud-gaps"
+          ]
+        },
+        "generation": {
+          "implementation": "shared-tooling",
+          "evidence": [
+            "typescript-generation"
+          ]
+        }
+      }
+    },
+    {
+      "sdk": "typescript",
+      "transport": "aws-sns-sqs",
+      "real_cloud": {
+        "status": "not-recorded",
+        "runs": []
+      },
+      "features": {
+        "pubsub": {
+          "implementation": "unsupported",
+          "evidence": [
+            "cloud-gaps"
+          ]
+        },
+        "commands": {
+          "implementation": "unsupported",
+          "evidence": [
+            "cloud-gaps"
+          ]
+        },
+        "replies": {
+          "implementation": "unsupported",
+          "evidence": [
+            "cloud-gaps"
+          ]
+        },
+        "validation": {
+          "implementation": "unsupported",
+          "evidence": [
+            "cloud-gaps"
+          ]
+        },
+        "inbox": {
+          "implementation": "unsupported",
+          "evidence": [
+            "cloud-gaps"
+          ]
+        },
+        "outbox": {
+          "implementation": "unsupported",
+          "evidence": [
+            "cloud-gaps"
+          ]
+        },
+        "scheduling": {
+          "implementation": "unsupported",
+          "evidence": [
+            "cloud-gaps"
+          ]
+        },
+        "refresh": {
+          "implementation": "unsupported",
+          "evidence": [
+            "cloud-gaps"
+          ]
+        },
+        "notifications": {
+          "implementation": "unsupported",
+          "evidence": [
+            "cloud-gaps"
+          ]
+        },
+        "admin": {
+          "implementation": "unsupported",
+          "evidence": [
+            "cloud-gaps"
+          ]
+        },
+        "generation": {
+          "implementation": "shared-tooling",
+          "evidence": [
+            "typescript-generation"
+          ]
+        }
+      }
+    },
+    {
+      "sdk": "go",
+      "transport": "rabbitmq",
+      "real_cloud": {
+        "status": "not-applicable",
+        "runs": []
+      },
+      "features": {
+        "pubsub": {
+          "implementation": "native",
+          "evidence": [
+            "go-pubsub"
+          ]
+        },
+        "commands": {
+          "implementation": "native",
+          "evidence": [
+            "go-commands"
+          ]
+        },
+        "replies": {
+          "implementation": "native",
+          "evidence": [
+            "go-replies"
+          ]
+        },
+        "validation": {
+          "implementation": "native",
+          "evidence": [
+            "go-validation"
+          ]
+        },
+        "inbox": {
+          "implementation": "native",
+          "evidence": [
+            "go-inbox"
+          ]
+        },
+        "outbox": {
+          "implementation": "unsupported",
+          "evidence": [
+            "outbox-gap"
+          ]
+        },
+        "scheduling": {
+          "implementation": "gateway",
+          "evidence": [
+            "go-scheduling"
+          ]
+        },
+        "refresh": {
+          "implementation": "native",
+          "evidence": [
+            "go-refresh"
+          ]
+        },
+        "notifications": {
+          "implementation": "native",
+          "evidence": [
+            "go-notifications"
+          ]
+        },
+        "admin": {
+          "implementation": "native",
+          "evidence": [
+            "go-admin"
+          ]
+        },
+        "generation": {
+          "implementation": "shared-tooling",
+          "evidence": [
+            "go-generation"
+          ]
+        }
+      }
+    },
+    {
+      "sdk": "go",
+      "transport": "azure-service-bus",
+      "real_cloud": {
+        "status": "not-recorded",
+        "runs": []
+      },
+      "features": {
+        "pubsub": {
+          "implementation": "unsupported",
+          "evidence": [
+            "cloud-gaps"
+          ]
+        },
+        "commands": {
+          "implementation": "unsupported",
+          "evidence": [
+            "cloud-gaps"
+          ]
+        },
+        "replies": {
+          "implementation": "unsupported",
+          "evidence": [
+            "cloud-gaps"
+          ]
+        },
+        "validation": {
+          "implementation": "unsupported",
+          "evidence": [
+            "cloud-gaps"
+          ]
+        },
+        "inbox": {
+          "implementation": "unsupported",
+          "evidence": [
+            "cloud-gaps"
+          ]
+        },
+        "outbox": {
+          "implementation": "unsupported",
+          "evidence": [
+            "cloud-gaps"
+          ]
+        },
+        "scheduling": {
+          "implementation": "unsupported",
+          "evidence": [
+            "cloud-gaps"
+          ]
+        },
+        "refresh": {
+          "implementation": "unsupported",
+          "evidence": [
+            "cloud-gaps"
+          ]
+        },
+        "notifications": {
+          "implementation": "unsupported",
+          "evidence": [
+            "cloud-gaps"
+          ]
+        },
+        "admin": {
+          "implementation": "unsupported",
+          "evidence": [
+            "cloud-gaps"
+          ]
+        },
+        "generation": {
+          "implementation": "shared-tooling",
+          "evidence": [
+            "go-generation"
+          ]
+        }
+      }
+    },
+    {
+      "sdk": "go",
+      "transport": "aws-sns-sqs",
+      "real_cloud": {
+        "status": "not-recorded",
+        "runs": []
+      },
+      "features": {
+        "pubsub": {
+          "implementation": "unsupported",
+          "evidence": [
+            "cloud-gaps"
+          ]
+        },
+        "commands": {
+          "implementation": "unsupported",
+          "evidence": [
+            "cloud-gaps"
+          ]
+        },
+        "replies": {
+          "implementation": "unsupported",
+          "evidence": [
+            "cloud-gaps"
+          ]
+        },
+        "validation": {
+          "implementation": "unsupported",
+          "evidence": [
+            "cloud-gaps"
+          ]
+        },
+        "inbox": {
+          "implementation": "unsupported",
+          "evidence": [
+            "cloud-gaps"
+          ]
+        },
+        "outbox": {
+          "implementation": "unsupported",
+          "evidence": [
+            "cloud-gaps"
+          ]
+        },
+        "scheduling": {
+          "implementation": "unsupported",
+          "evidence": [
+            "cloud-gaps"
+          ]
+        },
+        "refresh": {
+          "implementation": "unsupported",
+          "evidence": [
+            "cloud-gaps"
+          ]
+        },
+        "notifications": {
+          "implementation": "unsupported",
+          "evidence": [
+            "cloud-gaps"
+          ]
+        },
+        "admin": {
+          "implementation": "unsupported",
+          "evidence": [
+            "cloud-gaps"
+          ]
+        },
+        "generation": {
+          "implementation": "shared-tooling",
+          "evidence": [
+            "go-generation"
+          ]
+        }
+      }
+    }
+  ]
+}

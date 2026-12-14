@@ -120,24 +120,14 @@ The target framework, version and shared package metadata are set in one place, 
 | TypeScript / Node 20+ | [`typescript/`](typescript/README.md) | `npm ci && npm run build` in `typescript/` (amqplib, ajv) | alpha |
 | Go 1.26+ | [`go/`](go/README.md) | `go get github.com/tomlazelle/PolyTransitProject/go` (amqp091-go, jsonschema) | alpha |
 
-All four pass the same conformance suite and are tested against each other ([ADR 006](docs/adr/006-fourth-language-go.md) for Go). They are **not** at feature parity; this is the current state:
+All four pass the same conformance suite and are tested against each other ([ADR 006](docs/adr/006-fourth-language-go.md) for Go). They are **not** at feature parity.
 
-| Capability | .NET | Python | TypeScript | Go |
-| --- | --- | --- | --- | --- |
-| RabbitMQ transport | yes | yes | yes | yes |
-| Azure Service Bus, AWS SNS/SQS | yes (events, commands) | no | no | no |
-| Pluggable transport abstraction | yes ([ADR 015](docs/adr/015-transport-providers.md)) | no | no | no |
-| Commands, request/response | yes | yes | yes | yes |
-| Runtime contract refresh (manual and reconcile) | yes | yes | yes | yes |
-| Registry change notifications | yes | yes | yes | yes |
-| Accepted versions, periodic refresh | yes | yes | yes | no |
-| Consumer inbox (idempotency) | yes (PostgreSQL) | yes | yes | yes (PostgreSQL) |
-| Failed-message inspection and replay | yes (`polytransit-admin`, RabbitMQ only) | yes | yes | yes |
-| Transactional outbox | yes (PostgreSQL, SQL Server, MongoDB, RavenDB) | no | no | no |
-| Scheduling | yes (providers) | gateway client | gateway client | gateway client |
-| Generated contract models | yes | yes | yes | yes |
+The [SDK feature matrix](docs/feature-matrix.md) lists every SDK × transport × feature combination, limitations, source/test references and separate real-cloud evidence.
+Its [JSON source](docs/feature-matrix.json) is validated in CI and generates the documentation, so capability claims have one maintained inventory.
+All four SDKs have pluggable transport abstractions and RabbitMQ adapters; Azure Service Bus and AWS SNS/SQS adapters and transactional outboxes remain .NET-only.
+Python, TypeScript and Go scheduling uses the HTTP gateway, whose shipped host selects RabbitMQ. Contract model generation uses the shared .NET CLI.
 
-Parity work is tracked in the [open issues](https://github.com/tomlazelle/PolyTransitProject/issues); no SDK claims what this table does not.
+Parity work is tracked in the [open issues](https://github.com/tomlazelle/PolyTransitProject/issues).
 
 ### Cross-language interop
 
@@ -310,7 +300,7 @@ One repository, one language-neutral core, one folder per language SDK. `contrac
 * **Cloud transports are .NET-only.** Python, TypeScript and Go speak RabbitMQ only. Azure Service Bus and AWS SNS/SQS support events and commands; request/response, native scheduling and FIFO are refused explicitly ([transport capabilities](docs/transports.md)), never emulated.
 * **Cloud adapters are emulator-verified.** They pass the shared conformance suite against the Azure Service Bus emulator and LocalStack; the opt-in live-cloud tests exist but have not been run against real accounts ([docs/live-cloud.md](docs/live-cloud.md)).
 * **Replay tooling is RabbitMQ-only.** Azure and AWS parked messages are replayed with documented operator recipes ([message identity and replay](docs/transports.md#message-identity-and-replay)).
-* **The outbox is .NET-only** (see the table above).
+* **The outbox is .NET-only** (see the [feature matrix](docs/feature-matrix.md)).
 * **At-least-once, never exactly-once.** A poison message that always throws ends in the error or parking queue and must be inspected or replayed by an operator; consumers deduplicate on the message id.
 * SQLite is the registry's single-node persistence. The sample throughput in the test suite (about 9,900 msg/s on a laptop, 500 confirmed publishes) is not a benchmark.
 * Not planned: sagas, SDKs for further languages beyond the four. See [docs/ROADMAP.md](docs/ROADMAP.md).

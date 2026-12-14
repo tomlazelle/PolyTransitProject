@@ -22,6 +22,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      - name: Validate SDK feature parity and documentation
+        run: |
+          python3 tools/check_feature_matrix.py
+          python3 -m unittest discover -s tools/tests -p 'test_feature_matrix.py' -v
       - name: Tag matches package versions
         run: |
           tag="${GITHUB_REF_NAME#v}"
