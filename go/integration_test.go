@@ -522,43 +522,7 @@ func TestReconnectsAfterTheBrokerClosesTheConnection(t *testing.T) {
 	r.deleteQueues(t, q, invalidQueueName(q), errorQueueName(q))
 	start(t, m)
 
-	// The management API refreshes its connection list every few seconds.
-	closed := 0
-	for end := time.Now().Add(20 * time.Second); closed == 0 && time.Now().Before(end); {
-		req, _ := http.NewRequest(http.MethodGet, strings.TrimRight(mgmt, "/")+"/api/connections", nil)
-		req.SetBasicAuth("guest", "guest")
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var conns []struct {
-			Name             string         `json:"name"`
-			ClientProperties map[string]any `json:"client_properties"`
-		}
-		_ = json.NewDecoder(resp.Body).Decode(&conns)
-		resp.Body.Close()
-		if len(conns) == 0 {
-			time.Sleep(time.Second)
-		}
-		for _, c := range conns {
-			if c.ClientProperties["connection_name"] == name {
-				del, _ := http.NewRequest(http.MethodDelete, strings.TrimRight(mgmt, "/")+"/api/connections/"+strings.ReplaceAll(c.Name, " ", "%20"), nil)
-				del.SetBasicAuth("guest", "guest")
-				if r, err := http.DefaultClient.Do(del); err == nil {
-					r.Body.Close()
-					if r.StatusCode/100 == 2 {
-						closed++
-					}
-				}
-			}
-		}
-		if closed == 0 {
-			time.Sleep(time.Second)
-		}
-	}
-	if closed == 0 {
-		t.Fatalf("no connection named %s found", name)
-	}
+	closeBrokerConnections(t, mgmt, name)
 	waitFor(t, "the connection to be noticed as lost", func() bool { return !m.IsReady() })
 	_, err := m.Publish(context.Background(), "orders.order-submitted", order())
 	if err != nil && !errors.Is(err, ErrTransportUnavailable) {
@@ -670,5 +634,111 @@ func TestAValidatedDeclarationOfAnUnregisteredContractStillFailsStartup(t *testi
 	var se *StartupError
 	if !errors.As(err, &se) || !strings.Contains(err.Error(), "scratch.never-registered:1.0") {
 		t.Fatalf("want a startup error naming the contract, got %v", err)
+	}
+}
+
+// closeBrokerConnections closes the broker side of every connection named name through the management API.
+func closeBrokerConnections(t *testing.T, mgmt, name string) {
+	t.Helper()
+	// The management API refreshes its connection list every few seconds.
+	closed := 0
+	for end := time.Now().Add(20 * time.Second); closed == 0 && time.Now().Before(end); {
+		req, _ := http.NewRequest(http.MethodGet, strings.TrimRight(mgmt, "/")+"/api/connections", nil)
+		req.SetBasicAuth("guest", "guest")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var conns []struct {
+			Name             string         `json:"name"`
+			ClientProperties map[string]any `json:"client_properties"`
+		}
+		_ = json.NewDecoder(resp.Body).Decode(&conns)
+		resp.Body.Close()
+		if len(conns) == 0 {
+			time.Sleep(time.Second)
+		}
+		for _, c := range conns {
+			if c.ClientProperties["connection_name"] == name {
+				del, _ := http.NewRequest(http.MethodDelete, strings.TrimRight(mgmt, "/")+"/api/connections/"+strings.ReplaceAll(c.Name, " ", "%20"), nil)
+				del.SetBasicAuth("guest", "guest")
+				if r, err := http.DefaultClient.Do(del); err == nil {
+					r.Body.Close()
+					if r.StatusCode/100 == 2 {
+						closed++
+					}
+				}
+			}
+		}
+		if closed == 0 {
+			time.Sleep(time.Second)
+		}
+	}
+	if closed == 0 {
+		t.Fatalf("no connection named %s found", name)
+	}
+}
+
+func TestNotificationsOverRabbitMQRefreshAndSurviveAReconnect(t *testing.T) {
+	amqpURL, _ := env(t)
+	mgmt := os.Getenv("POLYTRANSIT_MGMT_URL")
+	name := app("go-it")
+	m := newMessaging(t, name, func(c *Config) { c.RefreshOnNotification = true })
+	_ = m.Publishes(submitted)
+	events := make(chan ContractPublished, 4)
+	resynced := make(chan struct{}, 4)
+	if err := m.OnContractPublished(func(_ context.Context, e ContractPublished) { events <- e }, func(context.Context) { resynced <- struct{}{} }); err != nil {
+		t.Fatal(err)
+	}
+	start(t, m)
+	loaded := m.contracts.get(ContractIdentity{Name: "orders.order-submitted", Version: "1.0"})
+	if loaded == nil {
+		t.Fatal("contract not loaded")
+	}
+
+	publish := func(body []byte) {
+		conn, err := amqp.Dial(amqpURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		ch, _ := conn.Channel()
+		if err := ch.ExchangeDeclare(NotificationExchange, "fanout", true, false, false, false, nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := ch.PublishWithContext(context.Background(), NotificationExchange, "", false, false, amqp.Publishing{ContentType: "application/json", Body: body}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	id := ContractIdentity{Name: "orders.order-submitted", Version: "1.0"}
+	body := notificationBody(id, loaded.Hash, 41)
+	publish(body)
+	publish(body) // a duplicate
+	select {
+	case e := <-events:
+		if e.Hash != loaded.Hash {
+			t.Fatalf("event %+v", e)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("notification not received")
+	}
+	waitFor(t, "the refresh", func() bool { return m.RefreshStats()["unchanged"] >= 1 })
+	select {
+	case e := <-events:
+		t.Fatalf("a duplicate was delivered: %+v", e)
+	case <-time.After(500 * time.Millisecond):
+	}
+
+	if mgmt == "" {
+		return // the reconnect half needs the management API
+	}
+	closeBrokerConnections(t, mgmt, name)
+	waitFor(t, "reconnect", func() bool { return len(resynced) > 0 })
+	waitFor(t, "ready", m.IsReady)
+	publish(notificationBody(id, loaded.Hash, 42))
+	select {
+	case <-events:
+	case <-time.After(10 * time.Second):
+		t.Fatal("notifications were not restored after the reconnect")
 	}
 }

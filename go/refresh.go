@@ -245,6 +245,11 @@ func (m *Messaging) RefreshContract(ctx context.Context, id ContractIdentity) (R
 	return m.contracts.refresh(ctx, id, m.registryFetch(), ""), nil
 }
 
+// refreshExpecting is RefreshContract for a notification: the registry's answer must carry the hash that was announced.
+func (m *Messaging) refreshExpecting(ctx context.Context, id ContractIdentity, hash string) RefreshResult {
+	return m.contracts.refresh(ctx, id, m.registryFetch(), hash)
+}
+
 // ReconcileContracts checks every contract this application validates against the registry: it loads the missing ones and flags any
 // that differ from what is loaded. Results are ordered by contract name and version.
 func (m *Messaging) ReconcileContracts(ctx context.Context) ([]RefreshResult, error) {

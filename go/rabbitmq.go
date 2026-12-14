@@ -196,8 +196,10 @@ type RabbitMQTransport struct {
 	endpoints []rabbitEndpoint
 	settings  ConsumeSettings
 
-	onReply func(InboundMessage)
-	onLost  func(reason string)
+	onNotify    func(ctx context.Context, body []byte)
+	onReconnect func(ctx context.Context)
+	onReply     func(InboundMessage)
+	onLost      func(reason string)
 
 	mu        sync.RWMutex
 	sess      *session
@@ -247,7 +249,7 @@ func NewRabbitMQTransport(cfg RabbitMQConfig) (*RabbitMQTransport, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	caps := CapEvents | CapConsuming | CapCommands | CapRequestReply | CapEventRouteProvisioning | CapCreatesResources
+	caps := CapEvents | CapConsuming | CapCommands | CapRequestReply | CapEventRouteProvisioning | CapCreatesResources | CapNotifications
 	if cfg.FailOnUnroutable {
 		caps |= CapUnroutableDetection
 	}
@@ -513,6 +515,11 @@ func (t *RabbitMQTransport) connectAndServe(ctx context.Context) error {
 			return fail(err)
 		}
 	}
+	if t.onNotify != nil {
+		if err = t.startNotificationConsumer(s); err != nil {
+			return fail(err)
+		}
+	}
 	t.mu.Lock()
 	t.sess, t.ready = s, true
 	t.mu.Unlock()
@@ -586,6 +593,7 @@ func (t *RabbitMQTransport) supervise() {
 				continue
 			}
 			t.log.Info("broker connection restored")
+			t.fireReconnect()
 			break
 		}
 	}
@@ -885,4 +893,104 @@ func (t *inflightTracker) closeAndWait(timeout time.Duration, ctx context.Contex
 	case <-ctx.Done():
 		return false
 	}
+}
+
+// -- notifications -----------------------------------------------------------------------------------------------------------
+
+func (t *RabbitMQTransport) ConsumeNotifications(onNotification func(ctx context.Context, body []byte), onReconnect func(ctx context.Context)) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.onNotify, t.onReconnect = onNotification, onReconnect
+}
+
+// startNotificationConsumer gives this instance its own copy of every notification: an exclusive, auto-delete queue bound to the
+// fanout exchange, with a fresh name on every (re)connect because the old queue went away with the old connection.
+func (t *RabbitMQTransport) startNotificationConsumer(s *session) error {
+	if err := t.setUpNotifications(s); err != nil {
+		// Notifications are best effort: a broker that refuses them (the exchange exists with other arguments, or this user may not
+		// configure it) must not take events, commands and replies down with it.
+		t.log.Error("contract notifications are unavailable: the notification queue could not be set up", "exchange", NotificationExchange, "error", err.Error())
+	}
+	return nil
+}
+
+func (t *RabbitMQTransport) setUpNotifications(s *session) error {
+	ch, err := s.conn.Channel()
+	if err != nil {
+		return err
+	}
+	ok := false
+	defer func() {
+		if !ok {
+			_ = ch.Close()
+		}
+	}()
+	if err = ch.ExchangeDeclare(NotificationExchange, "fanout", true, false, false, false, nil); err != nil {
+		return err
+	}
+	queue := t.cfg.ApplicationName + ".contract-events." + strings.ReplaceAll(uuid.NewString(), "-", "")
+	if _, err = ch.QueueDeclare(queue, false, true, true, false, nil); err != nil {
+		return err
+	}
+	if err = ch.QueueBind(queue, "", NotificationExchange, false, nil); err != nil {
+		return err
+	}
+	tag := t.cfg.ApplicationName + "-notify-" + uuid.NewString()
+	deliveries, err := ch.Consume(queue, tag, true, true, false, false, nil) // best effort: nothing is redelivered
+	if err != nil {
+		return err
+	}
+	ok = true
+	s.watch(ch) // only now: a failed setup must not make the supervisor rebuild the whole session
+	s.mu.Lock()
+	s.consumers = append(s.consumers, consumerHandle{ch, tag})
+	s.mu.Unlock()
+	// One worker handles notifications in arrival order. The buffer absorbs a burst; beyond it the oldest guarantee is lost anyway
+	// (notifications are hints), so a full buffer drops the newest and says so.
+	work := make(chan []byte, 256)
+	go func() {
+		defer s.markBroken()
+		defer close(work)
+		for d := range deliveries {
+			select {
+			case work <- d.Body:
+			default:
+				t.log.Warn("contract notification dropped: the handler is too far behind")
+			}
+		}
+	}()
+	go func() {
+		for body := range work {
+			if !t.track.enter() {
+				continue
+			}
+			t.safely("notification handler", func() { t.onNotify(t.runCtx, body) })
+			t.track.leave()
+		}
+	}()
+	return nil
+}
+
+// fireReconnect tells the core that notifications may have been missed. It runs off the supervisor so a slow registry cannot delay
+// the next reconnect.
+func (t *RabbitMQTransport) fireReconnect() {
+	t.mu.RLock()
+	cb := t.onReconnect
+	t.mu.RUnlock()
+	if cb == nil || !t.track.enter() {
+		return
+	}
+	go func() {
+		defer t.track.leave()
+		t.safely("reconnect handler", func() { cb(t.runCtx) })
+	}()
+}
+
+func (t *RabbitMQTransport) safely(what string, f func()) {
+	defer func() {
+		if r := recover(); r != nil {
+			t.log.Error(what+" panicked", "panic", fmt.Sprint(r))
+		}
+	}()
+	f()
 }

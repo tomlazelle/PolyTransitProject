@@ -43,7 +43,10 @@ type Config struct {
 	StartupRetryTimeout time.Duration // retry unreachable dependencies for this long at start (default: fail fast)
 	ShutdownTimeout     time.Duration // how long Stop waits for running handlers (default 30s)
 	ConfirmTimeout      time.Duration // how long a publish waits for the broker's confirm before the outcome is unknown (default 30s)
-	FailOnUnroutable    bool          // fail a publish that no queue received (off by default: no subscriber yet is normal)
+	// RefreshOnNotification refreshes a contract this application validates when the registry announces it (it needs a transport with
+	// the Notifications capability and RegistryURL). The notification is only a hint: the registry's answer is checked against the hash it announced.
+	RefreshOnNotification bool
+	FailOnUnroutable      bool // fail a publish that no queue received (off by default: no subscriber yet is normal)
 
 	DisableTracing bool                 // no spans, no traceparent written, an incoming one ignored; correlation ids still work
 	TracerProvider trace.TracerProvider // default: the global OpenTelemetry provider
@@ -80,6 +83,10 @@ type Messaging struct {
 	started     bool
 	cancelStart context.CancelFunc
 	stopping    chan struct{}
+
+	notifyHandler ContractPublishedHandler
+	notifyResync  func(ctx context.Context)
+	deduper       *notificationDeduper
 
 	pendingMu sync.Mutex
 	pending   map[string]*pendingRequest
@@ -144,12 +151,20 @@ func New(cfg Config) (*Messaging, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
+	if cfg.RefreshOnNotification {
+		if err := requireCapability(transport, CapNotifications, "Registry notifications are delivered over the broker."); err != nil {
+			return nil, err
+		}
+		if cfg.RegistryURL == "" {
+			return nil, errors.New("RefreshOnNotification needs RegistryURL")
+		}
+	}
 	return &Messaging{
 		cfg: cfg, transport: transport, log: logger, schedule: schedule,
 		tel:       telemetry{enabled: !cfg.DisableTracing, provider: cfg.TracerProvider},
 		publishes: map[string]ContractIdentity{}, sends: map[string]ContractIdentity{},
 		requests: map[string][2]ContractIdentity{}, responders: map[string]ContractIdentity{},
-		contracts: newContractStore(logger), strict: map[ContractIdentity]bool{}, pending: map[string]*pendingRequest{},
+		contracts: newContractStore(logger), strict: map[ContractIdentity]bool{}, pending: map[string]*pendingRequest{}, deduper: newNotificationDeduper(1024),
 	}, nil
 }
 
@@ -579,6 +594,9 @@ func (h pipelineHandler) NotifyFailure(ctx context.Context, msg InboundMessage, 
 
 // configureTransport builds the consumer pipelines and hands the transport everything it needs before Start.
 func (m *Messaging) configureTransport() error {
+	if err := m.configureNotifications(); err != nil {
+		return err
+	}
 	for _, id := range m.publishes {
 		m.transport.DeclarePublisher(id)
 	}

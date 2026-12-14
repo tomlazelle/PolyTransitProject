@@ -17,6 +17,9 @@ type InMemoryTransport struct {
 	endpoints []ConsumerEndpoint
 	published []OutboundMessage
 	outcomes  []Disposition
+
+	onNotify    func(ctx context.Context, body []byte)
+	onReconnect func(ctx context.Context)
 }
 
 // NewInMemoryTransport serves the named application; an empty name serves any.
@@ -26,7 +29,7 @@ func NewInMemoryTransport(applicationName string) *InMemoryTransport {
 
 func (t *InMemoryTransport) Provider() string { return "memory" }
 func (t *InMemoryTransport) Capabilities() Capabilities {
-	return CapEvents | CapConsuming | CapCommands | CapUnroutableDetection
+	return CapEvents | CapConsuming | CapCommands | CapUnroutableDetection | CapNotifications
 }
 
 // ApplicationName is the application this transport serves ("" for any).
@@ -119,4 +122,31 @@ func (t *InMemoryTransport) Publish(ctx context.Context, msg OutboundMessage) er
 		t.mu.Unlock()
 	}
 	return nil
+}
+
+// ConsumeNotifications registers the listener (NotificationTransport).
+func (t *InMemoryTransport) ConsumeNotifications(onNotification func(ctx context.Context, body []byte), onReconnect func(ctx context.Context)) {
+	t.mu.Lock()
+	t.onNotify, t.onReconnect = onNotification, onReconnect
+	t.mu.Unlock()
+}
+
+// Notify delivers a notification body to the listener, as the broker would. It does nothing before Start or without a listener.
+func (t *InMemoryTransport) Notify(ctx context.Context, body []byte) {
+	t.mu.Lock()
+	fn, started := t.onNotify, t.started
+	t.mu.Unlock()
+	if fn != nil && started {
+		fn(ctx, body)
+	}
+}
+
+// SimulateReconnect runs the listener's reconnect callback, as after a broker reconnect.
+func (t *InMemoryTransport) SimulateReconnect(ctx context.Context) {
+	t.mu.Lock()
+	fn := t.onReconnect
+	t.mu.Unlock()
+	if fn != nil {
+		fn(ctx)
+	}
 }

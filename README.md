@@ -129,7 +129,8 @@ All four pass the same conformance suite and are tested against each other ([ADR
 | Pluggable transport abstraction | yes ([ADR 015](docs/adr/015-transport-providers.md)) | no | no | no |
 | Commands, request/response | yes | yes | yes | yes |
 | Runtime contract refresh (manual and reconcile) | yes | yes | yes | yes |
-| Registry change notifications, accepted versions, periodic refresh | yes | yes | yes | no |
+| Registry change notifications | yes | yes | yes | yes |
+| Accepted versions, periodic refresh | yes | yes | yes | no |
 | Consumer inbox (idempotency) | yes (PostgreSQL) | yes | yes | no |
 | Failed-message inspection and replay | yes (`polytransit-admin`, RabbitMQ only) | yes | yes | no |
 | Transactional outbox | yes (PostgreSQL, SQL Server, MongoDB, RavenDB) | no | no | no |
@@ -309,7 +310,7 @@ One repository, one language-neutral core, one folder per language SDK. `contrac
 * **Cloud transports are .NET-only.** Python, TypeScript and Go speak RabbitMQ only. Azure Service Bus and AWS SNS/SQS support events and commands; request/response, native scheduling and FIFO are refused explicitly ([transport capabilities](docs/transports.md)), never emulated.
 * **Cloud adapters are emulator-verified.** They pass the shared conformance suite against the Azure Service Bus emulator and LocalStack; the opt-in live-cloud tests exist but have not been run against real accounts ([docs/live-cloud.md](docs/live-cloud.md)).
 * **Replay tooling is RabbitMQ-only.** Azure and AWS parked messages are replayed with documented operator recipes ([message identity and replay](docs/transports.md#message-identity-and-replay)).
-* **The outbox is .NET-only**; Go lacks notifications, the inbox and the admin API (see the table above).
+* **The outbox is .NET-only**; Go lacks the inbox and the admin API (see the table above).
 * **At-least-once, never exactly-once.** A poison message that always throws ends in the error or parking queue and must be inspected or replayed by an operator; consumers deduplicate on the message id.
 * SQLite is the registry's single-node persistence. The sample throughput in the test suite (about 9,900 msg/s on a laptop, 500 confirmed publishes) is not a benchmark.
 * Not planned: sagas, SDKs for further languages beyond the four. See [docs/ROADMAP.md](docs/ROADMAP.md).
