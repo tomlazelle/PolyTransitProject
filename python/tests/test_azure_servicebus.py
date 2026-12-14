@@ -45,7 +45,7 @@ _topics = itertools.count()
 
 def next_topic() -> str:
     n = next(_topics)
-    assert n < 24, "the emulator configuration has 24 topics; add more to conformance/servicebus/emulator-config.json"
+    assert n < 40, "the emulator configuration has 40 topics; add more to conformance/servicebus/emulator-config.json"
     return f"conf.az{n:02d}"
 
 

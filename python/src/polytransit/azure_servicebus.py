@@ -22,7 +22,7 @@ import logging
 import re
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -49,7 +49,7 @@ from .pipeline import Disposition, InboundResult, read_retry_count
 from .retry import RetrySchedule
 from .transport import (
     ConsumeSettings, ConsumerEndpoint, InboundFailureNotifier, InboundTransportMessage, MessageTransport, OutboundTransportMessage, TransportCapabilities,
-    TransportProvisioningMode, TransportResourceMissingError,
+    TransportProvisioningMode, TransportResourceMissingError, classify_publish_outcome,
 )
 
 log = logging.getLogger("polytransit")
@@ -101,6 +101,20 @@ def command_queue_for(endpoint: str, contract_name: str) -> str:
 def target_filter(application_name: str) -> str:
     """The SQL filter of the target rule: untargeted messages and copies addressed to this application."""
     return f"[{TARGET_APPLICATION_PROPERTY}] IS NULL OR [{TARGET_APPLICATION_PROPERTY}] = '{application_name.replace(chr(39), chr(39) * 2)}'"
+
+
+@dataclass
+class TransportStats:
+    """Counters the transport keeps (the .NET adapter's meter ``PolyTransit.AzureServiceBus``, as plain numbers): read ``transport.stats``, or export them yourself."""
+
+    published: int = 0
+    publish_failed: dict[str, int] = field(default_factory=dict)   #: by neutral outcome: ``not_sent``, ``rejected``, ``unknown``, ``unroutable``
+    settled: dict[str, int] = field(default_factory=dict)          #: by disposition: ``ack``, ``retry``, ``defer``, ``fault``, ``invalid``, ``discard``
+    abandoned: int = 0                                             #: deliveries the broker accepted back (after a failure or a shutdown; a lost lock cannot be abandoned and counts in ``lock_lost``)
+    lock_lost: int = 0                                             #: settlements the broker refused because the lock had expired
+
+    def _failed(self, outcome: str) -> None:
+        self.publish_failed[outcome] = self.publish_failed.get(outcome, 0) + 1
 
 
 @dataclass
@@ -206,6 +220,7 @@ class AzureServiceBusTransport(MessageTransport):
         self._stopping = asyncio.Event()
         self._last_problem = 0.0   # time.monotonic() of the last connection problem; 0 = none
         self._started = False
+        self.stats = TransportStats()
         self._shutdown_timeout = 30.0   # from Messaging(shutdown_timeout=...), set when consuming starts
 
     # -- lifecycle ------------------------------------------------------------------------------------------
@@ -390,6 +405,18 @@ class AzureServiceBusTransport(MessageTransport):
                 await sender.close()
 
     async def publish(self, message: OutboundTransportMessage) -> None:
+        try:
+            await self._publish(message)
+        except (asyncio.CancelledError, GeneratorExit):
+            raise
+        except Exception as ex:
+            try:
+                self.stats._failed(classify_publish_outcome(ex).value.replace("-", "_"))
+            except Exception:  # noqa: BLE001 - not a publish outcome (a bug): nothing to count
+                pass
+            raise
+
+    async def _publish(self, message: OutboundTransportMessage) -> None:
         if self._client is None or not self._started:
             raise TransportUnavailableError("Cannot publish: the transport is not started (or was stopped).")
         endpoint = message.endpoint
@@ -405,6 +432,7 @@ class AzureServiceBusTransport(MessageTransport):
             # CancelledError is deliberately not caught: before the send it means "not sent", after it "outcome unknown".
             await self._sender(topic, queue=endpoint is not None).send_messages(sb, timeout=self._options.operation_timeout)
             self._last_problem = 0.0
+            self.stats.published += 1
         except _sb.MessagingEntityNotFoundError as ex:
             if endpoint is not None:
                 # A command to a queue that does not exist: reported, never dropped, never sent as an event, and never created (a typo is an error). The cached sender is
@@ -518,6 +546,7 @@ class AzureServiceBusTransport(MessageTransport):
             inbound = InboundTransportMessage(_body(message), headers, headers.get("x-message-id") or message.message_id)
             result = await endpoint.handler.handle(inbound)
             await self._settle(receiver, message, headers, result, topic, subscription is None)
+            self.stats.settled[result.disposition.value] = self.stats.settled.get(result.disposition.value, 0) + 1   # only a settlement the broker accepted
             if result.disposition in (Disposition.INVALID, Disposition.FAULT, Disposition.DISCARD) and isinstance(endpoint.handler, InboundFailureNotifier):
                 try:
                     await endpoint.handler.notify_failure(inbound, result)
@@ -530,6 +559,7 @@ class AzureServiceBusTransport(MessageTransport):
         except Exception as ex:  # noqa: BLE001
             # Includes a lost lock or connection mid-flight: the broker delivers it again. Pause so a broken dependency cannot cause a hot redelivery loop.
             if isinstance(ex, (_sb.MessageLockLostError, _sb.AutoLockRenewFailed, _sb.AutoLockRenewTimeout)):
+                self.stats.lock_lost += 1
                 log.warning("The lock on a message from %s was lost; it will be delivered again", _label(topic, subscription))
             else:
                 log.exception("Failed to complete a delivery from %s; it will be delivered again", _label(topic, subscription))
@@ -539,6 +569,7 @@ class AzureServiceBusTransport(MessageTransport):
     async def _abandon(self, receiver: ServiceBusReceiver, message: ServiceBusReceivedMessage) -> None:
         try:
             await asyncio.shield(receiver.abandon_message(message))
+            self.stats.abandoned += 1
         except Exception:  # noqa: BLE001
             log.debug("Could not abandon a delivery (its lock is probably lost); the broker delivers it again")
 
@@ -592,4 +623,4 @@ def _description(reason: str, *pairs: str) -> str:
     return text if len(text) <= _DESCRIPTION_LIMIT else text[:_DESCRIPTION_LIMIT - 1] + "…"
 
 
-__all__ = ["AzureServiceBusOptions", "AzureServiceBusTransport", "topic_for", "subscription_for", "command_queue_for", "target_filter", "TARGET_APPLICATION_PROPERTY", "TARGET_RULE_NAME"]
+__all__ = ["AzureServiceBusOptions", "AzureServiceBusTransport", "TransportStats", "topic_for", "subscription_for", "command_queue_for", "target_filter", "TARGET_APPLICATION_PROPERTY", "TARGET_RULE_NAME"]

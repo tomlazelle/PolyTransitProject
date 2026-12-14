@@ -3,7 +3,7 @@
 Contract-governed **events** over Azure Service Bus topics and subscriptions, and point-to-point **commands** over queues, for the Python SDK (PT-930, PT-931). It uses the same entity names, message properties and settlement
 behaviour as the .NET adapter ([Azure Service Bus (.NET)](azure-service-bus.md), [ADR 016](adr/016-azure-service-bus-events.md)), so a Python producer and a .NET consumer (or the
 reverse, or two Python services) exchange real Service Bus messages. Request/response, registry notifications and native scheduling are **not** supported and fail
-explicitly; the settlement, dead-letter and outbox interoperability verification is a separate story (PT-932).
+explicitly.
 
 The adapter is separately optional: `pip install "polytransit[azure]"` (adds `azure-servicebus`, `azure-identity` and `aiohttp`). `import polytransit` never loads the Azure SDK, so a
 RabbitMQ-only application is unaffected; `import polytransit.azure_servicebus` without the extra raises an `ImportError` that names it.
@@ -99,13 +99,52 @@ renews it), max delivery count 10, dead-lettering on.
 * **Settlement:** `Ack`/`Discard` complete; `Retry` and `Defer` schedule a copy addressed to this application's subscription (`x-target-application`, a fresh broker id, `x-retry-count`) and complete the
   original; `Invalid` and `Fault` dead-letter with reason `invalid` / `fault`; a handler cancelled at shutdown, a lost lock or a failure to settle abandons the message after a one second pause
   (the broker redelivers; its own max delivery count applies). The mapping is the .NET one, tested here only for the basics (retry then success, dead-letter reasons, a stop mid-handler);
-  the full failure and recovery matrix is PT-932.
+  the failure and recovery behaviour is below (PT-932).
 * **Differences from .NET:** the Python SDK cannot attach custom properties when dead-lettering, so the diagnostics `x-error-timestamp`, `x-error-consumer`, `x-invalid-errors`,
   `x-invalid-timestamp` and `x-invalid-consumer` are appended to the dead-letter *description* as `key=value` pairs (at most 4096 characters) instead of being properties. There are no
   OpenTelemetry meters for the adapter yet (logs only); `traceparent` propagation is the core's and works as on RabbitMQ.
 * **Shutdown:** `stop()` takes no new deliveries, lets in-flight handlers finish within `Messaging(shutdown_timeout=...)`, then cancels them and abandons their messages.
 * **Health:** `Messaging.is_ready` is false before start, after stop, and for 10 seconds after the last problem a sender or receiver reported (a connection error, or a deleted subscription or lost role, which is also logged as an error every second). A receiver that fails is recreated after a one second pause; it never gives up while the transport runs. The SDK
   reconnects by itself; a publish inside the window fails "not sent" and is safe to retry.
+
+## Reliability: how settlement maps to Service Bus
+
+The mapping is the .NET one ([reliability](azure-service-bus.md#reliability-how-settlement-maps-to-service-bus)); this is what the Python adapter does and what its tests (`test_azure_servicebus_reliability.py`) prove.
+
+| PolyTransit result | Service Bus action | Notes |
+| --- | --- | --- |
+| `Ack` | complete | |
+| `Retry` (attempts left) | schedule a copy for the retry delay, then complete the original | `x-retry-count`, `x-retry-reason`, `x-retry-timestamp` (UTC) are set; the canonical `x-message-id` is unchanged, the copy has a fresh broker id |
+| `Defer` | schedule a copy, then complete | `x-retry-count` is **not** advanced: no attempt is spent; `x-retry-reason` says why |
+| `Fault` (attempts exhausted) | dead-letter, reason `fault` | the description holds the reason and `x-error-timestamp=...; x-error-consumer=...` |
+| `Invalid` | dead-letter, reason `invalid` | the description holds the reason, `x-invalid-errors=[{path,message}]`, timestamp and consumer |
+| `Discard` | complete | dropped on purpose, by the handler's decision; nothing is parked |
+| the handler's exception escapes the pipeline, the connection or lock is lost, settling fails | abandon (after a 1 second pause) | the broker redelivers; at its max delivery count it dead-letters with reason `MaxDeliveryCountExceeded` |
+| shutdown timeout elapsed | abandon | another worker gets it immediately |
+
+* **Two counters, no conflict.** `x-retry-count` governs handler failures: each retry is a new copy, so the broker's delivery count restarts. The broker's max delivery count governs infrastructure
+  failures, ending in the dead-letter queue, never in silent loss. Tested: ten abandoned deliveries of one message, then `MaxDeliveryCountExceeded` with the original `x-message-id`.
+* **Lock expiry.** The SDK's renewer keeps the lock while the handler runs (up to `max_auto_lock_renewal_duration`): a 13 second handler on a 5 second lock is delivered once. A handler that outlives
+  it loses the lock; the broker delivers the message again **with the same message id** while the first handler is still running, the first handler's completion is refused and counted in `stats.lock_lost`.
+  Use the [inbox](idempotency.md): a handler must tolerate being run twice.
+* **Settlement ambiguity.** A completion that fails after the handler succeeded leaves the message to be delivered again, and a scheduled retry copy followed by a failed completion delivers twice. Both are
+  at-least-once with the same message id, never loss.
+* **Duplicates.** A message published twice under one id (a publisher retry after an unknown outcome) is delivered twice with that id; the inbox runs the handler once (tested for events and commands).
+* **Replay identity.** Replay a dead-lettered message with the recipe in the [.NET guide](azure-service-bus.md#operating-it): the same `x-message-id`, a fresh broker `MessageId`, without `x-retry-*`,
+  `x-error-*` and `x-invalid-*`, with `x-target-application` set to the failing application and `x-replay-count` incremented. Tested: the replay reaches only that application, with the original canonical id and
+  a full set of attempts (retry count 0). There is no Python replay tool yet; the RabbitMQ `polytransit-admin` does not read Service Bus.
+* **Transient connection failure and unknown outcomes.** A paused broker makes a publish *unknown* and `is_ready` false; the SDK reconnects by itself and the same publish then succeeds (tested). A row
+  whose outcome was unknown stays pending in the outbox, and its retry reuses the message id.
+* **Counters.** `transport.stats` (`TransportStats`): `published`, `publish_failed` by neutral outcome (`not_sent`, `rejected`, `unknown`, `unroutable`), `settled` by disposition, `abandoned`, `lock_lost`. The
+  .NET adapter's OpenTelemetry meter has no Python counterpart; export the counters yourself.
+
+### Outbox
+
+The [Python outbox](outbox-python.md) dispatches events and commands through this transport like any other (it creates the event route on demand and calls `publish` with the stored bytes and id). Tested
+against the emulator and PostgreSQL: a row is delivered with its stored message id; an unknown outcome leaves the row pending and the retry reuses the id; a dispatcher that dies after the broker accepted a
+row (before recording "sent") publishes it again after its lease expires, with the same id, so the consumer sees it twice and the inbox once, and the row is never lost. A missing topic is *not sent* but is
+charged against `max_attempts` (a configuration problem), unlike an unreachable broker. The .NET standalone outbox dispatcher writes the same messages (the same wire format) to the same entities; a live run
+of the .NET dispatcher against a Python consumer is not part of CI.
 
 ## Configuration reference (`AzureServiceBusOptions`)
 
@@ -133,8 +172,9 @@ Invalid settings raise `ValueError` when the transport is constructed, before an
   application with the envelope intact, work sharing across workers, the wire format read and written the way the .NET adapter does, schema validation (a payload that breaks the contract is refused
   before sending; one that arrives anyway is dead-lettered `invalid` and never reaches the handler), missing subscription and topic, retry and dead-letter basics, a stop mid-handler, and a broker pause
   (`POLYTRANSIT_ASB_PAUSE_CMD`/`UNPAUSE_CMD`: unknown outcome, health, recovery). Its entities come from [`conformance/servicebus/emulator-config.json`](../conformance/servicebus/emulator-config.json)
-  (24 topics with subscriptions `azapp1`-`azapp4`, and 8 command queues `azapp1/conf.cmd0._command`...); the emulator keeps messages, so restart it (`docker compose -f docker-compose.servicebus.yml down -v`) between local runs. CI runs this in its own job.
+  (40 topics with subscriptions `azapp1`-`azapp4`, and 8 command queues `azapp1/conf.cmd0._command`...); the emulator keeps messages, so restart it (`docker compose -f docker-compose.servicebus.yml down -v`) between local runs. CI runs this in its own job.
 * Commands (emulator): competing workers with every command handled once, a command waiting for a worker that starts later, the .NET queue name and properties read and written, a command to a missing endpoint (unroutable, never created, event subscribers of the same contract name see nothing), a handler whose queue is missing, inbox duplicate suppression, retry then dead-letter.
+* `python/tests/test_azure_servicebus_reliability.py` (PT-932, emulator; the outbox tests also need PostgreSQL): every disposition driven through the transport, lock renewal and loss, the broker's delivery limit, counters, duplicates with the inbox, replay identity and the outbox through the adapter.
 * `test_real_namespace_*`: `CREATE_IF_MISSING` against a disposable Standard-tier namespace (`POLYTRANSIT_ASB_REAL_CONNECTION_STRING`, Manage rights): creates the topic and subscription with the target rule,
   events flow, a second start alters nothing, the topic is deleted. Opt-in only ([live cloud](live-cloud.md)); **no real-cloud run is recorded yet**, so the feature matrix keeps Azure
   emulator-verified.
@@ -148,4 +188,5 @@ Invalid settings raise `ValueError` when the transport is constructed, before an
 * At-least-once: a crash between scheduling a retry copy and completing the original delivers the message twice, with the same message id.
 * Subscription names are limited to 50 characters, so the application name must be too.
 * The transport serves one application name and creates no entity at runtime in `VERIFY_EXISTING`; topology changes follow the [.NET migration guidance](azure-service-bus.md#operating-it).
-* Settlement is implemented but its failure and recovery behaviour (lock loss, delivery counting, dead-letter diagnostics as properties, outbox interoperability) is verified by PT-932, not here.
+* Dead-letter diagnostics are in the description, not properties (the SDK cannot set them), and there are no OpenTelemetry meters (see `stats`).
+* No Python replay tool: replay is the documented operator recipe.

@@ -465,9 +465,10 @@
         "docs/adr/016-azure-service-bus-events.md"
       ],
       "tests": [
-        "python/tests/test_azure_servicebus.py"
+        "python/tests/test_azure_servicebus.py",
+        "python/tests/test_azure_servicebus_reliability.py"
       ],
-      "note": "Optional azure extra (polytransit.azure_servicebus): contract-governed events over Service Bus topics and subscriptions with the .NET entity names and wire format, one copy per subscribed application, competing workers per application, schema validation, VERIFY_EXISTING and CREATE_IF_MISSING, publish-outcome classification, health. Tested against the Service Bus emulator in CI; the real-namespace CREATE_IF_MISSING test is gated and no real-cloud run is recorded. Events and commands (queues, missing endpoint unroutable): no request/reply, notifications or native scheduling; settlement, dead-letter and outbox interoperability are verified by separate stories (PT-932). The core inbox suppresses a duplicate delivery on Azure commands (tested with the in-memory store)."
+      "note": "Optional azure extra (polytransit.azure_servicebus): contract-governed events over Service Bus topics and subscriptions with the .NET entity names and wire format, one copy per subscribed application, competing workers per application, schema validation, VERIFY_EXISTING and CREATE_IF_MISSING, publish-outcome classification, health. Tested against the Service Bus emulator in CI; the real-namespace CREATE_IF_MISSING test is gated and no real-cloud run is recorded. Events and commands (queues, missing endpoint unroutable): no request/reply, notifications or native scheduling; settlement, lock renewal and loss, the broker's delivery limit, dead-lettering, replay identity and the Python outbox dispatching through the adapter are tested against the emulator (PT-932); the .NET standalone outbox dispatcher is not run against it. The core inbox suppresses a duplicate delivery on Azure commands (tested with the in-memory store)."
     }
   },
   "rows": [
@@ -814,9 +815,10 @@
           ]
         },
         "outbox": {
-          "implementation": "unsupported",
+          "implementation": "native",
           "evidence": [
-            "cloud-gaps"
+            "python-azure-events",
+            "python-outbox"
           ]
         },
         "scheduling": {
