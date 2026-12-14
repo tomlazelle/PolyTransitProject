@@ -1,6 +1,7 @@
 # AWS SNS/SQS transport
 
 Events over **SNS topics** fanned out to **SQS Standard queues**, with the same publish, consume and settlement behaviour as the other transports ([transports](transports.md), [ADR 017](adr/017-aws-sns-sqs-events.md)).
+The Python SDK has an events adapter with the same names and wire format: [AWS SNS/SQS (Python)](aws-sns-sqs-python.md).
 Package: `PolyTransit.AwsSnsSqs` (a separate package; applications using other transports pull in no AWS SDK). **Standard** topics and queues: events and point-to-point commands. FIFO, request/response and native scheduling are not supported and fail at startup or at the call.
 
 ```csharp
