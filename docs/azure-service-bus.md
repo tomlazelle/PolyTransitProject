@@ -1,7 +1,7 @@
 # Azure Service Bus transport
 
 Events over Azure Service Bus topics and subscriptions and point-to-point commands over queues, with the same publish, consume and settlement behaviour as the other transports ([transports](transports.md), [ADR 016](adr/016-azure-service-bus-events.md)).
-Package: `PolyTransit.AzureServiceBus` (a separate package; RabbitMQ-only applications pull in no Azure SDK). The Python SDK has an events adapter with the same entity names and wire format: [Azure Service Bus (Python)](azure-service-bus-python.md). Events and commands; request/response and native scheduling are not supported and fail at startup.
+Package: `PolyTransit.AzureServiceBus` (a separate package; RabbitMQ-only applications pull in no Azure SDK). The TypeScript SDK has an events adapter ([Azure Service Bus (TypeScript)](azure-service-bus-typescript.md)), and the Python SDK has an events adapter with the same entity names and wire format: [Azure Service Bus (Python)](azure-service-bus-python.md). Events and commands; request/response and native scheduling are not supported and fail at startup.
 
 ```csharp
 builder.Services.AddMessaging(o =>

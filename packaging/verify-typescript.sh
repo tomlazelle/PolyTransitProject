@@ -44,3 +44,32 @@ void Messaging; void id; void options;
 TS
 npx --no-install tsc --noEmit --strict --module nodenext --moduleResolution nodenext --target es2022 --skipLibCheck types.ts
 echo "typescript declarations ok"
+
+# Optional adapters (PT-933): importing the package loads no Azure SDK, the subpath fails naming the missing peer, and with the peer installed it works and declares what it supports.
+cat > isolation.mjs <<'JS'
+import { createRequire } from "node:module";
+import "polytransit";
+const require = createRequire(import.meta.url);
+for (const name of ["@azure/service-bus", "@azure/identity"]) {
+  let found = true;
+  try { require.resolve(name); } catch { found = false; }
+  if (found) throw new Error(name + " must not be installed with the package alone");
+}
+try {
+  await import("polytransit/azure-servicebus");
+  throw new Error("polytransit/azure-servicebus loaded without @azure/service-bus");
+} catch (e) {
+  if (!String(e.message).includes("@azure/service-bus")) throw e;
+}
+console.log("typescript azure isolation ok");
+JS
+node isolation.mjs
+npm install --silent @azure/service-bus
+cat > azure.mjs <<'JS'
+import { TransportCapabilities } from "polytransit";
+import { AzureServiceBusTransport } from "polytransit/azure-servicebus";
+const t = new AzureServiceBusTransport("app", { connectionString: "Endpoint=sb://x;SharedAccessKeyName=k;SharedAccessKey=v" });
+if (t.provider !== "azure-service-bus" || !(t.capabilities & TransportCapabilities.Events) || (t.capabilities & TransportCapabilities.Commands) || (t.capabilities & TransportCapabilities.RequestReply)) throw new Error("capabilities");
+console.log("typescript azure extra ok");
+JS
+node azure.mjs

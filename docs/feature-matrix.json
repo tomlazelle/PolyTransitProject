@@ -7,7 +7,7 @@
         "docs/live-cloud.md"
       ],
       "tests": [],
-      "note": "TypeScript and Go have no shipped Azure/AWS adapters, and Python's AWS adapter carries events and commands with the outbox. Protocol interoperability and a pluggable transport interface do not provide native cloud SDK parity. No successful real-cloud runs are recorded here."
+      "note": "Go has no shipped Azure/AWS adapters, TypeScript has an Azure Service Bus events adapter only (no AWS), and Python's AWS adapter carries events and commands with the outbox. Protocol interoperability and a pluggable transport interface do not provide native cloud SDK parity. No successful real-cloud runs are recorded here."
     },
     "net-cloud-limits": {
       "sources": [
@@ -481,6 +481,18 @@
         "python/tests/test_aws_sns_sqs_reliability.py"
       ],
       "note": "Optional aws extra (polytransit.aws_sns_sqs): contract-governed events over SNS topics fanned out to SQS queues with the .NET names, raw message delivery and polytransit-headers wire format, one copy per subscribed application, competing workers per queue, schema validation, VERIFY_EXISTING and CREATE_IF_MISSING, publish-outcome classification, health, visibility extension, parking queue. Tested against LocalStack 4.4 in CI; the real-AWS CREATE_IF_MISSING test is gated and no real-cloud run is recorded. Events and commands (direct SQS queues, a missing endpoint unroutable, an inbox-suppressed duplicate tested with the in-memory store); request/reply, notifications and native scheduling raise UnsupportedTransportCapabilityError; settlement, visibility extension and expiry, SQS redrive to the parking queue, replay identity, duplicates with the inbox, a paused broker and the Python outbox dispatching through the adapter are tested against LocalStack and PostgreSQL (PT-942); the .NET standalone outbox dispatcher is not run against it."
+    },
+    "typescript-azure-events": {
+      "sources": [
+        "typescript/src/azure-servicebus.ts",
+        "docs/azure-service-bus-typescript.md",
+        "docs/azure-service-bus.md",
+        "docs/adr/016-azure-service-bus-events.md"
+      ],
+      "tests": [
+        "typescript/test/azure-servicebus.test.ts"
+      ],
+      "note": "Optional peer dependency @azure/service-bus, separate entry point polytransit/azure-servicebus: contract-governed events over Service Bus topics and subscriptions with the .NET entity names and wire format, one copy per subscribed application, competing workers per application, schema validation, verify-existing and create-if-missing, publish-outcome classification, health, basic settlement (retry, dead-letter with diagnostics as properties). Tested against the Service Bus emulator in CI; the real-namespace create-if-missing test is gated and no real-cloud run is recorded. Events only: commands (PT-934), request/reply, notifications and native scheduling raise UnsupportedTransportCapabilityError; the inbox, outbox and failure/recovery on Azure are separate stories."
     }
   },
   "rows": [
@@ -1027,9 +1039,9 @@
       },
       "features": {
         "pubsub": {
-          "implementation": "unsupported",
+          "implementation": "native",
           "evidence": [
-            "cloud-gaps"
+            "typescript-azure-events"
           ]
         },
         "commands": {
@@ -1045,9 +1057,9 @@
           ]
         },
         "validation": {
-          "implementation": "unsupported",
+          "implementation": "native",
           "evidence": [
-            "cloud-gaps"
+            "typescript-azure-events"
           ]
         },
         "inbox": {

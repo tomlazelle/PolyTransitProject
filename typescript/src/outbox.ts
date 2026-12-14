@@ -19,7 +19,7 @@
 import { randomUUID } from "node:crypto";
 import { ContractIdentity } from "./contracts.js";
 import { H } from "./envelope.js";
-import { PolyTransitError, StartupError } from "./errors.js";
+import { PolyTransitError, StartupError, TransportUnavailableError } from "./errors.js";
 import type { Messaging } from "./client.js";
 import {
   TransportCapabilities, UnsupportedTransportCapabilityError, classifyPublishOutcome, hasCapability, isEventRouteTransport, requireCapability,
@@ -635,7 +635,7 @@ export class OutboxDispatcher {
         label = (ex as Error)?.name ?? "Error";
       }
       this.log.warn(`Outbox '${this.store.scope}': publishing message ${record.messageId} (${record.contract}) failed on attempt ${record.attempts} (${label}): ${(ex as Error)?.message ?? String(ex)}`);
-      await this.recordFailure(record, `${label}: ${(ex as Error)?.message ?? String(ex)}`, result, { notSent: label === "not-sent" });
+      await this.recordFailure(record, `${label}: ${(ex as Error)?.message ?? String(ex)}`, result, { notSent: label === "not-sent" && ex instanceof TransportUnavailableError });   // a missing destination is a configuration problem: charged, unlike an unreachable broker
       return;
     }
     if (await this.store.complete(record)) {

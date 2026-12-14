@@ -22,6 +22,10 @@
     "./inbox": {
       "types": "./dist/inbox.d.ts",
       "import": "./dist/inbox.js"
+    },
+    "./azure-servicebus": {
+      "types": "./dist/azure-servicebus.d.ts",
+      "import": "./dist/azure-servicebus.js"
     }
   },
   "files": [
@@ -49,6 +53,8 @@
     "amqplib": "^2.4.3"
   },
   "devDependencies": {
+    "@azure/identity": "^4.14.1",
+    "@azure/service-bus": "^7.10.0",
     "@opentelemetry/api": "^1.9.1",
     "@opentelemetry/context-async-hooks": "^3.1.2",
     "@opentelemetry/sdk-trace-base": "^2.12.0",
@@ -71,14 +77,22 @@
     "polytransit-admin": "./dist/cli.js"
   },
   "peerDependencies": {
+    "@opentelemetry/api": "^1.9.0",
     "pg": "^8.0.0",
-    "@opentelemetry/api": "^1.9.0"
+    "@azure/service-bus": "^7.9.0",
+    "@azure/identity": "^4.0.0"
   },
   "peerDependenciesMeta": {
     "pg": {
       "optional": true
     },
     "@opentelemetry/api": {
+      "optional": true
+    },
+    "@azure/service-bus": {
+      "optional": true
+    },
+    "@azure/identity": {
       "optional": true
     }
   }
