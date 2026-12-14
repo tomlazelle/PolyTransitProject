@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
@@ -23,6 +24,9 @@ const (
 	DispositionRetry   Disposition = "retry"
 	DispositionDiscard Disposition = "discard"
 	DispositionFault   Disposition = "fault"
+	// DispositionDefer: another worker holds the message, or the inbox is unavailable; wait and redeliver without counting an attempt.
+	// (The in-memory transport only records it.)
+	DispositionDefer Disposition = "defer"
 )
 
 // InboundResult is the outcome of ConsumerPipeline.Handle.
@@ -42,7 +46,13 @@ type Message struct {
 	CorrelationID string            // empty when not set
 	CausationID   string            // empty when not set
 	Headers       map[string]string // the transport headers of the inbound message
+
+	inboxConsumer, inboxID string
 }
+
+// InboxKey returns the (consumer, message id) the inbox uses for this delivery, for CompleteIn inside your own transaction. Both are
+// empty when the inbox is off. The id is lower-cased: pass these values exactly, not the MessageID spelled as received.
+func (m *Message) InboxKey() (consumer, messageID string) { return m.inboxConsumer, m.inboxID }
 
 // Decode unmarshals the payload into v.
 func (m *Message) Decode(v any) error { return json.Unmarshal(m.Payload, v) }
@@ -66,8 +76,11 @@ type ConsumerPipeline struct {
 	MaxAttempts      int
 	DiscardOnFailure bool
 	Queue            string // for diagnostics
-	telemetry        telemetry
-	log              *slog.Logger
+	// ConsumerKey is the inbox key of this consumer (its queue name); inbox is nil unless idempotency is on.
+	ConsumerKey string
+	inbox       *inboxGuard
+	telemetry   telemetry
+	log         *slog.Logger
 }
 
 // NewConsumerPipeline builds the pipeline for one contract. Tracing is off here; Messaging turns it on.
@@ -121,15 +134,63 @@ func (p *ConsumerPipeline) handle(ctx context.Context, body []byte, headers map[
 
 	msg := &Message{Payload: env.Payload, MessageID: env.MessageID, Contract: env.Contract, Timestamp: env.Timestamp, Source: env.Source,
 		CorrelationID: env.CorrelationID, CausationID: env.CausationID, Headers: headers}
+	var token string
+	key := strings.ToLower(env.MessageID) // one spelling per message id
+	if p.inbox != nil {
+		p.inbox.purgeInBackground(func(m string, err error) { p.log.Warn(m, "error", err) })
+		p.inbox.register(p.ConsumerKey)
+		claim, err := p.inbox.store.TryBegin(ctx, p.ConsumerKey, key, p.inbox.opts.Lease)
+		if err != nil {
+			// The inbox is down: never run the handler without its protection, and do not spend an attempt either, or an outage of
+			// the database would fault every message that arrives during it.
+			p.log.Error("the inbox is unavailable; the message is deferred without running the handler", "message", key, "consumer", p.ConsumerKey, "error", err)
+			return InboundResult{Disposition: DispositionDefer, Reason: "The inbox is unavailable."}
+		}
+		switch claim.Result {
+		case BeginDuplicate:
+			p.log.Warn("message already processed by this consumer; acknowledged without running the handler", "message", key, "contract", env.Contract.String(), "consumer", p.ConsumerKey)
+			return InboundResult{Disposition: DispositionAck}
+		case BeginInProgress:
+			// Look again later without spending an attempt: a crashed worker's lease can outlast the whole retry budget, and the
+			// message must not reach the error queue for that.
+			return InboundResult{Disposition: DispositionDefer, Reason: "Being processed by another worker."}
+		}
+		token = claim.Token
+	}
+
 	hctx := withMessage(ctx, currentMessage{env.MessageID, env.CorrelationID, env.CausationID})
 	hctx, hspan := p.telemetry.startHandler(hctx, env.Contract)
 	defer hspan.End()
 
+	if p.inbox != nil {
+		msg.inboxConsumer, msg.inboxID = p.ConsumerKey, key
+	}
 	herr := p.runHandler(hctx, msg)
+	// The inbox bookkeeping after the handler must survive a shutdown that cancels ctx: the handler already ran, and losing the
+	// "processed" mark would run it a second time.
+	bctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	if herr == nil && token != "" {
+		if err := p.inbox.store.Complete(bctx, p.ConsumerKey, key); err != nil {
+			herr = fmt.Errorf("recording the message as processed failed: %w", err)
+		}
+	}
 	if herr == nil {
 		return InboundResult{Disposition: DispositionAck}
 	}
-	failSpan(hspan, errorType(herr))
+	if token != "" {
+		if err := p.inbox.store.Abandon(bctx, p.ConsumerKey, key, token); err != nil {
+			p.log.Warn("could not release the inbox claim; it expires with the lease", "message", key, "error", err)
+		}
+	}
+	return p.failed(env, attempt, herr, hspan)
+}
+
+// failed turns a failed attempt into the disposition: invalid, discard, fault or retry.
+func (p *ConsumerPipeline) failed(env *envelope, attempt int, herr error, hspan trace.Span) InboundResult {
+	if hspan != nil {
+		failSpan(hspan, errorType(herr))
+	}
 	if errors.Is(herr, ErrInvalidMessage) { // the message is unusable and always will be: no retries
 		return p.invalid(herr.Error(), nil, env.MessageID)
 	}

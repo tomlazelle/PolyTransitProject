@@ -10,6 +10,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -740,5 +741,62 @@ func TestNotificationsOverRabbitMQRefreshAndSurviveAReconnect(t *testing.T) {
 	case <-events:
 	case <-time.After(10 * time.Second):
 		t.Fatal("notifications were not restored after the reconnect")
+	}
+}
+
+// -- inbox (idempotency) end to end -------------------------------------------------------------------------------------------
+
+func TestInboxEndToEndAMessagePublishedTwiceRunsTheConsumerOnce(t *testing.T) {
+	db := pgDB(t)
+	name := app("go-inbox")
+	var calls atomic.Int32
+	m := newMessaging(t, name, func(c *Config) { c.Inbox = NewPostgresInboxStore(db, true) })
+	_ = m.Consumes(submitted, func(context.Context, *Message) error { calls.Add(1); return nil })
+	q := queueName(name, "orders.order-submitted")
+	r := rawBroker(t)
+	r.deleteQueues(t, q, invalidQueueName(q), errorQueueName(q))
+	start(t, m)
+
+	body := inboxBody(t, uuid.NewString())
+	for i := 0; i < 2; i++ {
+		if err := r.ch.PublishWithContext(context.Background(), "message.orders.order-submitted", "", false, false,
+			amqp.Publishing{ContentType: "application/json", Headers: amqp.Table{hProtocol: "1"}, Body: body}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waitFor(t, "the handler to run", func() bool { return calls.Load() > 0 })
+	time.Sleep(1500 * time.Millisecond)
+	if calls.Load() != 1 {
+		t.Fatalf("handler ran %d times", calls.Load())
+	}
+}
+
+// An in-progress duplicate is parked in a wait queue and looked at again: it does not count an attempt, so it never reaches the
+// error queue, and it runs once the other worker's lease expires.
+func TestInboxEndToEndAnInProgressMessageIsDeferredThenProcessedAfterTheLeaseExpires(t *testing.T) {
+	name := app("go-inbox")
+	store := NewInMemoryInboxStore()
+	consumer := queueName(name, "orders.order-submitted")
+	id := uuid.NewString()
+	if _, err := store.TryBegin(context.Background(), consumer, id, 1500*time.Millisecond); err != nil { // "another worker", which crashed
+		t.Fatal(err)
+	}
+	var calls atomic.Int32
+	m := newMessaging(t, name, func(c *Config) {
+		c.Inbox = store
+		c.MaxConsumerAttempts = 2 // a deferral that spent attempts would fault after the second look
+		c.Retry = &RetryConfig{InitialDelay: 400 * time.Millisecond, MaxDelay: time.Second, BackoffFactor: 2, NoJitter: true}
+	})
+	_ = m.Consumes(submitted, func(context.Context, *Message) error { calls.Add(1); return nil })
+	r := rawBroker(t)
+	r.deleteQueues(t, consumer, invalidQueueName(consumer), errorQueueName(consumer))
+	start(t, m)
+	if err := r.ch.PublishWithContext(context.Background(), "message.orders.order-submitted", "", false, false,
+		amqp.Publishing{ContentType: "application/json", Headers: amqp.Table{hProtocol: "1"}, Body: inboxBody(t, id)}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the handler to run after the lease expired", func() bool { return calls.Load() == 1 })
+	if q, err := r.ch.QueueInspect(errorQueueName(consumer)); err != nil || q.Messages != 0 {
+		t.Fatalf("the deferred message reached the error queue: %+v %v", q, err)
 	}
 }
