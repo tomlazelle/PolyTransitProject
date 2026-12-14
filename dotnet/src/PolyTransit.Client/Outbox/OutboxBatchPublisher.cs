@@ -120,6 +120,16 @@ public sealed class OutboxBatchPublisher(
     private async Task RecordFailureAsync(OutboxEntry entry, Exception ex)
     {
         var error = $"{ex.GetType().Name}: {ex.Message}";
+        if (store.RefundsNotSent && ex is TransportUnavailableException && PublishOutcomeClassifier.Classify(ex) == PublishOutcome.NotSent)
+        {
+            // Nothing left this process (the broker is unreachable): not charged against MaxAttempts, so an outage never poisons committed messages. Only that outcome:
+            // a missing destination or a contract failure is a permanent cause and keeps counting toward poison.
+            var wait = TimeSpan.FromMilliseconds(_schedule.DelayMs(entry.Attempts));
+            if (Recorded(entry, await store.MarkNotSentAsync(entry, wait, options.RetryInitialDelay, options.RetryMaxDelay, error, CancellationToken.None))) OutboxTelemetry.Retried.Add(1, Scope);
+            logger.LogWarning(ex, "Outbox message {MessageId} ({Contract}) was not sent on attempt {Attempt} ({Reason}); retrying, the attempt is not charged",
+                entry.MessageId, entry.Contract, entry.Attempts, ex.GetType().Name);
+            return;
+        }
         if (entry.Attempts >= options.MaxAttempts)
         {
             if (Recorded(entry, await store.MarkFailedAsync(entry, error, CancellationToken.None))) OutboxTelemetry.Poisoned.Add(1, Scope);

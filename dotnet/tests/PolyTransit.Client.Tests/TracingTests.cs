@@ -417,7 +417,8 @@ public class TracingTests
                 everything.Add(e.Name);
                 everything.AddRange(e.Tags.Select(t => t.Value?.ToString()));
             }
-            Assert.DoesNotContain(everything, v => v is not null && v.Contains("S3CR3T") || v is not null && v.Contains("4111"));
+            // The whole card number: the bare "4111" also matches random hex trace and span ids, which made this test flaky.
+            Assert.DoesNotContain(everything, v => v is not null && v.Contains("S3CR3T") || v is not null && v.Contains("4111111111111111"));
         }
     }
 

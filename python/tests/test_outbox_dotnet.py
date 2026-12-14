@@ -105,4 +105,11 @@ async def test_a_python_writer_feeds_a_dotnet_worker(pool):
             message_id = await PostgresOutboxWriter(SCOPE, producer).enqueue_event(conn, contract, {"from": "python"})
         await _wait(lambda: got, 60)
     assert got == [(str(message_id), {"from": "python"})]
-    assert await pool.fetchval(f"SELECT state FROM {ob.TABLE} WHERE message_id = $1", message_id) == "sent"
+    # The consumer has the message as soon as the broker confirms; the .NET worker records "sent" a moment later, so wait for it.
+    state = None
+    for _ in range(100):
+        state = await pool.fetchval(f"SELECT state FROM {ob.TABLE} WHERE message_id = $1", message_id)
+        if state == "sent":
+            break
+        await asyncio.sleep(0.1)
+    assert state == "sent"

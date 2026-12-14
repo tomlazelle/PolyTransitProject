@@ -398,8 +398,37 @@ public class OutboxTests(PostgresFixture pg)
 
         Assert.True(await UntilAsync(async () => { await publisher.DispatchOnceAsync(default); return await StateAsync(entry.MessageId) == "sent"; }, TimeSpan.FromSeconds(10)));
 
-        Assert.Equal(3, await AttemptsAsync(entry.MessageId));
+        Assert.Equal(1, await AttemptsAsync(entry.MessageId));                                          // the two outages were not charged: only the successful claim counts
         Assert.Single(transport.Sent, m => m.Headers["x-message-id"] == entry.MessageId.ToString());   // published once, after two failures, same id each try
+    }
+
+    [Fact]
+    public async Task A_long_broker_outage_never_poisons_committed_messages_but_other_failures_still_do()
+    {
+        var store = NewStore();
+        var outage = Entry();
+        var rejected = Entry();
+        var missing = Entry();
+        await InsertAsync(store, outage, rejected, missing);
+        var outageCalls = 0;
+        var transport = new RecordingTransport
+        {
+            Fail = (m, _) =>
+            {
+                var id = m.Headers["x-message-id"];
+                if (id == outage.MessageId.ToString()) { Interlocked.Increment(ref outageCalls); return new TransportUnavailableException("broker down"); }
+                return id == missing.MessageId.ToString() ? new TransportResourceMissingException("topic", "no such topic") : new PublishRejectedException("nack");
+            },
+        };
+        var options = new OutboxOptions { BatchSize = 50, Lease = TimeSpan.FromMinutes(1), MaxAttempts = 3, RetryInitialDelay = TimeSpan.Zero, RetryMaxDelay = TimeSpan.Zero };
+        var publisher = Publisher(store, transport, options);
+
+        // The outage row is retried (at least a second apart) well past MaxAttempts while the other two reach poison.
+        Assert.True(await UntilAsync(async () => { await publisher.DispatchOnceAsync(default); return Volatile.Read(ref outageCalls) >= 5 && await StateAsync(rejected.MessageId) == "failed" && await StateAsync(missing.MessageId) == "failed"; }, TimeSpan.FromSeconds(30)));
+        Assert.Equal("pending", await StateAsync(outage.MessageId));
+        Assert.True(await AttemptsAsync(outage.MessageId) <= 1);                                       // refunded each time: never reaches MaxAttempts
+        Assert.Equal(3, await AttemptsAsync(rejected.MessageId));                                      // a rejection is charged and poisons
+        Assert.Equal(3, await AttemptsAsync(missing.MessageId));                                       // so is a missing destination (a permanent cause)
     }
 
     [Fact]
@@ -591,6 +620,8 @@ public class OutboxTests(PostgresFixture pg)
         public Task<IReadOnlyList<OutboxEntry>> ClaimAsync(int batchSize, TimeSpan lease, CancellationToken ct) => inner.ClaimAsync(batchSize, lease, ct);
         public Task<bool> MarkSentAsync(OutboxEntry entry, CancellationToken ct) { Interlocked.Increment(ref Lost); throw new InvalidOperationException("database unavailable"); }
         public Task<bool> MarkRetryAsync(OutboxEntry entry, TimeSpan delay, string error, CancellationToken ct) => inner.MarkRetryAsync(entry, delay, error, ct);
+        public bool RefundsNotSent => inner.RefundsNotSent;
+        public Task<bool> MarkNotSentAsync(OutboxEntry entry, TimeSpan scheduledDelay, TimeSpan minDelay, TimeSpan maxDelay, string error, CancellationToken ct) => inner.MarkNotSentAsync(entry, scheduledDelay, minDelay, maxDelay, error, ct);
         public Task<bool> MarkFailedAsync(OutboxEntry entry, string error, CancellationToken ct) => inner.MarkFailedAsync(entry, error, ct);
         public Task<bool> ReleaseAsync(OutboxEntry entry, bool attempted, CancellationToken ct) => inner.ReleaseAsync(entry, attempted, ct);
         public Task<int> PurgeSentAsync(TimeSpan retention, CancellationToken ct) => inner.PurgeSentAsync(retention, ct);

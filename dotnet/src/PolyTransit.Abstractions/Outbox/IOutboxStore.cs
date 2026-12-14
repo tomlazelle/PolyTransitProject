@@ -46,6 +46,20 @@ public interface IOutboxStore
     /// <summary>Publishing failed; try again after <paramref name="delay"/>.</summary>
     Task<bool> MarkRetryAsync(OutboxEntry entry, TimeSpan delay, string error, CancellationToken cancellationToken);
 
+    /// <summary>
+    /// True when this store implements the not-sent rule of ADR 018: <see cref="MarkNotSentAsync"/> refunds the attempt, so a broker outage is never charged against
+    /// <c>MaxAttempts</c>. False (the default) keeps the earlier behavior: every failed publish is an ordinary counted retry. A decorator that wraps a store must forward both members.
+    /// </summary>
+    bool RefundsNotSent => false;
+
+    /// <summary>
+    /// Publishing failed because the broker was unreachable (nothing was sent): retry without charging the attempt, so an outage never poisons committed messages. Only called when
+    /// <see cref="RefundsNotSent"/> is true. The store refunds the claim's attempt and delays by a quarter of the row's age, between <paramref name="minDelay"/> and
+    /// <paramref name="maxDelay"/> (at least one second). The default records an ordinary retry after <paramref name="scheduledDelay"/>.
+    /// </summary>
+    Task<bool> MarkNotSentAsync(OutboxEntry entry, TimeSpan scheduledDelay, TimeSpan minDelay, TimeSpan maxDelay, string error, CancellationToken cancellationToken) =>
+        MarkRetryAsync(entry, scheduledDelay, error, cancellationToken);
+
     /// <summary>Give up on the message: it becomes poison and is never retried automatically.</summary>
     Task<bool> MarkFailedAsync(OutboxEntry entry, string error, CancellationToken cancellationToken);
 

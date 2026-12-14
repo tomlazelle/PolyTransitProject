@@ -43,6 +43,7 @@ rows are claimed with `FOR UPDATE SKIP LOCKED`, so an instance never sees a row 
 | --- | --- |
 | Broker confirms | Row becomes `sent` |
 | Publish fails (broker down, nack, unknown outcome, command endpoint not found) | Next attempt after an exponential delay (`RetryInitialDelay` 1 s, factor 2, up to `RetryMaxDelay` 5 min) |
+| Broker unreachable (`TransportUnavailableException`, not an unknown outcome) | **PostgreSQL store:** retried without charging the attempt, so an outage never poisons committed messages; the delay grows with the row's age (a quarter of it, between `RetryInitialDelay` and `RetryMaxDelay`, at least one second). Other stores: an ordinary failed attempt (retry with backoff; counted against `MaxAttempts`) until they adopt the rule ([ADR 018](adr/018-outbox-stored-functions.md)) |
 | `MaxAttempts` (default 10) reached | Row becomes **poison** (`failed`): kept, never retried automatically, logged as an error |
 | Dispatcher crashes mid-batch | Its rows are reclaimed once the lease expires. The crashed attempt counts, so a record that keeps killing its dispatcher ends as poison |
 | Crash after the confirm, before "sent" is recorded | The row is published again. This is the at-least-once duplicate |

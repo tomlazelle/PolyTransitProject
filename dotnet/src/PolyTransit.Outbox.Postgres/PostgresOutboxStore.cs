@@ -376,21 +376,28 @@ COMMIT;
 
     // fail_v1 with a constant delay (initial = max, factor 1) and no attempt ceiling: the dispatcher already decided retry versus poison.
     public async Task<bool> MarkRetryAsync(OutboxEntry entry, TimeSpan delay, string error, CancellationToken cancellationToken) =>
-        await FailAsync(entry, permanent: false, delay.TotalSeconds, error, cancellationToken);
+        await FailAsync(entry, permanent: false, delay.TotalSeconds, delay.TotalSeconds, error, cancellationToken);
 
     public Task<bool> MarkFailedAsync(OutboxEntry entry, string error, CancellationToken cancellationToken) =>
-        FailAsync(entry, permanent: true, 0, error, cancellationToken);
+        FailAsync(entry, permanent: true, 0, 0, error, cancellationToken);
 
-    private async Task<bool> FailAsync(OutboxEntry entry, bool permanent, double delaySeconds, string error, CancellationToken cancellationToken)
+    public bool RefundsNotSent => true;
+
+    // The broker was unreachable: the function refunds the claim's attempt and delays by a quarter of the row's age between the two bounds (ADR 018).
+    public Task<bool> MarkNotSentAsync(OutboxEntry entry, TimeSpan scheduledDelay, TimeSpan minDelay, TimeSpan maxDelay, string error, CancellationToken cancellationToken) =>
+        FailAsync(entry, permanent: false, minDelay.TotalSeconds, maxDelay.TotalSeconds, error, cancellationToken, notSent: true);
+
+    private async Task<bool> FailAsync(OutboxEntry entry, bool permanent, double minDelaySeconds, double maxDelaySeconds, string error, CancellationToken cancellationToken, bool notSent = false)
     {
-        await using var cmd = dataSource.CreateCommand("SELECT polytransit_outbox_fail_v1($1, $2, $3, $4, false, $5, $6, $7, 1.0, $8)");
+        await using var cmd = dataSource.CreateCommand("SELECT polytransit_outbox_fail_v1($1, $2, $3, $4, $5, $6, $7, $8, 1.0, $9)");
         cmd.Parameters.AddWithValue(Scope);
         cmd.Parameters.AddWithValue(entry.MessageId);
         cmd.Parameters.AddWithValue(entry.ClaimToken);
         cmd.Parameters.AddWithValue(permanent);
+        cmd.Parameters.AddWithValue(notSent);
         cmd.Parameters.AddWithValue(int.MaxValue);
-        cmd.Parameters.AddWithValue(delaySeconds);
-        cmd.Parameters.AddWithValue(delaySeconds);
+        cmd.Parameters.AddWithValue(minDelaySeconds);
+        cmd.Parameters.AddWithValue(maxDelaySeconds);
         cmd.Parameters.AddWithValue(Truncate(error));
         return await GuardAsync(() => cmd.ExecuteScalarAsync(cancellationToken)) is string;   // NULL: the claim was lost
     }
