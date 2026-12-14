@@ -135,7 +135,7 @@ All four pass the same conformance suite and are tested against each other ([ADR
 | Failed-message inspection and replay | yes (`polytransit-admin`, RabbitMQ only) | yes | yes | yes |
 | Transactional outbox | yes (PostgreSQL, SQL Server, MongoDB, RavenDB) | no | no | no |
 | Scheduling | yes (providers) | gateway client | gateway client | gateway client |
-| Generated contract models | yes | yes | yes | no |
+| Generated contract models | yes | yes | yes | yes |
 
 Parity work is tracked in the [open issues](https://github.com/tomlazelle/PolyTransitProject/issues); no SDK claims what this table does not.
 
@@ -233,7 +233,7 @@ One repository, one language-neutral core, one folder per language SDK. `contrac
 | `contracts/` | Canonical JSON Schemas (`<domain>/<name>/<version>.json`), the source of truth for every language |
 | [Quickstart (wiki)](https://github.com/tomlazelle/PolyTransitProject/wiki/Quickstart) | Short define / publish / consume examples for .NET, Python, TypeScript and Go |
 | `docs/protocol.md` | The language-neutral wire protocol |
-| [Code Generation (wiki)](https://github.com/tomlazelle/PolyTransitProject/wiki/Code-Generation) | Generating C#, Python and TypeScript model types from the contracts: supported constructs, refusals, determinism |
+| [Code Generation (wiki)](https://github.com/tomlazelle/PolyTransitProject/wiki/Code-Generation) | Generating C#, Python, TypeScript and Go model types from the contracts: supported constructs, refusals, determinism |
 | [Contract Lifecycle (wiki)](https://github.com/tomlazelle/PolyTransitProject/wiki/Contract-Lifecycle) | Schema-first registration: author, review, CI publication, verify, deploy; the registration API's responses; credentials and namespaces; seeding vs publishing |
 | [Contract Catalog (wiki)](https://github.com/tomlazelle/PolyTransitProject/wiki/Contract-Catalog) | The optional contract catalog page in the registry: browse, search, examples, version changes; security model |
 | `docs/compatibility.md` | Compatibility modes, the check API and enforcement in the registry |

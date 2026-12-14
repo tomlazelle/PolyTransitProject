@@ -69,10 +69,12 @@ cd go && go run ./examples/quickstart
 
 * **Failed-message admin.** `polytransit-admin inspect|replay <queue>` (`go install github.com/tomlazelle/PolyTransitProject/go/cmd/polytransit-admin@latest`) and `InspectFailed` / `ReplayFailed` for the `._error` and `._invalid` queues: bounded (limit 1 to 1000, scan cap 10,000), dry run, by id, payloads hidden unless asked, the canonical message id and trace context kept, failure and retry headers dropped, `x-replay-*` recorded. AMQP only; the authorization is the RabbitMQ user's ([Operations wiki](https://github.com/tomlazelle/PolyTransitProject/wiki/Operations)).
 
+* **Generated models.** `polytransit-contracts generate --language go --contracts contracts --out internal/contracts` writes structs for your contracts ([Code Generation wiki](https://github.com/tomlazelle/PolyTransitProject/wiki/Code-Generation)); the generated `<Type>Contract` constants plug into `Publishes` and `Consumes`.
+
 ## Not in this release
 
 Accepted versions and the periodic refresh timer (runtime refresh and registry notifications are available: `RefreshContract`, `ReconcileContracts`, `OnContractPublished`, `Config.RefreshOnNotification`), and the transactional outbox are not implemented. They are optional or opt-in in the protocol and each needs its own surface; the
-SDK never claims them. Generated Go models are not offered by `polytransit-contracts generate` yet.
+SDK never claims them.
 
 ## Tests
 

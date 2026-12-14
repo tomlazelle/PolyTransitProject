@@ -12,7 +12,7 @@ namespace PolyTransit.ContractRegistry.Tests;
 public sealed class CodeGenTests : IDisposable
 {
     public const string Namespace = "PolyTransit.Conformance.Generated";
-    private static readonly string[] Languages = ["csharp", "python", "typescript"];
+    private static readonly string[] Languages = ["csharp", "python", "typescript", "go"];
 
     private readonly string _tmp = Path.Combine(Path.GetTempPath(), $"codegen-{Guid.NewGuid():N}");
 
@@ -34,6 +34,7 @@ public sealed class CodeGenTests : IDisposable
     [InlineData("csharp")]
     [InlineData("python")]
     [InlineData("typescript")]
+    [InlineData("go")]
     public void The_golden_files_are_exactly_what_the_generator_writes(string language)
     {
         var golden = Path.Combine(Fixtures, "golden", language);
@@ -56,6 +57,7 @@ public sealed class CodeGenTests : IDisposable
     [InlineData("csharp")]
     [InlineData("python")]
     [InlineData("typescript")]
+    [InlineData("go")]
     public void Generation_is_deterministic_and_never_writes_what_is_unchanged(string language)
     {
         var contracts = Path.Combine(Fixtures, "contracts");
@@ -128,6 +130,73 @@ public sealed class CodeGenTests : IDisposable
             Assert.Contains("name-collision", Assert.Single(Generate(contracts, language, Path.Combine(_tmp, language))).Errors.Single());
     }
 
+    [Theory]
+    [InlineData("""{"type":"object","properties":{"contract":{"type":"object","properties":{"a":{"type":"string"}}}}}""", "name-collision")]   // type GoThingContract vs the contract constant
+    [InlineData("""{"type":"object","properties":{"s":{"type":"string","enum":["x"]},"sX":{"type":"string"}}}""", null)]
+    [InlineData("""{"type":"object","properties":{"MarshalJSON":{"type":"string"}}}""", "name-collision")]
+    [InlineData("""{"type":"object","properties":{"status":{"type":"string","enum":["a"]},"statusA":{"type":"object","properties":{"b":{"type":"string"}}}}}""", "name-collision")] // enum constant GoThingStatusA vs type GoThingStatusA
+    public void Go_refuses_identifiers_that_would_clash_in_one_package(string schema, string? code)
+    {
+        var contracts = Path.Combine(_tmp, "in");
+        Directory.CreateDirectory(Path.Combine(contracts, "codegen", "go-thing"));
+        File.WriteAllText(Path.Combine(contracts, "codegen", "go-thing", "1.0.json"), schema);
+        var result = Assert.Single(Generate(contracts, "go", Path.Combine(_tmp, "out")));
+        if (code is null) Assert.True(result.Ok, string.Join("; ", result.Errors));
+        else Assert.Contains(code, Assert.Single(result.Errors));
+    }
+
+    [Theory]
+    [InlineData("a,b")]
+    [InlineData("q\\\"r")]
+    [InlineData("t`u")]
+    public void Go_refuses_wire_names_a_json_struct_tag_cannot_carry(string wire)
+    {
+        var contracts = Path.Combine(_tmp, "in");
+        Directory.CreateDirectory(Path.Combine(contracts, "codegen", "tags"));
+        File.WriteAllText(Path.Combine(contracts, "codegen", "tags", "1.0.json"), "{\"type\":\"object\",\"properties\":{\"" + wire + "x\":{\"type\":\"string\"}}}");
+        Assert.Contains("invalid-name", Assert.Single(Generate(contracts, "go", Path.Combine(_tmp, "out"))).Errors.Single());
+    }
+
+    [Fact]
+    public void Go_descriptions_become_comments_that_gofmt_leaves_alone()
+    {
+        Assert.Equal(["Top.", "", "item one", "item two"], GoEmitter.DocLines("\n\nTop.\n\n\n- item one\n  * item two\n\n"));
+        Assert.Empty(GoEmitter.DocLines("  \n "));
+    }
+
+    [Fact]
+    public void Go_identifiers_are_checked_across_every_file_of_the_package()
+    {
+        var contracts = Path.Combine(_tmp, "in");
+        Directory.CreateDirectory(Path.Combine(contracts, "codegen", "order"));
+        Directory.CreateDirectory(Path.Combine(contracts, "other", "order"));
+        File.WriteAllText(Path.Combine(contracts, "codegen", "order", "1.0.json"), """{"type":"object","properties":{"status":{"type":"string","enum":["x"]}}}""");
+        File.WriteAllText(Path.Combine(contracts, "other", "order", "1.0.json"), """{"type":"object","properties":{"statusX":{"type":"object","properties":{"a":{"type":"string"}}}}}""");
+        var errors = Generate(contracts, "go", Path.Combine(_tmp, "out")).SelectMany(r => r.Errors).ToList();
+        Assert.Contains(errors, e => e.Contains("name-collision") && e.Contains("OrderStatusX"));
+
+        Assert.False(GoEmitter.IsValidPackage("main"));
+        Assert.False(GoEmitter.IsValidPackage("orders\n"));
+    }
+
+    [Fact]
+    public void Go_file_names_never_end_in_a_build_constraint_and_digit_names_stay_exported()
+    {
+        var go = new GoEmitter("contracts");
+        Assert.Equal("order_test_model", go.FileName("OrderTest"));
+        Assert.Equal("order_linux_model", go.FileName("OrderLinux"));
+        Assert.Equal("windows_model", go.FileName("Windows"));
+        Assert.Equal("order_placed", go.FileName("OrderPlaced"));
+        var contracts = Path.Combine(_tmp, "in");
+        Directory.CreateDirectory(Path.Combine(contracts, "codegen", "digits"));
+        File.WriteAllText(Path.Combine(contracts, "codegen", "digits", "1.0.json"), """{"type":"object","required":["1st"],"properties":{"1st":{"type":"string"}}}""");
+        Assert.All(Generate(contracts, "go", Path.Combine(_tmp, "out")), r => Assert.True(r.Ok));
+        Assert.Contains("X1st string `json:\"1st\"`", File.ReadAllText(Path.Combine(_tmp, "out", "digits.go")));
+        Assert.True(GoEmitter.IsValidPackage("orders_v2"));
+        Assert.False(GoEmitter.IsValidPackage("Orders"));
+        Assert.False(GoEmitter.IsValidPackage("type"));
+    }
+
     [Fact]
     public void Check_ignores_line_ending_conversion()
     {
@@ -186,5 +255,12 @@ public sealed class CodeGenTests : IDisposable
         Assert.Equal(2, (await Run("generate", "--language", "csharp", "--namespace", "not a name", "--contracts", contracts, "--out", outDir)).Item1);
         Assert.Equal(2, (await Run("generate", "--language", "csharp", "--namespace", "Foo.class", "--contracts", contracts, "--out", outDir)).Item1);
         Assert.Equal(2, (await Run("lint", "--language", "python", "--contracts", contracts)).Item1);                       // generate-only option
+        var goOut = Path.Combine(_tmp, "go");
+        Assert.Equal(0, (await Run("generate", "--language", "go", "--package", "orders", "--contracts", contracts, "--out", goOut)).Item1);
+        Assert.StartsWith("package orders\n", File.ReadAllText(Path.Combine(goOut, "open_object.go")).Split("\n\n")[1] + "\n");
+        Assert.Equal(2, (await Run("generate", "--language", "go", "--package", "Bad-Name", "--contracts", contracts, "--out", goOut)).Item1);
+        Assert.Equal(2, (await Run("generate", "--language", "go", "--package", "func", "--contracts", contracts, "--out", goOut)).Item1);
+        Assert.Equal(2, (await Run("generate", "--language", "python", "--package", "x", "--contracts", contracts, "--out", goOut)).Item1);
+        Assert.Equal(2, (await Run("generate", "--language", "go", "--namespace", "X", "--contracts", contracts, "--out", goOut)).Item1);
     }
 }

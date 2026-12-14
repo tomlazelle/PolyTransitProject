@@ -16,6 +16,7 @@ public static class Generator
         "csharp" => new CSharpEmitter(ns ?? "Contracts"),
         "python" => new PythonEmitter(),
         "typescript" => new TypeScriptEmitter(),
+        "go" => new GoEmitter(ns ?? "contracts"),
         _ => throw new ArgumentException($"Unknown language '{language}'."),
     };
 
@@ -41,6 +42,11 @@ public static class Generator
                 var declarations = EmitHelpers.Declarations(root);
                 foreach (var dup in declarations.GroupBy(EmitHelpers.Name, StringComparer.Ordinal).Where(g => g.Count() > 1))
                     errors.Add(new("name-collision", "", $"Two types in this contract would both be named '{dup.Key}'. Rename one of the properties they come from."));
+                if (emitter is GoEmitter)
+                    foreach (var n in GoEmitter.ConstantNames(root))
+                        if (declared.TryGetValue(n, out var other) && other != f.Identity)
+                            errors.Add(new("name-collision", "", $"Identifier '{n}' is also generated for {other}, and every generated Go file lands in one package. Generate them into separate folders or rename a contract."));
+                        else declared[n] = f.Identity;
                 foreach (var d in declarations)
                 {
                     var n = EmitHelpers.Name(d);

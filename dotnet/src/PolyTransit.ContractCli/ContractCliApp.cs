@@ -21,7 +21,7 @@ public static class ContractCliApp
           compatibility   like diff, but exit 1 when a version is not compatible
           verify          check that each file is published with identical content, and print the registry's content hash
           publish         register versions in the registry; --dry-run checks everything and stores nothing
-          generate        write C#, Python or TypeScript model types from the files (offline); --check fails when they are out of date
+          generate        write C#, Python, TypeScript or Go model types from the files (offline); --check fails when they are out of date
 
         Options:
           --contracts DIR     contracts folder (default: contracts)
@@ -31,9 +31,10 @@ public static class ContractCliApp
           --token-file PATH   file holding a registry bearer token (default: $POLYTRANSIT_REGISTRY_TOKEN). There is no --token
                               option on purpose: command lines show up in process lists and CI logs.
           --dry-run           publish: store nothing
-          --language LANG     generate: csharp, python or typescript
+          --language LANG     generate: csharp, python, typescript or go
           --out DIR           generate: the folder for the generated files
           --namespace NS      generate (csharp): the namespace (default: Contracts)
+          --package NAME      generate (go): the package name (default: contracts)
           --check             generate: write nothing; exit 1 when the files in --out differ from what would be generated
           --json              print one machine-readable JSON document instead of text
 
@@ -405,13 +406,13 @@ public static class ContractCliApp
     {
         o = null!;
         problem = null;
-        string? command = null, contracts = "contracts", url = null, mode = null, tokenFile = null, language = null, outDir = null, ns = null;
+        string? command = null, contracts = "contracts", url = null, mode = null, tokenFile = null, language = null, outDir = null, ns = null, pkg = null;
         bool dryRun = false, asJson = false, check = false;
         for (var i = 0; i < args.Length; i++)
         {
             switch (args[i])
             {
-                case "--contracts" or "--registry-url" or "--mode" or "--token-file" or "--language" or "--out" or "--namespace":
+                case "--contracts" or "--registry-url" or "--mode" or "--token-file" or "--language" or "--out" or "--namespace" or "--package":
                     if (i + 1 >= args.Length) { problem = $"{args[i]} needs a value."; return false; }
                     var value = args[++i];
                     if (args[i - 1] == "--contracts") contracts = value;
@@ -420,6 +421,7 @@ public static class ContractCliApp
                     else if (args[i - 1] == "--language") language = value.ToLowerInvariant();
                     else if (args[i - 1] == "--out") outDir = value;
                     else if (args[i - 1] == "--namespace") ns = value;
+                    else if (args[i - 1] == "--package") pkg = value;
                     else mode = value.ToLowerInvariant();
                     break;
                 case "--dry-run": dryRun = true; break;
@@ -438,13 +440,19 @@ public static class ContractCliApp
         if (dryRun && command != "publish") { problem = "--dry-run only applies to publish (validate never stores anything)."; return false; }
         if (command == "generate")
         {
-            if (language is not ("csharp" or "python" or "typescript")) { problem = "generate needs --language csharp, python or typescript."; return false; }
+            if (language is not ("csharp" or "python" or "typescript" or "go")) { problem = "generate needs --language csharp, python, typescript or go."; return false; }
             if (outDir is null) { problem = "generate needs --out DIR."; return false; }
             if (ns is not null && (language != "csharp" || !System.Text.RegularExpressions.Regex.IsMatch(ns, @"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$")
                 || ns.Split('.').Any(CodeGen.CSharpEmitter.IsKeyword)))
             { problem = "--namespace applies to csharp only and must be a dotted identifier that is not a C# keyword."; return false; }
         }
-        else if (language is not null || outDir is not null || ns is not null || check) { problem = "--language, --out, --namespace and --check only apply to generate."; return false; }
+        if (command == "generate" && pkg is not null)
+        {
+            if (language != "go" || ns is not null) { problem = "--package applies to go only (csharp uses --namespace)."; return false; }
+            if (!CodeGen.GoEmitter.IsValidPackage(pkg)) { problem = "--package must be a lower-case Go package name (letters, digits and underscores, starting with a letter, not a Go keyword)."; return false; }
+            ns = pkg;
+        }
+        if (command != "generate" && (language is not null || outDir is not null || ns is not null || pkg is not null || check)) { problem = "--language, --out, --namespace, --package and --check only apply to generate."; return false; }
         o = new Options(command, contracts, url, mode, dryRun, asJson, tokenFile, language, outDir, ns, check);
         return true;
     }
