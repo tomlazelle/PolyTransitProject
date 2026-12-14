@@ -32,13 +32,15 @@
       "sources": [
         "python/src/polytransit/outbox.py",
         "docs/outbox-python.md",
-        "docs/outbox-postgres.sql"
+        "docs/outbox-postgres.sql",
+        "docs/outbox-postgres-functions.sql",
+        "docs/adr/018-outbox-stored-functions.md"
       ],
       "tests": [
         "python/tests/test_outbox.py",
         "python/tests/test_outbox_dotnet.py"
       ],
-      "note": "Optional transactional PostgreSQL outbox: enqueue in the caller's asyncpg transaction, scoped claims with leases and fencing tokens, bounded retries, poison rows, retention, and a dispatcher over any transport with events and commands. PostgreSQL only. Uses the .NET outbox table (scope-separated) and its claim rule, with cross-SDK tests against the .NET writer and worker samples. At-least-once; Python writes no ordering keys; no automatic poison replay."
+      "note": "Optional transactional PostgreSQL outbox: enqueue in the caller's asyncpg transaction, scoped claims with leases and fencing tokens, bounded retries, poison rows, retention, and a dispatcher over any transport with events and commands. PostgreSQL only. Uses the .NET outbox table (scope-separated) and calls the same versioned stored functions as the .NET PostgreSQL store (ADR 018), with cross-SDK tests against the .NET writer and worker samples. At-least-once; Python writes no ordering keys; no automatic poison replay."
     },
     "net-rabbitmq": {
       "sources": [
@@ -102,12 +104,15 @@
     },
     "net-outbox": {
       "sources": [
-        "dotnet/src/PolyTransit.Client/Outbox/OutboxDispatcher.cs"
+        "dotnet/src/PolyTransit.Client/Outbox/OutboxDispatcher.cs",
+        "dotnet/src/PolyTransit.Outbox.Postgres/PostgresOutboxStore.cs",
+        "docs/outbox-postgres-functions.sql"
       ],
       "tests": [
-        "dotnet/tests/PolyTransit.Client.Tests/TransportCapabilityTests.cs"
+        "dotnet/tests/PolyTransit.Client.Tests/TransportCapabilityTests.cs",
+        "dotnet/tests/PolyTransit.IntegrationTests/PostgresOutboxConformanceTests.cs"
       ],
-      "note": "Native transactional outbox with PostgreSQL, SQL Server, MongoDB and RavenDB stores. Shared dispatcher supports events and commands; provider storage conformance is separate."
+      "note": "Native transactional outbox with PostgreSQL, SQL Server, MongoDB and RavenDB stores. Shared dispatcher supports events and commands; provider storage conformance is separate. The PostgreSQL store calls the versioned stored functions it shares with the Python outbox (ADR 018)."
     },
     "net-scheduling": {
       "sources": [
