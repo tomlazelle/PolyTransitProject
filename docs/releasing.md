@@ -48,3 +48,13 @@ to the list in `verify-dotnet.sh`. The script fails when a packable project prod
 ## Not verified here
 
 Publishing itself (it needs the real registries and your trusted-publisher setup) and installation from the public feeds are not exercised until a release is made; the checks above install from the packed files.
+
+## Feature parity gate
+
+Before publishing a release or merging an adapter/feature change:
+
+- Review affected SDK/transport cells in [feature-matrix.json](feature-matrix.json), including unsupported operations and limitations. Protocol compatibility is not native SDK parity.
+- Link the implementation and focused/conformance test files. A test file or a skipped cloud workflow is not execution evidence.
+- Record real-cloud success only with its Actions run URL, ISO date, full tested commit and the features that actually ran. Keep emulator coverage separate; follow [live-cloud evidence rules](live-cloud.md#evidence).
+- Regenerate the [readable matrix](feature-matrix.md) with `python3 tools/check_feature_matrix.py --write-doc`; review changes against README and transport documentation.
+- Run `python3 tools/check_feature_matrix.py` and `python3 -m unittest discover -s tools/tests -p 'test_feature_matrix.py' -v`. Both CI and release verification enforce these checks. A clean structural check does not substitute for review of capability claims or the existing messaging conformance gates.

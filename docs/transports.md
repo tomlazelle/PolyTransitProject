@@ -11,6 +11,8 @@ A transport carries prepared messages between applications and a broker. PolyTra
 
 No package references another provider or a broker SDK it does not own; applications that use RabbitMQ pull in no cloud SDK.
 
+For SDK-specific support and verification evidence, see the [feature parity matrix](feature-matrix.md). The capability table below describes the .NET adapters.
+
 ## Capabilities
 
 | Capability | Provided by | RabbitMQ | Azure Service Bus | AWS SNS/SQS |
