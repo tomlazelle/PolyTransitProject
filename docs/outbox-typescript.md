@@ -148,4 +148,4 @@ have no TypeScript adapter yet; the dispatcher works with any `MessageTransport`
 retry and poison, outage accounting, unsupported commands, lease expiry with reclaim and fencing, crash-to-poison, a lost result, concurrent dispatchers that never overlap, ordering keys written
 as a .NET writer does, scope isolation, retention, the background loop and its shutdown, a database outage inside the loop, and events and commands delivered to real consumers. Without the
 environment variables the service tests are skipped, which is not evidence. The cross-SDK tests that run the .NET `Outbox.Writer` and `Outbox.Worker` samples against Python
-are not repeated for TypeScript: the shared stored functions and table are what they exercise.
+are not repeated for TypeScript or Go: the shared stored functions and table are what they exercise.

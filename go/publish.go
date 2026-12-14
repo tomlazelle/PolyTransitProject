@@ -75,19 +75,34 @@ func (m *Messaging) Send(ctx context.Context, contract, endpoint string, payload
 
 func (m *Messaging) publish(ctx context.Context, span trace.Span, id ContractIdentity, payload any, endpoint, messageID string,
 	extraHeaders map[string]string, ttl time.Duration, st publishSettings) (string, error) {
+	msg, err := m.buildMessage(ctx, span, id, payload, endpoint, messageID, extraHeaders, ttl, st)
+	if err != nil {
+		return "", err
+	}
+	if err := m.transport.Publish(ctx, msg); err != nil {
+		return "", err
+	}
+	m.log.Info("published message", "message", messageID, "contract", id.String())
+	return messageID, nil
+}
+
+// buildMessage validates payload and builds the wire message (canonical envelope and headers) exactly as Publish and Send send it. A nil span
+// skips the span attributes.
+func (m *Messaging) buildMessage(ctx context.Context, span trace.Span, id ContractIdentity, payload any, endpoint, messageID string,
+	extraHeaders map[string]string, ttl time.Duration, st publishSettings) (OutboundMessage, error) {
 	contract := m.contracts.get(id)
 	body, err := marshalJSON(payload)
 	if err != nil {
-		return "", fmt.Errorf("the payload cannot be written as JSON: %w", err)
+		return OutboundMessage{}, fmt.Errorf("the payload cannot be written as JSON: %w", err)
 	}
 	// Validate exactly the JSON that will be sent.
 	errs, err := contract.Validator.ValidateJSON(body)
 	if err != nil {
-		return "", fmt.Errorf("the payload cannot be written as JSON: %w", err)
+		return OutboundMessage{}, fmt.Errorf("the payload cannot be written as JSON: %w", err)
 	}
 	if len(errs) > 0 {
 		m.log.Warn("contract validation failed; message not published", "contract", id.String(), "errors", len(errs))
-		return "", &ContractValidationError{Contract: id.String(), Errors: errs}
+		return OutboundMessage{}, &ContractValidationError{Contract: id.String(), Errors: errs}
 	}
 
 	var inbound *currentMessage
@@ -95,7 +110,9 @@ func (m *Messaging) publish(ctx context.Context, span trace.Span, id ContractIde
 		inbound = v
 	}
 	correlation, causation := resolveCorrelation(inbound, st.correlationID, st.causationID)
-	describePublish(span, messageID, correlation, causation)
+	if span != nil {
+		describePublish(span, messageID, correlation, causation)
+	}
 
 	env := map[string]any{}
 	env["messageId"], env["messageType"], env["contractVersion"] = messageID, id.Name, id.Version
@@ -104,7 +121,7 @@ func (m *Messaging) publish(ctx context.Context, span trace.Span, id ContractIde
 	env["payload"] = json.RawMessage(body)
 	envBytes, err := marshalJSON(env)
 	if err != nil {
-		return "", err
+		return OutboundMessage{}, err
 	}
 
 	headers := map[string]string{hMessageID: messageID, hMessageType: id.Name, hContractVersion: id.Version, hProtocol: ProtocolVersion, hSource: m.cfg.ApplicationName}
@@ -125,12 +142,57 @@ func (m *Messaging) publish(ctx context.Context, span trace.Span, id ContractIde
 	for k, v := range th {
 		headers[k] = fmt.Sprint(v)
 	}
+	return OutboundMessage{Contract: id, Body: envBytes, Headers: headers, Endpoint: endpoint, TTL: ttl}, nil
+}
 
-	if err := m.transport.Publish(ctx, OutboundMessage{Contract: id, Body: envBytes, Headers: headers, Endpoint: endpoint, TTL: ttl}); err != nil {
-		return "", err
+// LoadContracts fetches every declared contract from the registry (and builds the Unvalidated ones) without connecting to the broker, so a
+// service that only writes to the transactional outbox (docs/outbox-go.md) can validate and prepare messages. Start does this itself. Declare
+// every contract first (Publishes, Sends, ...); declarations made concurrently with LoadContracts are not supported. It returns a *StartupError
+// when a contract cannot be loaded.
+func (m *Messaging) LoadContracts(ctx context.Context) error { return m.loadContracts(ctx) }
+
+// IsValidated reports whether the contract is declared for publishing (command false) or sending (command true) WITH registry validation.
+func (m *Messaging) IsValidated(contract string, command bool) bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	declared := m.publishes
+	if command {
+		declared = m.sends
 	}
-	m.log.Info("published message", "message", messageID, "contract", id.String())
-	return messageID, nil
+	id, ok := declared[contract]
+	return ok && m.strict[id]
+}
+
+// PrepareEvent builds the event Publish would send, without sending it: validated, with its envelope, correlation and trace headers. For
+// the outbox writer. LoadContracts (or Start) must have run; the broker is not needed.
+func (m *Messaging) PrepareEvent(ctx context.Context, contract string, payload any, opts ...PublishOption) (OutboundMessage, error) {
+	m.mu.RLock()
+	id, ok := m.publishes[contract]
+	m.mu.RUnlock()
+	if !ok {
+		return OutboundMessage{}, fmt.Errorf("%s is not declared for publishing. Call Publishes(\"%s:<version>\")", contract, contract)
+	}
+	if m.contracts.get(id) == nil {
+		return OutboundMessage{}, fmt.Errorf("contract %s is not loaded yet: call LoadContracts (or Start) before preparing messages", id)
+	}
+	return m.buildMessage(ctx, nil, id, payload, "", uuid.NewString(), nil, 0, settingsFrom(opts))
+}
+
+// PrepareCommand is PrepareEvent for a command (declared with Sends) addressed to endpoint.
+func (m *Messaging) PrepareCommand(ctx context.Context, contract, endpoint string, payload any, opts ...PublishOption) (OutboundMessage, error) {
+	if !ValidEndpoint(endpoint) {
+		return OutboundMessage{}, fmt.Errorf("%q is not a valid endpoint name: use 1-128 ASCII letters, digits, '.', '_' or '-', starting with a letter or digit", endpoint)
+	}
+	m.mu.RLock()
+	id, ok := m.sends[contract]
+	m.mu.RUnlock()
+	if !ok {
+		return OutboundMessage{}, fmt.Errorf("%s is not declared for sending. Call Sends(\"%s:<version>\")", contract, contract)
+	}
+	if m.contracts.get(id) == nil {
+		return OutboundMessage{}, fmt.Errorf("contract %s is not loaded yet: call LoadContracts (or Start) before preparing messages", id)
+	}
+	return m.buildMessage(ctx, nil, id, payload, endpoint, uuid.NewString(), nil, 0, settingsFrom(opts))
 }
 
 func nilIfEmpty(s string) any {
