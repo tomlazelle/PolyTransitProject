@@ -7,7 +7,7 @@
         "docs/live-cloud.md"
       ],
       "tests": [],
-      "note": "Go has no shipped Azure/AWS adapters, TypeScript has an Azure Service Bus adapter for events, commands and the outbox, and an AWS SNS/SQS adapter for events, commands and the outbox, and Python's AWS adapter carries events and commands with the outbox. Protocol interoperability and a pluggable transport interface do not provide native cloud SDK parity. No successful real-cloud runs are recorded here."
+      "note": "Go has an Azure Service Bus adapter for events (PT-936, its own module) and no AWS adapter, TypeScript has an Azure Service Bus adapter for events, commands and the outbox, and an AWS SNS/SQS adapter for events, commands and the outbox, and Python's AWS adapter carries events and commands with the outbox. Protocol interoperability and a pluggable transport interface do not provide native cloud SDK parity. No successful real-cloud runs are recorded here."
     },
     "net-cloud-limits": {
       "sources": [
@@ -507,6 +507,20 @@
         "typescript/test/aws-sns-sqs-reliability.test.ts"
       ],
       "note": "Optional peer dependencies @aws-sdk/client-sns, client-sqs and client-sts, separate entry point polytransit/aws-sns-sqs: contract-governed events over SNS topics fanned out to SQS queues with the .NET names, raw message delivery and polytransit-headers wire format, one copy per subscribed application, competing workers per queue, schema validation, verify-existing and create-if-missing, publish-outcome classification, health, visibility extension, parking queue, basic settlement. Tested against LocalStack 4.4 in CI; the real-AWS create-if-missing test is gated and no real-cloud run is recorded. Point-to-point commands over direct SQS queues (PT-944): competing workers, EndpointNotFoundError for a missing queue, never created by a sender, never sent through SNS, an inbox-suppressed duplicate tested with the in-memory store. Request/reply, notifications and native scheduling raise UnsupportedTransportCapabilityError; settlement, visibility extension and expiry, SQS redrive to the parking queue, replay identity, duplicates with the inbox, a paused broker and the TypeScript outbox dispatching through the adapter are tested against LocalStack and PostgreSQL (PT-945); the .NET standalone outbox dispatcher is not run against it."
+    },
+    "go-azure-events": {
+      "sources": [
+        "go/azureservicebus/transport.go",
+        "go/transport_adapter.go",
+        "docs/azure-service-bus-go.md",
+        "docs/azure-service-bus.md",
+        "docs/adr/016-azure-service-bus-events.md"
+      ],
+      "tests": [
+        "go/azureservicebus/transport_test.go",
+        "go/transport_adapter_test.go"
+      ],
+      "note": "Separate Go module github.com/tomlazelle/PolyTransitProject/go/azureservicebus (the core module lists no Azure SDK): contract-governed events over Service Bus topics and subscriptions with the .NET entity names and wire format, one copy per subscribed application, competing workers per application, VerifyExisting and CreateIfMissing, publish-outcome classification, health, lock renewal and basic settlement (retry, dead-letter with diagnostics as properties). Tested against the Service Bus emulator in CI; the real-namespace CreateIfMissing test is gated and no real-cloud run is recorded. Commands (PT-937), request/reply, notifications and native scheduling are refused explicitly; the outbox and the failure and recovery tests are PT-938. The core inbox suppresses a duplicate delivery through the adapter (tested). Schema validation is the core's and is not exercised through this adapter in its tests (they use unvalidated contracts, so the matrix leaves validation unmarked)."
     }
   },
   "rows": [
@@ -1283,9 +1297,9 @@
       },
       "features": {
         "pubsub": {
-          "implementation": "unsupported",
+          "implementation": "native",
           "evidence": [
-            "cloud-gaps"
+            "go-azure-events"
           ]
         },
         "commands": {
@@ -1307,9 +1321,9 @@
           ]
         },
         "inbox": {
-          "implementation": "unsupported",
+          "implementation": "native",
           "evidence": [
-            "cloud-gaps"
+            "go-azure-events"
           ]
         },
         "outbox": {

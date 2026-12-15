@@ -68,11 +68,11 @@ Real-cloud evidence: rabbitmq: **not-applicable**; azure-service-bus: **not-reco
 
 | Feature | RabbitMQ | Azure Service Bus | AWS SNS/SQS Standard |
 | --- | --- | --- | --- |
-| pubsub | native ([go-pubsub](#evidence-go-pubsub)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
+| pubsub | native ([go-pubsub](#evidence-go-pubsub)) | native ([go-azure-events](#evidence-go-azure-events)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
 | commands | native ([go-commands](#evidence-go-commands)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
 | replies | native ([go-replies](#evidence-go-replies)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
 | validation | native ([go-validation](#evidence-go-validation)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
-| inbox | native ([go-inbox](#evidence-go-inbox)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
+| inbox | native ([go-inbox](#evidence-go-inbox)) | native ([go-azure-events](#evidence-go-azure-events)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
 | outbox | native ([go-outbox](#evidence-go-outbox)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
 | scheduling | gateway ([go-scheduling](#evidence-go-scheduling)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
 | refresh | native ([go-refresh](#evidence-go-refresh)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
@@ -86,7 +86,7 @@ Real-cloud evidence: rabbitmq: **not-applicable**; azure-service-bus: **not-reco
 
 ### Evidence cloud-gaps
 
-Go has no shipped Azure/AWS adapters, TypeScript has an Azure Service Bus adapter for events, commands and the outbox, and an AWS SNS/SQS adapter for events, commands and the outbox, and Python's AWS adapter carries events and commands with the outbox. Protocol interoperability and a pluggable transport interface do not provide native cloud SDK parity. No successful real-cloud runs are recorded here.
+Go has an Azure Service Bus adapter for events (PT-936, its own module) and no AWS adapter, TypeScript has an Azure Service Bus adapter for events, commands and the outbox, and an AWS SNS/SQS adapter for events, commands and the outbox, and Python's AWS adapter carries events and commands with the outbox. Protocol interoperability and a pluggable transport interface do not provide native cloud SDK parity. No successful real-cloud runs are recorded here.
 
 Sources: [docs/transports.md](../docs/transports.md), [docs/live-cloud.md](../docs/live-cloud.md).
 
@@ -491,6 +491,14 @@ Optional peer dependencies @aws-sdk/client-sns, client-sqs and client-sts, separ
 Sources: [typescript/src/aws-sns-sqs.ts](../typescript/src/aws-sns-sqs.ts), [docs/aws-sns-sqs-typescript.md](../docs/aws-sns-sqs-typescript.md), [docs/aws-sns-sqs.md](../docs/aws-sns-sqs.md), [docs/adr/017-aws-sns-sqs-events.md](../docs/adr/017-aws-sns-sqs-events.md).
 
 Tests: [typescript/test/aws-sns-sqs.test.ts](../typescript/test/aws-sns-sqs.test.ts), [typescript/test/aws-sns-sqs-reliability.test.ts](../typescript/test/aws-sns-sqs-reliability.test.ts).
+
+### Evidence go-azure-events
+
+Separate Go module github.com/tomlazelle/PolyTransitProject/go/azureservicebus (the core module lists no Azure SDK): contract-governed events over Service Bus topics and subscriptions with the .NET entity names and wire format, one copy per subscribed application, competing workers per application, VerifyExisting and CreateIfMissing, publish-outcome classification, health, lock renewal and basic settlement (retry, dead-letter with diagnostics as properties). Tested against the Service Bus emulator in CI; the real-namespace CreateIfMissing test is gated and no real-cloud run is recorded. Commands (PT-937), request/reply, notifications and native scheduling are refused explicitly; the outbox and the failure and recovery tests are PT-938. The core inbox suppresses a duplicate delivery through the adapter (tested). Schema validation is the core's and is not exercised through this adapter in its tests (they use unvalidated contracts, so the matrix leaves validation unmarked).
+
+Sources: [go/azureservicebus/transport.go](../go/azureservicebus/transport.go), [go/transport_adapter.go](../go/transport_adapter.go), [docs/azure-service-bus-go.md](../docs/azure-service-bus-go.md), [docs/azure-service-bus.md](../docs/azure-service-bus.md), [docs/adr/016-azure-service-bus-events.md](../docs/adr/016-azure-service-bus-events.md).
+
+Tests: [go/azureservicebus/transport_test.go](../go/azureservicebus/transport_test.go), [go/transport_adapter_test.go](../go/transport_adapter_test.go).
 
 ## Maintenance gate
 
