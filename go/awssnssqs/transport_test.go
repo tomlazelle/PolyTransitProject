@@ -214,12 +214,12 @@ func TestCreatesNothingByDefaultAndDeclaresWhatItSupports(t *testing.T) {
 		t.Error("the default provisioning mode creates resources")
 	}
 	caps := tr.Capabilities()
-	for _, c := range []polytransit.Capabilities{polytransit.CapEvents, polytransit.CapConsuming, polytransit.CapEventRouteProvisioning, polytransit.CapCreatesResources, polytransit.CapPreprovisionedResources} {
+	for _, c := range []polytransit.Capabilities{polytransit.CapEvents, polytransit.CapConsuming, polytransit.CapCommands, polytransit.CapEventRouteProvisioning, polytransit.CapCreatesResources, polytransit.CapPreprovisionedResources} {
 		if caps&c == 0 {
 			t.Errorf("capability %v missing", c)
 		}
 	}
-	for _, c := range []polytransit.Capabilities{polytransit.CapCommands, polytransit.CapRequestReply, polytransit.CapNotifications, polytransit.CapDelayedDelivery} {
+	for _, c := range []polytransit.Capabilities{polytransit.CapRequestReply, polytransit.CapNotifications, polytransit.CapDelayedDelivery} {
 		if caps&c != 0 {
 			t.Errorf("capability %v is claimed", c)
 		}
@@ -232,18 +232,13 @@ func TestCreatesNothingByDefaultAndDeclaresWhatItSupports(t *testing.T) {
 	}
 }
 
-func TestACommandAndRequestReplyAreRefusedNotDegraded(t *testing.T) {
+func TestRequestReplyNotificationsAndSchedulingAreRefusedNotDegraded(t *testing.T) {
 	tr, err := New("app", Options{})
 	must(t, err)
-	tr.started = true // as if started, to reach the command check
-	err = tr.Publish(context.Background(), polytransit.OutboundMessage{Contract: polytransit.ContractIdentity{Name: "orders.x", Version: "1.0"}, Endpoint: "billing", Headers: map[string]string{}})
-	var unsupported *polytransit.UnsupportedCapabilityError
-	if !errors.As(err, &unsupported) {
-		t.Fatalf("a command was not refused: %v", err)
-	}
 	m, _ := polytransit.New(polytransit.Config{ApplicationName: "app", Transport: tr})
-	if err := m.Sends("orders.x:1.0", polytransit.Unvalidated()); err == nil || !errors.As(err, &unsupported) {
-		t.Errorf("Sends: %v", err)
+	var unsupported *polytransit.UnsupportedCapabilityError
+	if err := m.Requests("orders.x:1.0", "orders.y:1.0", polytransit.Unvalidated()); err == nil || !errors.As(err, &unsupported) {
+		t.Errorf("Requests: %v", err)
 	}
 }
 
@@ -795,4 +790,18 @@ func TestRealAWSCreateIfMissingRoundTrip(t *testing.T) {
 	_, err := producer.Publish(context.Background(), contract, map[string]string{"text": fmt.Sprint("real ", time.Now().UTC().Format(time.RFC3339))})
 	must(t, err)
 	until(t, "the delivery", 90*time.Second, func() bool { return g.len() == 1 })
+
+	// A command to the same application: straight to its SQS command queue.
+	cmd := &got{}
+	cc := contractName()
+	ctr, err := New("awreal1", Options{Region: os.Getenv("AWS_REGION"), ProvisioningMode: polytransit.CreateIfMissing})
+	must(t, err)
+	cm, err := polytransit.New(polytransit.Config{ApplicationName: "awreal1", Transport: ctr})
+	must(t, err)
+	must(t, cm.Handles(cc+":1.0", func(_ context.Context, msg *polytransit.Message) error { cmd.add(msg); return nil }, polytransit.Unvalidated()))
+	must(t, cm.Sends(cc+":1.0", polytransit.Unvalidated()))
+	start(t, cm)
+	_, err = cm.Send(context.Background(), cc, "awreal1", map[string]string{"text": "real command"})
+	must(t, err)
+	until(t, "the command", 90*time.Second, func() bool { return cmd.len() == 1 })
 }
