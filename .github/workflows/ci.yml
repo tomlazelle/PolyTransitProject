@@ -184,6 +184,34 @@ jobs:
         if: always()
         run: docker rm -f localstack
 
+  # PT-946: the Go AWS SNS/SQS adapter (its own module) against LocalStack.
+  go-aws-sns-sqs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go/go.mod
+          cache-dependency-path: go/awssnssqs/go.sum
+      - name: Start LocalStack
+        run: |
+          docker run -d --name localstack -p 4566:4566 -e SERVICES=sns,sqs,sts localstack/localstack:4.4
+          for _ in $(seq 1 60); do
+            health="$(curl -s http://localhost:4566/_localstack/health || true)"   # captured first: grep -q would SIGPIPE the writer under pipefail
+            if grep -q -E '"sqs": "(available|running)"' <<<"$health" && grep -q -E '"sns": "(available|running)"' <<<"$health" && grep -q -E '"sts": "(available|running)"' <<<"$health"; then exit 0; fi
+            sleep 2
+          done
+          echo "::error title=LocalStack::it did not become ready"; docker logs localstack; exit 1
+      - name: Go AWS SNS/SQS tests
+        working-directory: go/awssnssqs
+        env:
+          POLYTRANSIT_AWS_ENDPOINT_URL: http://localhost:4566
+        run: |
+          test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+          go vet ./...
+          go test -race -count=1 ./...
+
   # PT-936: the Go Azure Service Bus adapter (its own module) against the Service Bus emulator.
   go-azure-servicebus:
     runs-on: ubuntu-latest

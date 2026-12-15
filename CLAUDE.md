@@ -77,3 +77,11 @@ Guide: `docs/azure-service-bus-go.md`. Code: `go/azureservicebus/` (**its own Go
 - **Isolation.** Nothing in the core module (`go/*.go`) may import `github.com/Azure/*` or `polytransit/go/azureservicebus`; `packaging/verify-go.sh` checks that `go/go.mod` and `go.sum` list no Azure module.
 - **Same wire as .NET, Python and TypeScript.** Topic = contract name, subscription = application name, broker `MessageId` = `x-message-id`, headers = application properties, retry copies carry `x-target-application`; dead-letter diagnostics are properties. Change names or properties in `docs/azure-service-bus.md` and the .NET adapter first.
 - **Events and commands.** Request/reply, notifications and scheduling return `UnsupportedCapabilityError`; never degrade a command to an event. A command goes to the queue `<endpoint>/<contract>._command` and a missing queue is `EndpointNotFoundError`, never created by a sender (the receiving application creates or verifies it). A missing topic is *not sent* (`ResourceMissingError`), a timeout *unknown*. The Go SDK renews no locks: the transport does.
+
+## AWS SNS/SQS in Go (events)
+
+Guide: `docs/aws-sns-sqs-go.md`. Code: `go/awssnssqs/` (**its own Go module**, `go.mod` with a `replace` to `../` while developed here; the AWS SDK stays out of `go/go.mod`); tests: `go/awssnssqs/transport_test.go` (LocalStack 4.4, `POLYTRANSIT_AWS_ENDPOINT_URL`; real account only with `POLYTRANSIT_AWS_REAL=1`).
+
+- **Isolation.** Nothing in the core module (`go/*.go`) may import `github.com/aws/*` or `polytransit/go/awssnssqs`; `packaging/verify-go.sh` checks that `go/go.mod` and `go.sum` list no AWS module.
+- **Same wire as .NET, Python and TypeScript.** Names `pt-` + escaped contract / `pt-<app>__<contract>` (+ `__dlq` parking queue), raw message delivery, every header in the one `polytransit-headers` attribute, parked messages carry `polytransit-parked-reason`. Change names or attributes in `docs/aws-sns-sqs.md` and the .NET adapter first.
+- **Events only for now.** Commands (PT-947), request/reply, notifications, scheduling and FIFO return `UnsupportedCapabilityError`; never degrade a command to an event. A missing topic is *not sent* (`ResourceMissingError`), a timeout *unknown*, a missing permission *rejected*, never "missing"; an existing queue is never altered.
