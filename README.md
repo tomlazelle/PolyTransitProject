@@ -20,21 +20,16 @@ call per message); invalid messages are never published and never reach handlers
 
 ## Documentation
 
-There are two documentation sets. The **developer documentation** (`website/`, published with GitHub Pages) is for people who use PolyTransit: concepts, task-based guides with .NET, Python, TypeScript and Go examples, transports, operations and tooling. The documents in [`docs/`](docs) are the **implementation documentation**: the wire protocol, delivery semantics, per-transport mappings, ADRs and conformance. Build the site locally with `cd website && npm ci && npm run dev`.
+There are two documentation sets. The **[developer documentation](https://tomlazelle.github.io/PolyTransitProject/)** (`website/`, published with GitHub Pages) is for people who use PolyTransit: concepts, task-based guides with .NET, Python, TypeScript and Go examples, transports, operations and tooling. The documents in [`docs/`](docs) are the **implementation documentation**: the wire protocol, delivery semantics, per-transport mappings, ADRs and conformance. Build the site locally with `cd website && npm ci && npm run dev`.
 
 ## Quickstart: define, publish, consume
 
 Short, copy-pasteable examples of defining a message, publishing it and consuming it, in each language (the same contract,
 so they interoperate):
 
-* [.NET](https://github.com/tomlazelle/PolyTransitProject/wiki/Quickstart-DotNet): a C# record implements the contract; `AddPublisher<T>()`, `IMessageConsumer<T>`
-* [Python](https://github.com/tomlazelle/PolyTransitProject/wiki/Quickstart-Python): `Messaging(...)`, `publishes(...)`, `consumes(...)`
-* [TypeScript / Node](https://github.com/tomlazelle/PolyTransitProject/wiki/Quickstart-TypeScript): the same shape as Python, with `await m.start()`
-* [Go](https://github.com/tomlazelle/PolyTransitProject/wiki/Quickstart-Go): `polytransit.New(...)`, `Publishes`, `Consumes`, `Start(ctx)`
+The [quickstart](https://tomlazelle.github.io/PolyTransitProject/getting-started/quickstart) shows the same three steps in a tab per language: a C# record with `AddPublisher<T>()` and `IMessageConsumer<T>`; `Messaging(...)`, `publishes(...)` and `consumes(...)` in Python and TypeScript; `polytransit.New(...)`, `Publishes`, `Consumes` and `Start(ctx)` in Go. The [local environment](https://tomlazelle.github.io/PolyTransitProject/getting-started/local-environment) page covers the contract file and a local broker; or jump to the Compose demo below.
 
-Start with the [overview](https://github.com/tomlazelle/PolyTransitProject/wiki/Quickstart) (the contract file and a local broker), or jump to the Compose demo below.
-
-The quickstarts use RabbitMQ. In .NET, choosing another broker is one line in the same registration (each is its own package; nothing you do not use is pulled in):
+The quickstart uses RabbitMQ. In .NET, choosing another broker is one line in the same registration (each is its own package; nothing you do not use is pulled in):
 
 ```csharp
 options.UseRabbitMq();                          // PolyTransit.RabbitMQ
@@ -225,7 +220,7 @@ One repository, one language-neutral core, one folder per language SDK. `contrac
 | Path | Purpose |
 | --- | --- |
 | `contracts/` | Canonical JSON Schemas (`<domain>/<name>/<version>.json`), the source of truth for every language |
-| [Quickstart (wiki)](https://github.com/tomlazelle/PolyTransitProject/wiki/Quickstart) | Short define / publish / consume examples for .NET, Python, TypeScript and Go |
+| [Quickstart (site)](https://tomlazelle.github.io/PolyTransitProject/getting-started/quickstart) | Short define / publish / consume examples for .NET, Python, TypeScript and Go |
 | `docs/protocol.md` | The language-neutral wire protocol |
 | [Code Generation (wiki)](https://github.com/tomlazelle/PolyTransitProject/wiki/Code-Generation) | Generating C#, Python, TypeScript and Go model types from the contracts: supported constructs, refusals, determinism |
 | [Contract Lifecycle (wiki)](https://github.com/tomlazelle/PolyTransitProject/wiki/Contract-Lifecycle) | Schema-first registration: author, review, CI publication, verify, deploy; the registration API's responses; credentials and namespaces; seeding vs publishing |
