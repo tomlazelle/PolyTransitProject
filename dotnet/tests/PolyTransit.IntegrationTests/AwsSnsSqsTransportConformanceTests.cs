@@ -120,7 +120,7 @@ public sealed class AwsSnsSqsTransportConformanceTests(LocalStackFixture localSt
             {
                 var response = await sqs.ReceiveMessageAsync(new ReceiveMessageRequest { QueueUrl = url, MaxNumberOfMessages = 10, WaitTimeSeconds = 1, VisibilityTimeout = 0, MessageAttributeNames = ["All"] });
                 foreach (var m in response.Messages ?? [])
-                    if (m.MessageAttributes.TryGetValue(AwsSnsSqsTransport.ParkedReasonAttribute, out var reason) && reason.StringValue == (kind == ParkedKind.Fault ? "fault" : "invalid")) seen.Add(m.MessageId);
+                    if (m.MessageAttributes is not null && m.MessageAttributes.TryGetValue(AwsSnsSqsTransport.ParkedReasonAttribute, out var reason) && reason.StringValue == (kind == ParkedKind.Fault ? "fault" : "invalid")) seen.Add(m.MessageId);
             }
             return seen.Count;
         }

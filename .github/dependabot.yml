@@ -6,6 +6,9 @@ updates:
     directory: /dotnet
     schedule: { interval: weekly }
     groups:
+      # The AWS SDK packages share AWSSDK.Core and must move together: bumped one by one (AWSSDK.SQS alone, say) they conflict (NU1107).
+      awssdk:
+        patterns: ["AWSSDK.*"]
       microsoft:
         patterns: ["Microsoft.*"]
       test-tooling:

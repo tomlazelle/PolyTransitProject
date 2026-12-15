@@ -109,6 +109,13 @@ public sealed class AwsS3BodyStore : IScheduledBodyStore, IDisposable
     public async Task DeleteAsync(string key, CancellationToken cancellationToken) =>
         await _s3.DeleteObjectAsync(_bucket, ObjectKey(key), cancellationToken);   // S3 deletes of a missing key succeed
 
+    // AWSSDK.S3 v4 reports LastModified as nullable. An object with no date is treated as modified now, so an age-based
+    // cleanup never deletes a body it cannot date.
+    private static DateTimeOffset ModifiedAt(DateTime? lastModified) =>
+        lastModified is { } t
+            ? new DateTimeOffset(t.Kind == DateTimeKind.Unspecified ? DateTime.SpecifyKind(t, DateTimeKind.Utc) : t.ToUniversalTime())
+            : DateTimeOffset.UtcNow;
+
     public async IAsyncEnumerable<StoredBodyInfo> ListAsync([System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
     {
         string? token = null;
@@ -116,7 +123,7 @@ public sealed class AwsS3BodyStore : IScheduledBodyStore, IDisposable
         {
             var page = await _s3.ListObjectsV2Async(new ListObjectsV2Request { BucketName = _bucket, Prefix = _prefix, ContinuationToken = token }, cancellationToken);
             foreach (var o in page.S3Objects ?? [])
-                yield return new StoredBodyInfo(o.Key[_prefix.Length..], new DateTimeOffset(o.LastModified.Kind == DateTimeKind.Unspecified ? DateTime.SpecifyKind(o.LastModified, DateTimeKind.Utc) : o.LastModified.ToUniversalTime()));
+                yield return new StoredBodyInfo(o.Key[_prefix.Length..], ModifiedAt(o.LastModified));
             token = page.IsTruncated == true ? page.NextContinuationToken : null;
         }
         while (token is not null);
