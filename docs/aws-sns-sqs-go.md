@@ -3,7 +3,7 @@
 Contract-governed **events** over AWS SNS topics fanned out to SQS Standard queues (PT-946) and point-to-point **commands** over direct SQS queues (PT-947) for the Go SDK. It uses the same resource names, queue attributes and message layout as the
 .NET adapter ([AWS SNS/SQS (.NET)](aws-sns-sqs.md)) and the [Python](aws-sns-sqs-python.md) and [TypeScript](aws-sns-sqs-typescript.md) adapters, so a Go producer and a .NET, Python or
 TypeScript consumer (or the reverse) exchange real SNS/SQS messages. **Request/response, registry notifications, native scheduling and FIFO are not supported** and fail explicitly with
-`*polytransit.UnsupportedCapabilityError`; a command is never degraded to an event. page covers PT-946 events and PT-947 commands: publish, subscribe, provisioning, outcome classification and health. A basic settlement (ack, retry, defer, park) is in place because a consumer needs it; hardening it (redrive, replay identity, recovery tests) and the outbox are PT-948.
+`*polytransit.UnsupportedCapabilityError`; a command is never degraded to an event. page covers PT-946 events and PT-947 commands: publish, subscribe, provisioning, outcome classification and health. A basic settlement (ack, retry, defer, park) is in place because a consumer needs it; the reliability behaviour and the PostgreSQL outbox through the adapter are PT-948 ([below](#reliability-how-settlement-maps-to-sqs)).
 
 The adapter is **its own Go module**, `github.com/tomlazelle/PolyTransitProject/go/awssnssqs` (directory `go/awssnssqs`), so a RabbitMQ-only application's `go.mod` never lists an AWS SDK:
 
@@ -81,6 +81,33 @@ A publisher never creates a topic in `VerifyExisting` mode: a missing topic is *
 
 A `Stop` cancels the long poll in progress, but SQS may still answer it: a message it received then stays invisible until the visibility timeout ends, after which it is delivered again.
 
+## Reliability: how settlement maps to SQS
+
+The same mapping as the [.NET](aws-sns-sqs.md), [Python](aws-sns-sqs-python.md) and [TypeScript](aws-sns-sqs-typescript.md) adapters (PT-948):
+
+| PolyTransit result | SQS action |
+|---|---|
+| `Ack`, `Discard` | `DeleteMessage` |
+| `Retry` | send a copy with `x-retry-count` + 1, `x-retry-reason`, `x-retry-timestamp` (UTC) and a delivery delay, then delete the original |
+| `Defer` | the same copy with the same `x-retry-count` (no attempt spent), then delete |
+| `Fault` | send to the parking queue (`polytransit-parked-reason` = `fault`, `polytransit-parked-detail`, `x-error-consumer`, `x-error-timestamp`), then delete |
+| `Invalid` | send to the parking queue (reason `invalid`, `x-invalid-errors`, `x-invalid-consumer`, `x-invalid-timestamp`), then delete |
+| not a PolyTransit message | parking queue, reason `unrecognized`, then delete |
+| settlement fails, handler escapes, shutdown timeout | `ChangeMessageVisibility(0)` at once (the poller then waits one second before its next receive); SQS redelivers |
+
+The copy or parked message is written **before** the original is deleted, so a crash in between duplicates a message rather than losing it. The canonical `x-message-id` never changes.
+
+* **Two counters.** PolyTransit's `x-retry-count` governs handler failures (each retry is a new SQS message, so its receive count restarts at 1). SQS's receive count with the redrive policy (`MaxReceiveCount`, default 10, on queues this transport creates) governs infrastructure failures: after that many receives SQS moves the message to the parking queue **without** a reason attribute, with its body and `polytransit-headers` intact. A queue that already existed keeps its own redrive policy.
+* **Visibility.** While a handler runs, the visibility timeout is pushed forward at half its length, up to `MaxVisibilityExtension`. A handler that outlives that (or whose extension keeps failing) has its message redelivered under the same id; at-least-once means handlers must tolerate it, and the inbox suppresses it. A delete after the visibility ended may fail; that is logged and the message is delivered again.
+* **Limits and races.** A delay is whole seconds, at most 15 minutes. A `Stop` cancels the long poll, but SQS may still answer it, and a message received that way stays invisible until its visibility timeout ends. The parking queue keeps messages for 14 days.
+* **Replay.** There is no PolyTransit replay service. To replay a parked message, send its body back onto the application's own queue (not the topic: other applications already handled it) with `polytransit-headers` minus the `x-retry-*`, `x-error-*` and `x-invalid-*` entries, plus `x-replay-count`. The id is unchanged, the attempt count restarts and the inbox still suppresses a message the application already handled. This is tested.
+* **Counters.** `Stats()` counts publishes and failures by outcome, settlements by disposition, abandoned deliveries, unrecognized messages and visibility extensions; `IsReady` is false for ten seconds after a publishing or receiving problem and while a poller cannot receive (queue gone, access denied).
+* **Outage.** A paused or unreachable AWS makes a publish *unknown* (a timeout) or *not sent* (a failed lookup), sets the not-ready window, and the SDK reconnects by itself: the pollers recover and the next publish succeeds (tested by pausing LocalStack).
+
+### Outbox
+
+The Go PostgreSQL outbox ([outbox-go.md](outbox-go.md)) dispatches through this transport: the stored bytes and message id are published to the SNS topic (with `CreateIfMissing` the dispatcher also creates the topic; with `VerifyExisting` a missing topic is a missing resource, **charged** against `MaxAttempts` and ending as poison, while an unreachable AWS is *not sent* and not charged). An unknown outcome leaves the row pending and the retry reuses the id; a dispatcher that dies after SNS accepted a row publishes it again under the same id and the inbox runs the handler once. The .NET standalone outbox worker is not run against the Go adapter in these tests.
+
 ## Outcomes and health
 
 `Publish` returns once SNS has taken the message. Failures map to the neutral outcomes (`polytransit.ClassifyPublishOutcome`):
@@ -98,11 +125,11 @@ An unreachable AWS at start is a `*polytransit.StartupError` with `Transient` tr
 
 Each consumed contract has one poller. `MaxConcurrentCalls` (default 1) messages are handled at once; the poller asks for as many messages as there are free slots. SQS has no lock renewal: while a handler runs the transport pushes the message's visibility
 forward at half the `VisibilityTimeout` (default 60 s) up to `MaxVisibilityExtension` (default 30 minutes), so a slow handler does not see its message delivered again. A message without a `polytransit-headers` attribute (raw delivery off, or a foreign writer) or without `x-message-id` is parked as `unrecognized`,
-never handled. A delivery that cannot be settled is released at once (`ChangeMessageVisibility(0)`) after a one-second pause; a stop that outlasts the shutdown timeout releases the running handlers' messages so another worker gets them now.
+never handled. A delivery that cannot be settled is released at once (`ChangeMessageVisibility(0)`) and the poller pauses a second; a stop that outlasts the shutdown timeout releases the running handlers' messages so another worker gets them now.
 Duplicates (at-least-once) are suppressed by the core inbox.
 
 ## Tests
 
 `go/awssnssqs/transport_test.go`: naming, option validation, capabilities, refusals and outcome classification without AWS; against LocalStack 4.4 (`POLYTRANSIT_AWS_ENDPOINT_URL`): fan-out to three applications, competing workers, verify-existing after create-if-missing, the .NET wire format both ways,
-the inbox, commands (competing workers, accepted before handled, a missing endpoint is unroutable and creates nothing, the .NET wire format both ways, a duplicate, retry then parking), invalid and unrecognized parking, a missing queue, subscription and topic, retry, fault parking, graceful and interrupted stops, visibility extension. A real-account round trip runs only with `POLYTRANSIT_AWS_REAL=1` (a disposable account; [live cloud](live-cloud.md)); no real-cloud run is recorded.
+the inbox, `reliability_test.go` (every disposition, visibility extension and expiry, redrive, replay, counters, a paused LocalStack, the outbox; the outbox tests need PostgreSQL, the paused ones a test binary run on the host with `POLYTRANSIT_AWS_PAUSE_CMD`), commands (competing workers, accepted before handled, a missing endpoint is unroutable and creates nothing, the .NET wire format both ways, a duplicate, retry then parking), invalid and unrecognized parking, a missing queue, subscription and topic, retry, fault parking, graceful and interrupted stops, visibility extension. A real-account round trip runs only with `POLYTRANSIT_AWS_REAL=1` (a disposable account; [live cloud](live-cloud.md)); no real-cloud run is recorded.
 LocalStack does not enforce IAM, so the authorization paths are unit-tested from error codes.
