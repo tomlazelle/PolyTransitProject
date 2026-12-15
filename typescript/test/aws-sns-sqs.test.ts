@@ -12,13 +12,13 @@ import {
 } from "@aws-sdk/client-sqs";
 import { describe, expect, it } from "vitest";
 import {
-  ContractIdentity, ContractValidationError, Messaging, PublishOutcomeUnknownError, PublishRejectedError, SchemaValidator, StartupError, TransportCapabilities, TransportProvisioningMode,
+  ContractIdentity, ContractValidationError, EndpointNotFoundError, InMemoryInboxStore, Messaging, PublishOutcomeUnknownError, PublishRejectedError, SchemaValidator, StartupError, TransportCapabilities, TransportProvisioningMode,
   TransportResourceMissingError, TransportUnavailableError, UnsupportedTransportCapabilityError, classifyPublishOutcome,
   type InboundResult, type InboundTransportMessage, type MessageContext, type OutboundTransportMessage,
 } from "../src/index.js";
 import { RetrySchedule } from "../src/retry.js";
 import {
-  AwsSnsSqsTransport, HEADERS_ATTRIBUTE, PARKED_REASON_ATTRIBUTE, escape, parkingQueueFor, queueFor, topicFor, type AwsSnsSqsOptions,
+  AwsSnsSqsTransport, HEADERS_ATTRIBUTE, PARKED_REASON_ATTRIBUTE, commandQueueFor, escape, parkingQueueFor, queueFor, topicFor, type AwsSnsSqsOptions,
 } from "../src/aws-sns-sqs.js";
 
 const ENDPOINT = process.env.POLYTRANSIT_AWS_ENDPOINT_URL;
@@ -123,17 +123,17 @@ describe("the AWS SNS/SQS transport: no broker needed", () => {
   it("creates nothing by default and declares exactly what it supports", () => {
     const t = new AwsSnsSqsTransport("app");
     expect(t.provider).toBe("aws-sns-sqs");
-    for (const c of ["Events", "Consuming", "EventRouteProvisioning", "CreatesResources", "PreprovisionedResources"] as const) expect(t.capabilities & TransportCapabilities[c]).toBe(TransportCapabilities[c]);
-    for (const c of ["Commands", "RequestReply", "Notifications", "DelayedDelivery"] as const) expect(t.capabilities & TransportCapabilities[c]).toBe(0);
+    for (const c of ["Events", "Consuming", "Commands", "EventRouteProvisioning", "CreatesResources", "PreprovisionedResources"] as const) expect(t.capabilities & TransportCapabilities[c]).toBe(TransportCapabilities[c]);
+    for (const c of ["RequestReply", "Notifications", "DelayedDelivery"] as const) expect(t.capabilities & TransportCapabilities[c]).toBe(0);
     const m = new Messaging({ applicationName: "app", transport: t });
-    expect(() => m.sends("scratch.do:1.0", { validate: false })).toThrow(UnsupportedTransportCapabilityError);
+    expect(() => m.sends("scratch.do:1.0", { validate: false })).not.toThrow();
     expect(() => m.requests("a.ask:1.0", "a.answer:1.0", { validate: false })).toThrow(UnsupportedTransportCapabilityError);
   });
 
-  it("keys the inbox on <application>.<contract> and refuses a command consumer name", () => {
+  it("keys the inbox on <application>.<contract> and <application>.<contract>._command", () => {
     const t = new AwsSnsSqsTransport("billing");
     expect(t.consumerName(ContractIdentity.parse("orders.order-submitted:1.0"), false)).toBe("billing.orders.order-submitted");
-    expect(() => t.consumerName(ContractIdentity.parse("orders.cancel-order:1.0"), true)).toThrow(UnsupportedTransportCapabilityError);
+    expect(t.consumerName(ContractIdentity.parse("orders.cancel-order:1.0"), true)).toBe("billing.orders.cancel-order._command");
   });
 
   const message = (name: string, extra: Partial<OutboundTransportMessage> = {}): OutboundTransportMessage =>
@@ -196,9 +196,51 @@ describe("the AWS SNS/SQS transport: no broker needed", () => {
     expect(t.stats.published).toBe(1);
   });
 
-  it("refuses a command and never sends it as an event", async () => {
+  it("names the command queue like the .NET adapter", () => {
+    expect(commandQueueFor("pt-", "billing", "orders.cancel-order")).toBe("pt-billing__orders_pcancel-order__cmd");
+    expect(commandQueueFor("pt-", "a.b", "c")).not.toBe(commandQueueFor("pt-", "a", "b.c"));   // the separator cannot occur inside an escaped part
+    expect(commandQueueFor("pt-", "billing", "x")).not.toBe(queueFor("pt-", "billing", "x"));
+    expect(() => commandQueueFor("pt-", "x".repeat(70), "c")).toThrow(/cannot be/);
+    expect(() => new AwsSnsSqsTransport("app", { commandQueueOwnerAccountId: "abc" })).toThrow(/12-digit/);
+  });
+
+  it("a command to a name that cannot be a queue is an unknown endpoint", async () => {
     const t = withSns(async () => ({}));
-    await expect(t.publish(message("a.b", { endpoint: "billing" }))).rejects.toBeInstanceOf(UnsupportedTransportCapabilityError);
+    (t as any).sqs = {};
+    const error = await t.publish(message("a.b", { endpoint: "x".repeat(70) })).catch((e) => e);
+    expect(error).toBeInstanceOf(EndpointNotFoundError);
+    expect(classifyPublishOutcome(error)).toBe("unroutable");
+  });
+
+  it("a command goes to the endpoint's queue and never to SNS", async () => {
+    const calls: { name: string; input: any }[] = [];
+    const t = withSns(async () => { throw new Error("SNS must not be used for a command"); });
+    (t as any).sqs = { send: async (cmd: any) => { calls.push({ name: cmd.constructor.name, input: cmd.input }); return cmd.constructor.name === "GetQueueUrlCommand" ? { QueueUrl: "http://q/billing" } : {}; } };
+    const headers = { "x-message-id": randomUUID(), "x-message-kind": "command", "x-endpoint": "billing" };
+    await t.publish(message("orders.cancel-order", { body: Buffer.from('{"p":1}'), headers, endpoint: "billing" }));
+    await t.publish(message("orders.cancel-order", { endpoint: "billing" }));
+    expect(calls.map((c) => c.name)).toEqual(["GetQueueUrlCommand", "SendMessageCommand", "SendMessageCommand"]);   // the URL is cached
+    expect(calls[0]!.input.QueueName).toBe("pt-billing__orders_pcancel-order__cmd");
+    expect(calls[1]!.input).toMatchObject({ QueueUrl: "http://q/billing", MessageBody: '{"p":1}', MessageAttributes: { [HEADERS_ATTRIBUTE]: { StringValue: JSON.stringify(headers) } } });
+    expect(t.stats.published).toBe(2);
+  });
+
+  it("a failed queue lookup is not sent, not unknown", async () => {
+    const t = withSns(async () => ({}));
+    (t as any).sqs = { send: async () => { throw awsError("ServiceUnavailable", 503); } };
+    const error = await t.publish(message("a.b", { endpoint: "billing" })).catch((e) => e);
+    expect(error).toBeInstanceOf(TransportUnavailableError);
+    expect(classifyPublishOutcome(error)).toBe("not-sent");
+    expect(t.isReady).toBe(false);   // a server error means AWS is unreachable right now: noted as a connection problem
+  });
+
+  it("a definite refusal of the queue lookup is rejected, not retried as an outage", async () => {
+    const t = withSns(async () => ({}));
+    (t as any).sqs = { send: async () => { throw awsError("InvalidParameterValue", 400); } };
+    const error = await t.publish(message("a.b", { endpoint: "billing" })).catch((e) => e);
+    expect(error).toBeInstanceOf(PublishRejectedError);
+    expect(classifyPublishOutcome(error)).toBe("rejected");
+    expect(t.isReady).toBe(true);
   });
 
   it("publishing before start is not sent", async () => {
@@ -625,6 +667,165 @@ localstack("the AWS SNS/SQS transport against LocalStack", () => {
     expect(handled).toEqual(["once"]);   // not delivered a second time to the other worker
     expect((consumer.messageTransport as AwsSnsSqsTransport).stats.visibilityExtended + (twin.messageTransport as AwsSnsSqsTransport).stats.visibilityExtended).toBeGreaterThanOrEqual(2);
   }, 90_000);
+});
+
+// -- commands (PT-944), against LocalStack -----------------------------------------------------------------------------
+function cmdBus(app: string, contract: string, handler?: (ctx: MessageContext) => void | Promise<void>, o: { sender?: boolean; attempts?: number; inbox?: boolean; transport?: Partial<AwsSnsSqsOptions> } = {}): Messaging {
+  const m = new Messaging({
+    applicationName: app, transport: new AwsSnsSqsTransport(app, options(o.transport)), retryInitialDelayMs: 0, retryJitter: false, maxConsumerAttempts: o.attempts ?? 5, shutdownTimeoutMs: 5000,
+    logger: process.env.TS_DEBUG ? console : undefined, ...(o.inbox ? { inbox: new InMemoryInboxStore() } : {}),
+  } as any);
+  if (o.sender !== false) m.sends(`${contract}:1.0`, { validate: false });
+  if (handler) m.handles(`${contract}:1.0`, handler, { validate: false });
+  return m;
+}
+
+localstack("the AWS SNS/SQS transport: commands against LocalStack", () => {
+  it("delivers a command to one worker of the endpoint, never as an event and never to another endpoint", async () => {
+    const contract = unique();
+    const got: [string, string][] = [];
+    const events: MessageContext[] = [], others: MessageContext[] = [];
+    const worker = (n: string) => async (ctx: MessageContext) => { await wait(200); got.push([n, ctx.payload.text]); };
+    const workers = ["w1", "w2", "w3"].map((n) => cmdBus("billing", contract, worker(n), { sender: false }));
+    const bystander = cmdBus("other", contract, (ctx) => void others.push(ctx), { sender: false });   // another endpoint's handler of the same contract: its own queue
+    const sender = cmdBus("producer", contract);
+    const watcher = bus("watcher", contract, (ctx) => void events.push(ctx), { publish: false });      // a subscribed event consumer of the same name: must see nothing
+    for (const m of [...workers, bystander, sender, watcher]) await m.start();
+    try {
+      for (let i = 0; i < 20; i++) await sender.send(contract, "billing", { text: String(i) });
+      await until(() => got.length >= 20, 60_000);
+      await wait(2000);
+    } finally {
+      for (const m of [sender, watcher, bystander, ...workers]) await m.stop();
+    }
+    expect(got.map(([, t]) => t).sort()).toEqual(Array.from({ length: 20 }, (_, i) => String(i)).sort());   // each command exactly once, none lost
+    expect(new Set(got.map(([n]) => n)).size).toBeGreaterThan(1);
+    expect(events).toEqual([]);
+    expect(others).toEqual([]);
+  }, 120_000);
+
+  it("keeps identity and headers and handles a command written like the .NET adapter", async () => {
+    const contract = unique();
+    const got: MessageContext[] = [];
+    const consumer = cmdBus("billing", contract, (ctx) => void got.push(ctx), { sender: false });
+    const sender = cmdBus("producer", contract);
+    await consumer.start();
+    await sender.start();
+    try {
+      await sender.send(contract, "billing", { text: "go" }, { correlationId: "c-5" });
+      await until(() => got.length === 1);
+      expect(got[0]!.payload).toEqual({ text: "go" });
+      expect(got[0]!.correlationId).toBe("c-5");
+      expect(got[0]!.source).toBe("producer");
+      expect(got[0]!.headers["x-message-kind"]).toBe("command");
+      expect(got[0]!.headers["x-endpoint"]).toBe("billing");
+      // A command written the way the .NET transport writes one (a plain SQS SendMessage with the headers attribute) is handled unchanged.
+      const netId = randomUUID();
+      const envelope = { messageId: netId, messageType: contract, contractVersion: "1.0", timestamp: "2026-01-01T00:00:00.000Z", source: "dotnet-app", correlationId: "net-corr", payload: { text: "from dotnet" } };
+      const headers = { "x-message-id": netId, "x-message-type": contract, "x-contract-version": "1.0", "x-messaging-protocol-version": "1", "x-source": "dotnet-app", "x-correlation-id": "net-corr", "x-message-kind": "command", "x-endpoint": "billing" };
+      await withRaw(async (raw) => {
+        await raw.sqs.send(new SendMessageCommand({ QueueUrl: await raw.url(commandQueueFor("pt-", "billing", contract)), MessageBody: JSON.stringify(envelope), MessageAttributes: { [HEADERS_ATTRIBUTE]: { DataType: "String", StringValue: JSON.stringify(headers) } } }));
+      });
+      await until(() => got.length === 2);
+      expect(got[1]!.messageId).toBe(netId);
+      expect(got[1]!.payload).toEqual({ text: "from dotnet" });
+      expect(got[1]!.source).toBe("dotnet-app");
+    } finally {
+      await sender.stop();
+      await consumer.stop();
+    }
+  }, 60_000);
+
+  it("reports a command to a missing endpoint as unroutable, never creates the queue and never sends an event", async () => {
+    const contract = unique();
+    const watcherEvents: MessageContext[] = [];
+    const watcher = bus("watcher", contract, (ctx) => void watcherEvents.push(ctx), { publish: false });
+    const sender = cmdBus("producer", contract);   // create-if-missing: still never creates a command queue
+    await watcher.start();
+    await sender.start();
+    try {
+      const error = await sender.send(contract, "no-such-endpoint", { text: "x" }).catch((e) => e);
+      expect(error).toBeInstanceOf(EndpointNotFoundError);
+      expect(classifyPublishOutcome(error)).toBe("unroutable");
+      expect(error.message).toContain(commandQueueFor("pt-", "no-such-endpoint", contract));
+      await wait(2000);
+    } finally {
+      await sender.stop();
+      await watcher.stop();
+    }
+    expect(watcherEvents).toEqual([]);   // a failed command is not an event
+    await withRaw(async (raw) => { await expect(raw.url(commandQueueFor("pt-", "no-such-endpoint", contract))).rejects.toThrow(); });
+  }, 60_000);
+
+  it("fails the startup of a command handler whose queue is missing, naming the queue", async () => {
+    const contract = unique();
+    const verify = { provisioningMode: TransportProvisioningMode.VerifyExisting };
+    const error = await failsToStart(cmdBus("billing", contract, () => {}, { sender: false, transport: verify }));
+    expect(error).toBeInstanceOf(TransportResourceMissingError);
+    expect(error.message).toContain(commandQueueFor("pt-", "billing", contract));
+    const provision = cmdBus("billing", contract, () => {}, { sender: false });   // create-if-missing by the receiving application
+    await provision.start();
+    await provision.stop();
+    const found = cmdBus("billing", contract, () => {}, { sender: false, transport: verify });
+    await found.start();   // and now the verifying one finds it
+    await found.stop();
+  }, 60_000);
+
+  it("suppresses a duplicate command delivery with the inbox, and accepted is not handled", async () => {
+    const contract = unique();
+    const handled: string[] = [];
+    const handler = (ctx: MessageContext) => void handled.push(ctx.payload.text);
+    const provision = cmdBus("billing", contract, handler, { sender: false, inbox: true });
+    const sender = cmdBus("producer", contract);
+    await provision.start();
+    await provision.stop();   // the queue exists, no worker runs
+    await sender.start();
+    try {
+      await sender.send(contract, "billing", { text: "waits" });   // accepted by SQS although nobody is handling
+      expect(handled).toEqual([]);
+      const id = randomUUID();
+      const envelope = { messageId: id, messageType: contract, contractVersion: "1.0", timestamp: "2026-01-01T00:00:00.000Z", source: "producer", payload: { text: "twice" } };
+      const headers = { "x-message-id": id, "x-message-type": contract, "x-contract-version": "1.0", "x-messaging-protocol-version": "1", "x-source": "producer", "x-message-kind": "command", "x-endpoint": "billing" };
+      await withRaw(async (raw) => {   // the same message id delivered twice, as SQS Standard may
+        const url = await raw.url(commandQueueFor("pt-", "billing", contract));
+        for (let i = 0; i < 2; i++) await raw.sqs.send(new SendMessageCommand({ QueueUrl: url, MessageBody: JSON.stringify(envelope), MessageAttributes: { [HEADERS_ATTRIBUTE]: { DataType: "String", StringValue: JSON.stringify(headers) } } }));
+      });
+      const consumer = cmdBus("billing", contract, handler, { sender: false, inbox: true });
+      await consumer.start();
+      try {
+        await until(() => [...handled].sort().join() === "twice,waits");
+        await wait(2000);
+      } finally {
+        await consumer.stop();
+      }
+    } finally {
+      await sender.stop();
+    }
+    expect([...handled].sort()).toEqual(["twice", "waits"]);   // "twice" ran once
+  }, 90_000);
+
+  it("retries a failing command on its queue, then parks it with the fault reason", async () => {
+    const contract = unique();
+    const attempts: string[] = [];
+    const worker = cmdBus("billing", contract, (ctx) => { attempts.push(ctx.headers["x-retry-count"] ?? "0"); throw new Error("always"); }, { sender: false, attempts: 3 });
+    const sender = cmdBus("producer", contract);
+    await worker.start();
+    await sender.start();
+    try {
+      await sender.send(contract, "billing", { text: "x" });
+      await until(() => attempts.length === 3);
+      await wait(2000);
+    } finally {
+      await sender.stop();
+      await worker.stop();
+    }
+    expect(attempts).toEqual(["0", "1", "2"]);
+    await withRaw(async (raw) => {
+      const [parked] = await raw.take(parkingQueueFor(commandQueueFor("pt-", "billing", contract)));
+      expect(parked!.MessageAttributes![PARKED_REASON_ATTRIBUTE]!.StringValue).toBe("fault");
+      expect(JSON.parse(parked!.MessageAttributes![HEADERS_ATTRIBUTE]!.StringValue!)["x-error-consumer"]).toBe("billing");
+    });
+  }, 60_000);
 });
 
 // -- real AWS (gated; docs/live-cloud.md) ------------------------------------------------------------------------------

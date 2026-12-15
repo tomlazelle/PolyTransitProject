@@ -1,8 +1,8 @@
 # AWS SNS/SQS transport (TypeScript)
 
-Contract-governed **events** over AWS SNS topics fanned out to SQS **Standard** queues for the TypeScript SDK (PT-943). It uses the same topic and queue names, message attributes and settlement behaviour as the
+Contract-governed **events** over AWS SNS topics fanned out to SQS **Standard** queues (PT-943) and point-to-point **commands** over SQS queues (PT-944) for the TypeScript SDK. It uses the same topic and queue names, message attributes and settlement behaviour as the
 .NET adapter ([AWS SNS/SQS (.NET)](aws-sns-sqs.md), [ADR 017](adr/017-aws-sns-sqs-events.md)) and the [Python adapter](aws-sns-sqs-python.md), so a TypeScript producer and a .NET or Python consumer (or the
-reverse, or two TypeScript services) exchange real SNS/SQS messages. **Commands (PT-944), request/response, registry notifications, FIFO and native scheduling are not supported** here and fail explicitly
+reverse, or two TypeScript services) exchange real SNS/SQS messages. **Request/response, registry notifications, FIFO and native scheduling are not supported** here and fail explicitly
 (`UnsupportedTransportCapabilityError`); the outbox, failure and recovery tests through this adapter are a separate story (PT-945).
 
 The adapter is a separate entry point with optional peer dependencies: `npm install @aws-sdk/client-sns @aws-sdk/client-sqs @aws-sdk/client-sts`, then
@@ -39,6 +39,8 @@ topics is `accountId`, or the caller's (`sts:GetCallerIdentity`, which needs no 
 | workers of one application | compete on that application's queue |
 | two applications | each has its own queue subscribed to the topic, so each gets its own copy (at-least-once: a copy may repeat, with the same message id) |
 | body | the canonical envelope JSON, the SQS message body (SNS raw message delivery) |
+| command contract `orders.cancel-order` to endpoint `billing` | SQS queue `pt-billing__orders_pcancel-order__cmd` (up to 75 characters; the .NET name) and its parking queue; no SNS |
+| workers of endpoint `billing` | compete on that queue; a command is never fanned out |
 | headers (`x-message-id`, `x-correlation-id`, `traceparent`, `x-contract-version`, ...) | **one** message attribute, `polytransit-headers`, a JSON object (AWS allows ten attributes), delivered unchanged |
 
 Names are escaped injectively (`_` → `_u`, `.` → `_p`, `/` → `_s`) because AWS allows only letters, digits, `-` and `_`; the queue name is `<prefix><app>__<contract>` and the double underscore cannot occur
@@ -93,6 +95,18 @@ described in the .NET guide); queues belong to the consuming application's accou
 * **Differences from .NET:** no OpenTelemetry meters and no parking-queue depth gauge yet (`transport.stats` counts published, failed publishes by outcome, settled by disposition, abandoned, unrecognized, visibility extended);
   `traceparent` propagation is the core's and works as on RabbitMQ. The health window is 10 seconds, not 30.
 
+## Commands (PT-944)
+
+`m.sends("orders.cancel-order:1.0")` then `await m.send("orders.cancel-order", "billing", payload)` calls `sqs:SendMessage` on the queue `<prefix><endpoint>__<contract>__cmd`; the application named `billing` consumes it when it
+registers `m.handles(...)`. SNS is never involved, so a command can never be fanned out or published as an event. As in .NET and Python:
+
+* **Queue resolution.** The sender looks the queue up by name (`sqs:GetQueueUrl`), in `commandQueueOwnerAccountId` when the endpoint lives in another account (that queue's policy must allow the sender `sqs:GetQueueUrl` and `sqs:SendMessage`; the option applies to every command this application sends). The URL is cached and dropped when the queue disappears. A failed lookup sent nothing, so it is *not sent*, never *unknown*.
+* **Who creates the queue.** The *receiving* application, when it starts its handler: `create-if-missing` creates the queue and its parking queue, `verify-existing` (default) fails startup naming it (`TransportResourceMissingError`). A sender needs only `sqs:GetQueueUrl` and `sqs:SendMessage` and never creates a queue, so a mistyped endpoint is an error, not a new queue.
+* **Missing destination.** A send to a queue that does not exist throws `EndpointNotFoundError` (outcome *unroutable*) naming the queue: never dropped, never sent as an event, never created. SQS gives the same answer when an identity may not see a queue, so check the sender's permissions too. Other outcomes are as for events.
+* **Accepted is not handled.** `send` resolves once SQS holds the command, whether or not a worker is running; it waits (up to the queue's retention, 4 days by default) for one.
+* **At-least-once.** SQS Standard may deliver a command more than once (a publisher retry after an unknown outcome, a lost delete, a visibility timeout shorter than the handler), possibly to different workers, always with the same `x-message-id`. There is no exactly-once processing: make handlers idempotent or use the [inbox](idempotency.md) (tested with the in-memory store).
+* **Settlement, visibility, retry, parking and shutdown** are the same as for events; retry and defer copies go back onto the command queue. The inbox consumer key is `<application>.<contract>._command`, as in every SDK. `ttlMs` and `persistent: false` are ignored as for events.
+
 ## Configuration reference (`AwsSnsSqsOptions`)
 
 | Option | Default | Meaning |
@@ -101,6 +115,7 @@ described in the .NET guide); queues belong to the consuming application's accou
 | `serviceUrl` | none | an emulator endpoint (LocalStack) |
 | `credentials` | the default AWS chain | explicit credentials or a provider |
 | `accountId` | the caller's | account that owns the topics |
+| `commandQueueOwnerAccountId` | the caller's | account that owns the command queues this application sends to |
 | `namePrefix` | `pt-` | prefix of every topic and queue |
 | `provisioningMode` | `verify-existing` | or `create-if-missing` |
 | `verifyTopics` | `true` | a publisher checks its topic at start (`verify-existing`) |
@@ -119,11 +134,11 @@ Invalid settings throw `RangeError` when the transport is constructed, before an
 
 `typescript/test/aws-sns-sqs.test.ts`: unit tests (names, options, outcome mapping, headers) need no broker; the rest run against **LocalStack 4.4** (`docker run -p 4566:4566 -e SERVICES=sns,sqs,sts localstack/localstack:4.4`,
 `POLYTRANSIT_AWS_ENDPOINT_URL=http://localhost:4566`): fan-out to independent applications, work sharing, the wire format both ways (a message written the way the .NET transport writes one is consumed),
-validation and parking, `verify-existing` against provisioned and missing resources, the `create-if-missing` topology, retry then fault, every disposition, a stop mid-handler, and visibility extension. CI job
+a command to one of several workers (never fanned out, never another endpoint's), the .NET command wire shape, a missing endpoint, a missing command queue at startup, a duplicate command with the inbox, retry then parking on the command queue, validation and parking, `verify-existing` against provisioned and missing resources, the `create-if-missing` topology, retry then fault, every disposition, a stop mid-handler, and visibility extension. CI job
 `typescript-aws-sns-sqs`. The real-AWS test runs only with `POLYTRANSIT_AWS_REAL=1` and the default credential chain in a disposable account ([live cloud](live-cloud.md)); no real-cloud run is recorded.
 
 ## Limitations
 
-* Events only: commands (PT-944) and the outbox, failure and recovery tests (PT-945) are separate stories; request/response, notifications, native scheduling and FIFO are not supported. No replay tool, no OpenTelemetry meters.
+* Events and commands only: the outbox, failure and recovery tests (PT-945) are a separate story; request/response, notifications, native scheduling and FIFO are not supported. No replay tool, no OpenTelemetry meters.
 * LocalStack is an emulator: IAM is not enforced there, so the permission lists above are documented, not exercised.
 * No .NET process is run against the TypeScript adapter here; the wire format is tested in both directions at the message level (a raw SQS read and a message written as .NET writes it).
