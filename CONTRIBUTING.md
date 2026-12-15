@@ -38,3 +38,11 @@ sample, and extend `interop/run.py` so the new SDK joins the matrix. Ambiguities
 ## License
 
 By contributing you agree your contributions are licensed under the [Apache License 2.0](LICENSE).
+
+## Repository rules
+
+These are enforced by the `main_branch` ruleset and environments; changing them is a repository admin task, recorded in the changelog.
+
+- `main` takes changes only through a pull request. The ruleset blocks deletion and force-pushes, requires zero approving reviews (so the sole maintainer can merge their own pull request; raise the count when a second maintainer joins), lists the code owners in `.github/CODEOWNERS`, and requires every `ci.yml` job to pass: `workflows`, `dotnet`, `compose-and-sdks`, `packages`, `registry-image`, `python-aws-sns-sqs`, `python-azure-servicebus`, `typescript-aws-sns-sqs`, `typescript-azure-servicebus`, `go-aws-sns-sqs` and `go-azure-servicebus`. The branch does not have to be up to date. The `website` build is not required, because it only runs for changes under `website/`.
+- The `release` environment (releases, tags `v*`) and the `live-cloud` environment (branch `main`) each need approval from the repository owner before a job runs. Neither holds credentials yet: add the trusted publishers and cloud credentials described in [`docs/releasing.md`](docs/releasing.md) and [`docs/live-cloud.md`](docs/live-cloud.md).
+- Private vulnerability reporting, Dependabot alerts and security updates, secret scanning and push protection are on.

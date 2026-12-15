@@ -21,3 +21,5 @@ playwright-report/
 /Artifacts/*
 !/Artifacts/map.md
 !/Artifacts/tests/
+website/.vitepress/dist/
+website/.vitepress/cache/
