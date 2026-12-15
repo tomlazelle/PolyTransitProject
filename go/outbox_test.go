@@ -712,6 +712,22 @@ func TestOutboxBrokerOutageIsNotChargedAgainstMaxAttempts(t *testing.T) {
 	}
 }
 
+func TestOutboxMissingBrokerResourceIsChargedAgainstMaxAttempts(t *testing.T) {
+	db, m := outboxDB(t), outboxMessaging(t)
+	scope := outboxScope()
+	w, _ := NewOutboxWriter(scope, m)
+	st, tr := newStore(t, db, scope), newCapture(CapEvents|CapCommands)
+	enqueueEvent(t, db, w)
+	tr.fail = []error{NewResourceMissingError("some.topic", "", nil)}
+	res, err := newDispatcher(t, st, tr, OutboxOptions{MaxAttempts: 1}).RunOnce(context.Background())
+	if err != nil || res.Poisoned != 1 {
+		t.Fatalf("a missing resource is a configuration problem and counts: %+v %v", res, err)
+	}
+	if r := rowsOf(t, db, scope)[0]; r.State != "failed" || !strings.HasPrefix(r.LastError.String, "not-sent:") {
+		t.Errorf("row %+v", r)
+	}
+}
+
 func TestOutboxUnsupportedAndUnroutableCommands(t *testing.T) {
 	db, m := outboxDB(t), outboxMessaging(t)
 	ctx := context.Background()

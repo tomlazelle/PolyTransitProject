@@ -518,9 +518,10 @@
       ],
       "tests": [
         "go/azureservicebus/transport_test.go",
-        "go/transport_adapter_test.go"
+        "go/transport_adapter_test.go",
+        "go/azureservicebus/reliability_test.go"
       ],
-      "note": "Separate Go module github.com/tomlazelle/PolyTransitProject/go/azureservicebus (the core module lists no Azure SDK): contract-governed events over Service Bus topics and subscriptions with the .NET entity names and wire format, one copy per subscribed application, competing workers per application, VerifyExisting and CreateIfMissing, publish-outcome classification, health, lock renewal and basic settlement (retry, dead-letter with diagnostics as properties). Tested against the Service Bus emulator in CI; the real-namespace CreateIfMissing test is gated and no real-cloud run is recorded. Point-to-point commands over queues `<endpoint>/<contract>._command` (PT-937): competing workers, EndpointNotFoundError for a missing queue, never created by a sender, tested against the emulator including the .NET wire format and a duplicate delivery. Request/reply, notifications and native scheduling are refused explicitly; the outbox and the failure and recovery tests are PT-938. The core inbox suppresses a duplicate delivery through the adapter (tested). Schema validation is the core's and is not exercised through this adapter in its tests (they use unvalidated contracts, so the matrix leaves validation unmarked)."
+      "note": "Separate Go module github.com/tomlazelle/PolyTransitProject/go/azureservicebus (the core module lists no Azure SDK): contract-governed events over Service Bus topics and subscriptions with the .NET entity names and wire format, one copy per subscribed application, competing workers per application, VerifyExisting and CreateIfMissing, publish-outcome classification, health, lock renewal and basic settlement (retry, dead-letter with diagnostics as properties). Tested against the Service Bus emulator in CI; the real-namespace CreateIfMissing test is gated and no real-cloud run is recorded. Point-to-point commands over queues `<endpoint>/<contract>._command` (PT-937): competing workers, EndpointNotFoundError for a missing queue, never created by a sender, tested against the emulator including the .NET wire format and a duplicate delivery. Request/reply, notifications and native scheduling are refused explicitly. Settlement of every disposition, lock renewal and loss, the broker's delivery limit, replay identity, a paused broker and the Go outbox dispatching through the adapter are tested against the emulator and PostgreSQL (PT-938); the .NET standalone outbox dispatcher is not run against it. The core inbox suppresses a duplicate delivery through the adapter (tested). Schema validation is the core's and is not exercised through this adapter in its tests (they use unvalidated contracts, so the matrix leaves validation unmarked)."
     }
   },
   "rows": [
@@ -1327,9 +1328,10 @@
           ]
         },
         "outbox": {
-          "implementation": "unsupported",
+          "implementation": "native",
           "evidence": [
-            "cloud-gaps"
+            "go-azure-events",
+            "go-outbox"
           ]
         },
         "scheduling": {

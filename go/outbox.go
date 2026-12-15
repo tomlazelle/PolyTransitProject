@@ -939,7 +939,9 @@ func (d *OutboxDispatcher) dispatch(ctx context.Context, rec OutboxRecord, res *
 		label = string(outcome)
 	}
 	d.log.Warn("outbox: publishing failed", "scope", d.store.scope, "message", rec.MessageID, "contract", rec.Contract, "attempt", rec.Attempts, "outcome", label, "error", perr.Error())
-	return d.recordFailure(ctx, rec, label+": "+perr.Error(), res, false, known && outcome == OutcomeNotSent)
+	// A missing broker resource is not sent too, but it is a configuration problem a retry will not fix: it is charged against MaxAttempts,
+	// unlike an unreachable broker (which heals by itself), so the row ends as poison instead of retrying for ever.
+	return d.recordFailure(ctx, rec, label+": "+perr.Error(), res, false, known && outcome == OutcomeNotSent && !errors.Is(perr, ErrResourceMissing))
 }
 
 // unreadableRecordError marks a stored row that cannot be turned back into a message.

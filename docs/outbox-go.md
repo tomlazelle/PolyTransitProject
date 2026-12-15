@@ -100,7 +100,8 @@ started by `Start` (retrying a transient failure for `StartupRetryTimeout`) and 
 | --- | --- |
 | Broker confirms | Row becomes `sent` |
 | Publish fails after reaching the broker (nack, unroutable, unknown outcome, command endpoint not found) | Next attempt after an exponential delay (`RetryInitialDelay` 1 s, factor 2, up to `RetryMaxDelay` 5 min); `last_error` records the neutral outcome; the attempt counts |
-| Nothing left the process (broker unreachable, the neutral *not-sent* outcome) | Same backoff, but the attempt is **not** charged against `MaxAttempts`, and its delay grows with the row's age: a long outage never poisons committed messages |
+| Nothing left the process (broker unreachable, the neutral *not-sent* outcome) | Same backoff, but the attempt is **not** charged against `MaxAttempts`, and its delay grows with the row's age: a long outage never poisons committed messages
+| A missing broker resource (`ErrResourceMissing`: a topic or queue nobody created; the outcome is *not sent*) | A configuration problem a retry does not fix, so it is **charged** like any other failure and the row ends as poison at `MaxAttempts` (about 20 minutes with the default backoff and 10 attempts): provision the topic before the rows are due, or `RequeueFailed` them afterwards (PT-938) |
 | A not-sent retry with no retry delay | Still waits at least one second, so a broker outage never turns into a tight claim loop |
 | `MaxAttempts` (default 10) reached | Row becomes **poison** (`failed`): kept, never retried automatically, logged as an error and counted in `Stats().Poisoned` |
 | A command on a transport without `CapCommands` (or an event without `CapEvents`) | Poison at once with an explicit `unsupported: ...` reason; never published as something else |
@@ -143,7 +144,7 @@ an operator decides), and a .NET worker publishes Go rows like its own.
 * **The `contract` column holds the contract name only** (as .NET writes it); the version travels in the `x-contract-version` header.
 * **Registry validation is required.** `EnqueueEvent` and `EnqueueCommand` refuse a contract declared `Unvalidated()`, or not declared, because the worker republishes the stored bytes and
   does not re-validate them, and several publishers can share one scope. Only a message you prepared yourself and pass to `Enqueue` bypasses this check.
-* **Failure accounting is the functions' rule**, shared with Python, TypeScript and the .NET PostgreSQL store: a not-sent outcome is not charged against `MaxAttempts`. The other .NET stores (SQL Server, MongoDB, RavenDB) still charge an outage.
+* **Failure accounting is the functions' rule**, shared with Python, TypeScript and the .NET PostgreSQL store: a not-sent outcome is not charged against `MaxAttempts`, except one caused by a missing broker resource (`ErrResourceMissing`), which is charged (Go, PT-938; TypeScript and Python charge it too). The other .NET stores (SQL Server, MongoDB, RavenDB) still charge an outage.
 
 ## What is not here
 
