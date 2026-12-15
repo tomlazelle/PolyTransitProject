@@ -198,7 +198,7 @@ public sealed class AwsSqsCommandTests(LocalStackFixture localStack)
             Assert.Equal("00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01", got.Headers[MessageHeaders.TraceParent]);
 
             using var sns = new Amazon.SimpleNotificationService.AmazonSimpleNotificationServiceClient(LocalStackFixture.Credentials, new Amazon.SimpleNotificationService.AmazonSimpleNotificationServiceConfig { ServiceURL = localStack.ServiceUrl, AuthenticationRegion = "us-east-1" });
-            var topics = (await sns.ListTopicsAsync()).Topics.Select(t => t.TopicArn);
+            var topics = ((await sns.ListTopicsAsync()).Topics ?? []).Select(t => t.TopicArn);
             Assert.DoesNotContain(topics, t => t.EndsWith(AwsSnsSqsNames.TopicFor("pt-", contract), StringComparison.Ordinal));   // never an event: no topic was ever created
         }
         finally { await receiver.StopAsync(CancellationToken.None); await sender.StopAsync(CancellationToken.None); }

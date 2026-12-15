@@ -272,7 +272,7 @@ public sealed class AwsSnsSqsReliabilityTests(LocalStackFixture localStack)
                 await sqs.SendMessageAsync(new SendMessageRequest
                 {
                     QueueUrl = queueUrl, MessageBody = parked.Body,
-                    MessageAttributes = { ["polytransit-headers"] = new MessageAttributeValue { DataType = "String", StringValue = JsonSerializer.Serialize(headers) } },
+                    MessageAttributes = new Dictionary<string, MessageAttributeValue> { ["polytransit-headers"] = new MessageAttributeValue { DataType = "String", StringValue = JsonSerializer.Serialize(headers) } },
                 });
                 await sqs.DeleteMessageAsync(parkingUrl, parked.ReceiptHandle);
 

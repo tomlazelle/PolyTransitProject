@@ -345,7 +345,8 @@ public sealed class AwsSnsSqsTransport(
     }
 
     private static async Task<string> QueueArnAsync(IAmazonSQS sqs, string url, CancellationToken cancellationToken) =>
-        (await sqs.GetQueueAttributesAsync(new GetQueueAttributesRequest { QueueUrl = url, AttributeNames = ["QueueArn"] }, cancellationToken)).QueueARN;
+        (await sqs.GetQueueAttributesAsync(new GetQueueAttributesRequest { QueueUrl = url, AttributeNames = ["QueueArn"] }, cancellationToken)).QueueARN
+        ?? throw new InvalidOperationException($"SQS returned no QueueArn for {url}.");
 
     private static async Task VerifySubscriptionAsync(IAmazonSimpleNotificationService sns, string topicArn, string topic, string queueArn, string queue, CancellationToken cancellationToken)
     {
@@ -355,9 +356,10 @@ public sealed class AwsSnsSqsTransport(
             do
             {
                 var page = await sns.ListSubscriptionsByTopicAsync(new ListSubscriptionsByTopicRequest { TopicArn = topicArn, NextToken = next }, cancellationToken);
-                foreach (var subscription in page.Subscriptions.Where(s => s.Protocol == "sqs" && s.Endpoint == queueArn))
+                foreach (var subscription in (page.Subscriptions ?? []).Where(s => s.Protocol == "sqs" && s.Endpoint == queueArn))
                 {
-                    var attributes = (await sns.GetSubscriptionAttributesAsync(subscription.SubscriptionArn, cancellationToken)).Attributes;
+                    var attributes = (await sns.GetSubscriptionAttributesAsync(subscription.SubscriptionArn, cancellationToken)).Attributes
+                        ?? throw new InvalidOperationException($"SNS returned no attributes for subscription {subscription.SubscriptionArn}.");
                     if (attributes.TryGetValue("RawMessageDelivery", out var raw) && string.Equals(raw, "true", StringComparison.OrdinalIgnoreCase)) return;
                     throw new TransportResourceMissingException(queue, $"The SNS subscription of queue '{queue}' to topic '{topic}' does not use raw message delivery; PolyTransit needs RawMessageDelivery=true so the queue message is the canonical envelope.");
                 }
@@ -619,7 +621,7 @@ public sealed class AwsSnsSqsTransport(
 
     private static Dictionary<string, string>? ReadHeaders(Message message)
     {
-        if (!message.MessageAttributes.TryGetValue(HeadersAttribute, out var attribute) || attribute.StringValue is not { Length: > 0 } json) return null;
+        if (message.MessageAttributes is null || !message.MessageAttributes.TryGetValue(HeadersAttribute, out var attribute) || attribute.StringValue is not { Length: > 0 } json) return null;
         try { return JsonSerializer.Deserialize<Dictionary<string, string>>(json) is { } map ? new Dictionary<string, string>(map, StringComparer.OrdinalIgnoreCase) : null; }
         catch (JsonException) { return null; }
     }
@@ -782,7 +784,7 @@ public sealed class AwsSnsSqsTransport(
             [ParkedDetailAttribute] = new() { DataType = "String", StringValue = Detail(detail) },
         };
         if (headers.Count > 0) attributes[HeadersAttribute] = new SqsAttribute { DataType = "String", StringValue = JsonSerializer.Serialize(headers) };
-        else if (original.MessageAttributes.TryGetValue(HeadersAttribute, out var existing)) attributes[HeadersAttribute] = new SqsAttribute { DataType = "String", StringValue = existing.StringValue };
+        else if (original.MessageAttributes is not null && original.MessageAttributes.TryGetValue(HeadersAttribute, out var existing)) attributes[HeadersAttribute] = new SqsAttribute { DataType = "String", StringValue = existing.StringValue };
         await _sqs!.SendMessageAsync(new SendMessageRequest { QueueUrl = queues.ParkingUrl, MessageBody = original.Body, MessageAttributes = attributes }, CancellationToken.None);
         await DeleteAsync(queues, original);
     }
