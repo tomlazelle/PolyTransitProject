@@ -135,12 +135,18 @@ func rawClients(t *testing.T) (*sns.Client, *sqs.Client) {
 // takeParked takes everything off a parking queue.
 func takeParked(t *testing.T, queue string, wait time.Duration) []sqstypes.Message {
 	t.Helper()
+	return takeParkedN(t, queue, 1, wait)
+}
+
+// takeParkedN polls until n messages are on a parking queue (SQS may return fewer than are there) or wait passes.
+func takeParkedN(t *testing.T, queue string, n int, wait time.Duration) []sqstypes.Message {
+	t.Helper()
 	_, q := rawClients(t)
 	u, err := q.GetQueueUrl(context.Background(), &sqs.GetQueueUrlInput{QueueName: aws.String(ParkingQueueFor(queue))})
 	must(t, err)
 	var out []sqstypes.Message
 	deadline := time.Now().Add(wait)
-	for time.Now().Before(deadline) && len(out) == 0 {
+	for time.Now().Before(deadline) && len(out) < n {
 		r, err := q.ReceiveMessage(context.Background(), &sqs.ReceiveMessageInput{QueueUrl: u.QueueUrl, MaxNumberOfMessages: 10, WaitTimeSeconds: 2, MessageAttributeNames: []string{"All"}})
 		must(t, err)
 		out = append(out, r.Messages...)
