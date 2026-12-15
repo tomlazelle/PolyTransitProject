@@ -1,0 +1,91 @@
+# Feature matrix
+
+You can check, before you pick a language and a transport, which features each SDK really ships. This is a condensed view of `docs/feature-matrix.json`, which is the source of truth; the full matrix with every source file and test link is on [GitHub](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/feature-matrix.md).
+
+## Legend
+
+| Word | Meaning |
+| --- | --- |
+| native | Implemented in the SDK, including its in-process providers |
+| partial | Implemented with a limit, explained in the note |
+| none | No shipped SDK path. The call fails with an unsupported-capability error |
+
+Be careful how you read it. Each cell describes the shipped SDK path for that transport, not protocol compatibility. Source and test links show coverage, not execution results. The cloud adapters are tested against the Service Bus emulator and LocalStack. **No real-cloud run is recorded for any cloud adapter** (`real_cloud: not-recorded`), and a passed smoke test never establishes every feature.
+
+## Messaging
+
+| Feature | Transport | .NET | Python | TypeScript | Go |
+| --- | --- | --- | --- | --- | --- |
+| Events (publish and subscribe) | RabbitMQ | native | native | native | native |
+| Events (publish and subscribe) | Azure Service Bus | native | native | native | native |
+| Events (publish and subscribe) | AWS SNS/SQS | native | native | native | native |
+| Commands | RabbitMQ | native | native | native | native |
+| Commands | Azure Service Bus | native | native | native | native |
+| Commands | AWS SNS/SQS | native | native | native | native |
+| Request and response | RabbitMQ | native | native | native | native |
+| Request and response | Azure Service Bus | none | none | none | none |
+| Request and response | AWS SNS/SQS | none | none | none | none |
+
+## Contracts
+
+| Feature | Transport | .NET | Python | TypeScript | Go |
+| --- | --- | --- | --- | --- | --- |
+| Local schema validation | RabbitMQ | native | native | native | native |
+| Local schema validation | Azure Service Bus | native | native | native | none (4) |
+| Local schema validation | AWS SNS/SQS | native | native | native | none (4) |
+| Contract refresh | RabbitMQ | native | native | native | native (1) |
+| Contract refresh | Azure Service Bus | native | none | none | none |
+| Contract refresh | AWS SNS/SQS | native | none | none | none |
+| Registry notifications | RabbitMQ | native | native | native | native |
+| Registry notifications | Azure Service Bus | none | none | none | none |
+| Registry notifications | AWS SNS/SQS | none | none | none | none |
+| Code generation | Any transport | native (3) | native (3) | native (3) | native (3) |
+
+## Reliability
+
+| Feature | Transport | .NET | Python | TypeScript | Go |
+| --- | --- | --- | --- | --- | --- |
+| Inbox (duplicate suppression) | RabbitMQ | native | native | native | native |
+| Inbox (duplicate suppression) | Azure Service Bus | native | native | native | native |
+| Inbox (duplicate suppression) | AWS SNS/SQS | native | native | native | native |
+| Transactional outbox | RabbitMQ | native | native | native | native |
+| Transactional outbox | Azure Service Bus | native | native | native | native |
+| Transactional outbox | AWS SNS/SQS | native | native | native | native |
+| Scheduling | RabbitMQ | native | partial (2) | partial (2) | partial (2) |
+| Scheduling | Azure Service Bus | native | none | none | none |
+| Scheduling | AWS SNS/SQS | native | none | none | none |
+
+## Operations
+
+| Feature | Transport | .NET | Python | TypeScript | Go |
+| --- | --- | --- | --- | --- | --- |
+| Failed-message admin tool | RabbitMQ | native | native | native | native |
+| Failed-message admin tool | Azure Service Bus | none | none | none | none |
+| Failed-message admin tool | AWS SNS/SQS | none | none | none | none |
+
+## Notes
+
+1. **Go contract refresh.** Go supports manual refresh but not accepted versions or the periodic refresh timer. .NET, Python and TypeScript have version policies and periodic refresh as well.
+2. **Scheduling through the gateway.** Python, TypeScript and Go schedule through the shipped .NET scheduling gateway, which currently selects RabbitMQ. They have no native durable scheduling engine, and the gateway is not an outbox substitute because it does not join your business transaction. .NET has native in-process providers that dispatch through the neutral transport, so it is the only SDK with scheduling on the cloud transports. Even there, the linked tests do not establish cloud end-to-end verification, and scheduling is not broker-native delayed delivery.
+3. **Code generation** is shared tooling: the .NET `polytransit-contracts` tool generates models for all four languages from your schemas, independently of the transport. It supports a small subset of JSON Schema and refuses the rest. See [Code generation](/tooling/codegen).
+4. **Go validation on cloud adapters.** Schema validation lives in the Go core, but the Azure and AWS adapters' tests use unvalidated contracts, so the matrix leaves validation unmarked rather than claiming it.
+
+## What is not in the table
+
+- **Request and response, registry notifications and the admin tool** work on RabbitMQ only. Cloud failure replay is an operator recipe, not an SDK tool. See [Inspecting and replaying failures](/operations/replay).
+- **Outbox.** All four SDKs have a transactional outbox over PostgreSQL that shares one table and dispatches events and commands through any transport that supports them. .NET also has SQL Server, MongoDB and RavenDB stores. The Python, TypeScript and Go outboxes are PostgreSQL only, write no ordering keys and have no automatic poison replay. The TypeScript and Go outboxes have not yet been run against the .NET writer and worker samples; Python's has. The standalone .NET outbox dispatcher has not been run against the Python, TypeScript or Go cloud adapters. See [Transactional outbox](/guide/outbox).
+- **Inbox.** It is opt-in, with in-memory and PostgreSQL stores. Duplicate suppression does not mean exactly-once external side effects. See [Idempotent consumers](/guide/idempotency).
+- **AWS** supports Standard topics and queues, not FIFO.
+- **Go cloud adapters** are separate modules, tagged with the core at each release; no release has been cut yet, so `go get` does not resolve them until the first one.
+
+## Next
+
+- [Choosing a transport](/transports/overview)
+- [Delivery guarantees](/guide/delivery-guarantees)
+- [Implementation documentation](/reference/implementation)
+
+## Going deeper
+
+- [Full feature matrix](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/feature-matrix.md)
+- [Machine-readable matrix](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/feature-matrix.json)
+- [Real-cloud evidence rules](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/live-cloud.md)
