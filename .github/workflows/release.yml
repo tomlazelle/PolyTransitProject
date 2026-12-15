@@ -6,7 +6,8 @@
 #             set the repository variable NUGET_USER to the nuget.org profile name that owns the packages.
 #   * PyPI:   pypi.org > the project's Publishing > add a trusted publisher (this repo, `release.yml`, env `release`).
 #   * npm:    npmjs.com > the package's Settings > Trusted Publisher (this repo, `release.yml`, env `release`).
-# Go:       the module is published by a git tag, so the `go` job tags `go/v<version>` and asks the module proxy for it; nothing to set up.
+# Go:       modules are published by git tags, so the `go` job tags `go/v<version>` (core), then `go/azureservicebus/v<version>` and `go/awssnssqs/v<version>` (adapters,
+#           from a commit that requires the published core and has no replace), and checks `go get` from outside the repository; nothing to set up.
 # Tag format: v0.1.0-alpha.1 (the tag, minus `v`, must equal every package's version; the check below enforces it).
 name: Release
 
@@ -132,16 +133,38 @@ jobs:
         run: cd go/azureservicebus && go vet ./... && go test -count=1 ./...
       - name: The AWS adapter module builds against this core (PT-946; its LocalStack tests run in the CI job go-aws-sns-sqs)
         run: cd go/awssnssqs && go vet ./... && go test -count=1 ./...
-      - name: Tag the module (a Go module in a subdirectory is released by a go/vX.Y.Z tag)
+      - name: Tag the core module (a Go module in a subdirectory is released by a go/vX.Y.Z tag)
         run: |
           version="v${GITHUB_REF_NAME#v}"
+          # Idempotent: a re-run after a later step failed must not stop on a tag that already exists.
+          if git ls-remote --exit-code --tags origin "refs/tags/go/$version" >/dev/null; then echo "go/$version is already tagged"; exit 0; fi
           git tag "go/$version" "$GITHUB_SHA"
           git push origin "go/$version"
-      - name: Ask the module proxy so it is available at once
+      - name: Wait until the module proxy serves the core (the adapters are built against the published core, not the checkout)
         run: |
           version="v${GITHUB_REF_NAME#v}"
-          for _ in 1 2 3 4 5; do
+          for _ in 1 2 3 4 5 6; do
             GOPROXY=https://proxy.golang.org GOFLAGS=-mod=mod go list -m "github.com/tomlazelle/PolyTransitProject/go@$version" && exit 0
-            sleep 10
+            sleep 20
           done
-          echo "the module proxy does not have go/$version yet; it will fetch it on first use"
+          echo "the module proxy does not serve go/$version" >&2
+          exit 1
+      - name: Tag the adapter modules (PT-956; same version as the core, from a commit whose go.mod requires the published core and has no replace)
+        run: |
+          version="v${GITHUB_REF_NAME#v}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          tags=()
+          for a in azureservicebus awssnssqs; do
+            if git ls-remote --exit-code --tags origin "refs/tags/go/$a/$version" >/dev/null; then echo "go/$a/$version is already tagged"; continue; fi
+            packaging/go-adapter-rewrite.sh "go/$a" "$version"
+            git add "go/$a/go.mod" "go/$a/go.sum"
+            git commit -q -m "go/$a $version: require the published core, no replace directive"
+            git tag "go/$a/$version"
+            tags+=("go/$a/$version")
+            git reset -q --hard "$GITHUB_SHA"   # the next adapter starts from the released commit, not from this rewrite
+          done
+          # Nothing is pushed unless both adapters rewrote and built; the push itself is all or nothing.
+          if [ "${#tags[@]}" -gt 0 ]; then git push --atomic origin "${tags[@]}"; fi
+      - name: A consumer outside the repository can go get the core and both adapters
+        run: packaging/verify-go-published.sh "v${GITHUB_REF_NAME#v}"
