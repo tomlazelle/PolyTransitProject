@@ -121,7 +121,13 @@ func deadLetters(t *testing.T, topic, app string, wait time.Duration) []*azservi
 	client, err := azservicebus.NewClientFromConnectionString(emulatorCS, nil)
 	must(t, err)
 	defer client.Close(context.Background())
-	r, err := client.NewReceiverForSubscription(topic, app, &azservicebus.ReceiverOptions{SubQueue: azservicebus.SubQueueDeadLetter, ReceiveMode: azservicebus.ReceiveModeReceiveAndDelete})
+	dl := &azservicebus.ReceiverOptions{SubQueue: azservicebus.SubQueueDeadLetter, ReceiveMode: azservicebus.ReceiveModeReceiveAndDelete}
+	var r *azservicebus.Receiver
+	if app == "" { // a command queue: topic is the queue
+		r, err = client.NewReceiverForQueue(topic, dl)
+	} else {
+		r, err = client.NewReceiverForSubscription(topic, app, dl)
+	}
 	must(t, err)
 	defer r.Close(context.Background())
 	// Poll: a receive can come back empty before the broker has dead-lettered anything.
@@ -202,12 +208,12 @@ func TestCreatesNothingByDefaultAndDeclaresWhatItSupports(t *testing.T) {
 		t.Error("the default provisioning mode creates resources")
 	}
 	c := tr.Capabilities()
-	for _, want := range []polytransit.Capabilities{polytransit.CapEvents, polytransit.CapConsuming, polytransit.CapEventRouteProvisioning, polytransit.CapPreprovisionedResources, polytransit.CapCreatesResources} {
+	for _, want := range []polytransit.Capabilities{polytransit.CapEvents, polytransit.CapConsuming, polytransit.CapCommands, polytransit.CapEventRouteProvisioning, polytransit.CapPreprovisionedResources, polytransit.CapCreatesResources} {
 		if !c.Has(want) {
 			t.Errorf("missing %s", want)
 		}
 	}
-	for _, not := range []polytransit.Capabilities{polytransit.CapCommands, polytransit.CapRequestReply, polytransit.CapDelayedDelivery, polytransit.CapNotifications} {
+	for _, not := range []polytransit.Capabilities{polytransit.CapRequestReply, polytransit.CapDelayedDelivery, polytransit.CapNotifications} {
 		if c.Has(not) {
 			t.Errorf("claims %s", not)
 		}
@@ -225,23 +231,40 @@ func TestCreatesNothingByDefaultAndDeclaresWhatItSupports(t *testing.T) {
 	}
 }
 
-func TestCommandsAndRequestReplyFailExplicitly(t *testing.T) {
+func TestRequestReplyFailsExplicitlyAndCommandsAreSupported(t *testing.T) {
 	tr, _ := New("app", Options{ConnectionString: "Endpoint=sb://localhost;SharedAccessKeyName=k;SharedAccessKey=v;"})
 	m, err := polytransit.New(polytransit.Config{ApplicationName: "app", Transport: tr})
 	must(t, err)
-	for name, err := range map[string]error{
-		"send":     m.Sends("a.cmd:1.0", polytransit.Unvalidated()),
-		"handle":   m.Handles("a.cmd:1.0", func(context.Context, *polytransit.Message) error { return nil }, polytransit.Unvalidated()),
-		"requests": m.Requests("a.ask:1.0", "a.answer:1.0", polytransit.Unvalidated()),
-	} {
-		if !errors.Is(err, polytransit.ErrUnsupportedCapability) {
-			t.Errorf("%s: %v", name, err)
-		}
+	if err := m.Requests("a.ask:1.0", "a.answer:1.0", polytransit.Unvalidated()); !errors.Is(err, polytransit.ErrUnsupportedCapability) {
+		t.Errorf("requests: %v", err)
+	}
+	must(t, m.Sends("a.cmd:1.0", polytransit.Unvalidated()))
+	must(t, m.Handles("a.cmd:1.0", func(context.Context, *polytransit.Message) error { return nil }, polytransit.Unvalidated()))
+	if !tr.Capabilities().Has(polytransit.CapCommands) || tr.Capabilities().Has(polytransit.CapRequestReply) || tr.Capabilities().Has(polytransit.CapDelayedDelivery) {
+		t.Errorf("capabilities %s", tr.Capabilities())
 	}
 	id, _ := polytransit.NewContractIdentity("a.cmd", "1.0")
-	err = tr.Publish(context.Background(), polytransit.OutboundMessage{Contract: id, Endpoint: "billing", Body: []byte("{}")})
-	if !errors.Is(err, polytransit.ErrUnsupportedCapability) {
-		t.Errorf("a command published directly: %v", err)
+	if tr.ConsumerName(id, true) != "app.a.cmd._command" {
+		t.Errorf("command consumer name %q", tr.ConsumerName(id, true))
+	}
+}
+
+func TestNamesTheCommandQueueLikeTheDotNetAdapter(t *testing.T) {
+	q, err := CommandQueueFor("billing", "orders.cancel-order")
+	if err != nil || q != "billing/orders.cancel-order._command" {
+		t.Fatalf("%q, %v", q, err)
+	}
+	if _, err := CommandQueueFor("billing", strings.Repeat("a", 260)); err == nil {
+		t.Error("a queue name over 260 characters was accepted")
+	}
+	if _, err := CommandQueueFor("bad endpoint", "a.b"); err == nil {
+		t.Error("a queue name with a space was accepted")
+	}
+	tr, _ := New("app", Options{ConnectionString: "Endpoint=sb://localhost;SharedAccessKeyName=k;SharedAccessKey=v;"})
+	long := polytransit.ContractIdentity{Name: strings.Repeat("a", 300), Version: "1.0"}
+	err = tr.Publish(context.Background(), polytransit.OutboundMessage{Contract: long, Endpoint: "billing", Body: []byte("{}"), Headers: map[string]string{}})
+	if !errors.Is(err, polytransit.ErrPublishRejected) {
+		t.Errorf("a command whose queue can never exist: %v (it must be rejected, not a missing endpoint)", err)
 	}
 }
 
@@ -261,18 +284,24 @@ func TestClassifiesSendFailuresAsTheNeutralOutcomes(t *testing.T) {
 		{"lost connection", &azservicebus.Error{Code: azservicebus.CodeConnectionLost}, polytransit.OutcomeUnknown},
 	}
 	for _, c := range cases {
-		got, ok := polytransit.ClassifyPublishOutcome(tr.classifySend(ctx, "t", c.err))
+		got, ok := polytransit.ClassifyPublishOutcome(tr.classifySend(ctx, "t", "", c.err))
 		if !ok || got != c.want {
 			t.Errorf("%s: %q (ok %v), want %q", c.name, got, ok, c.want)
 		}
 	}
 	var missing *polytransit.ResourceMissingError
-	if err := tr.classifySend(ctx, "t", &azservicebus.Error{Code: azservicebus.CodeNotFound}); !errors.As(err, &missing) || missing.Resource != "t" {
+	if err := tr.classifySend(ctx, "t", "", &azservicebus.Error{Code: azservicebus.CodeNotFound}); !errors.As(err, &missing) || missing.Resource != "t" {
 		t.Errorf("a missing topic is %v", err)
+	}
+	var enf *polytransit.EndpointNotFoundError
+	if err := tr.classifySend(ctx, "billing/a.b._command", "billing", &azservicebus.Error{Code: azservicebus.CodeNotFound}); !errors.As(err, &enf) || enf.Endpoint != "billing" {
+		t.Errorf("a missing command queue is %v", err)
+	} else if o, _ := polytransit.ClassifyPublishOutcome(err); o != polytransit.OutcomeUnroutable {
+		t.Errorf("a missing command queue is %q", o)
 	}
 	cancelled, cancel := context.WithCancel(ctx)
 	cancel()
-	if err := tr.classifySend(cancelled, "t", context.Canceled); !errors.Is(err, context.Canceled) {
+	if err := tr.classifySend(cancelled, "t", "", context.Canceled); !errors.Is(err, context.Canceled) {
 		t.Errorf("the caller's cancellation became %v", err)
 	}
 }
@@ -287,7 +316,7 @@ func TestAPublishBeforeStartIsNotSentAndABadTopicIsRejected(t *testing.T) {
 	if tr.Stats().PublishFailed["not-sent"] != 1 {
 		t.Errorf("stats %+v", tr.Stats())
 	}
-	long, _ := polytransit.NewContractIdentity(strings.Repeat("a", 300), "1.0")
+	long := polytransit.ContractIdentity{Name: strings.Repeat("a", 300), Version: "1.0"}
 	err = tr.Publish(context.Background(), polytransit.OutboundMessage{Contract: long, Body: []byte("{}"), Headers: map[string]string{}})
 	if o, _ := polytransit.ClassifyPublishOutcome(err); o != polytransit.OutcomeRejected {
 		t.Errorf("a name that can never be a topic: %v (%q)", err, o)
@@ -666,6 +695,241 @@ func TestAStopThatInterruptsAHandlerGivesTheMessageBack(t *testing.T) {
 	until(t, "another worker to get the message", 60*time.Second, func() bool { return rescued.len() == 1 })
 }
 
+// ---- commands against the emulator ------------------------------------------------------------------------------------------
+
+var cmdSeq atomic.Int32
+
+// nextCommand hands out the emulator's pre-created command queues azapp1/conf.cmd0 .. conf.cmd7 (contract conf.cmdN, endpoint azapp1).
+func nextCommand(t *testing.T) string {
+	n := int(cmdSeq.Add(1)) - 1
+	if n >= 8 {
+		t.Fatal("the emulator configuration has 8 command queues; add more to conformance/servicebus/emulator-config.json")
+	}
+	return fmt.Sprintf("conf.cmd%d", n)
+}
+
+// cmdBus builds a Messaging for one application that sends contract (when send) and handles it (when handler is set).
+func cmdBus(t *testing.T, app, contract string, handler polytransit.Handler, send bool, tune func(*polytransit.Config, *Options)) (*polytransit.Messaging, *Transport) {
+	t.Helper()
+	o := emulatorOptions()
+	cfg := polytransit.Config{ApplicationName: app, MaxConsumerAttempts: 3, Retry: &polytransit.RetryConfig{BackoffFactor: 1}, ShutdownTimeout: 5 * time.Second}
+	if tune != nil {
+		tune(&cfg, &o)
+	}
+	tr, err := New(app, o)
+	must(t, err)
+	cfg.Transport = tr
+	m, err := polytransit.New(cfg)
+	must(t, err)
+	if send {
+		must(t, m.Sends(contract+":1.0", polytransit.Unvalidated()))
+	}
+	if handler != nil {
+		must(t, m.Handles(contract+":1.0", handler, polytransit.Unvalidated()))
+	}
+	return m, tr
+}
+
+func TestACommandGoesToOneWorkerOfTheEndpointAndIsAcceptedBeforeItIsHandled(t *testing.T) {
+	needEmulator(t)
+	contract := nextCommand(t)
+	var mu sync.Mutex
+	var seen []string
+	workers := map[int]bool{}
+	var firstHandled atomic.Bool
+	var ms []*polytransit.Messaging
+	for n := 1; n <= 3; n++ {
+		m, _ := cmdBus(t, "azapp1", contract, func(_ context.Context, msg *polytransit.Message) error {
+			time.Sleep(50 * time.Millisecond)
+			firstHandled.Store(true)
+			mu.Lock()
+			seen = append(seen, msg.MessageID+"|"+msg.CorrelationID+"|"+msg.Source+"|"+msg.Contract.String())
+			workers[n] = true
+			mu.Unlock()
+			return nil
+		}, false, nil)
+		ms = append(ms, m)
+	}
+	sender, _ := cmdBus(t, "azsender", contract, nil, true, nil)
+	start(t, append(ms, sender)...)
+	var ids []string
+	for i := 0; i < 20; i++ {
+		id, err := sender.Send(context.Background(), contract, "azapp1", map[string]int{"n": i}, polytransit.WithCorrelationID("cmd-corr"))
+		must(t, err)
+		if i == 0 && firstHandled.Load() {
+			t.Error("the command was handled before Send returned: accepted and handled are not distinguished")
+		}
+		ids = append(ids, id)
+	}
+	until(t, "20 deliveries", 60*time.Second, func() bool { mu.Lock(); defer mu.Unlock(); return len(seen) >= 20 })
+	time.Sleep(2 * time.Second) // nobody gets a second copy: one worker, never fanned out
+	mu.Lock()
+	defer mu.Unlock()
+	if len(seen) != 20 {
+		t.Fatalf("%d deliveries, want 20", len(seen))
+	}
+	want := map[string]bool{}
+	for _, id := range ids {
+		want[id+"|cmd-corr|azsender|"+contract+":1.0"] = true
+	}
+	for _, s := range seen {
+		if !want[s] {
+			t.Errorf("unexpected delivery %q", s)
+		}
+		delete(want, s)
+	}
+	t.Logf("%d of 3 workers took part", len(workers)) // the spread is the broker's; every command exactly once is the guarantee
+}
+
+func TestACommandToAMissingEndpointIsUnroutableCreatesNothingAndIsNeverAnEvent(t *testing.T) {
+	needEmulator(t)
+	topic := nextTopic(t) // an event topic of this name exists, with subscribers
+	subscribers := &got{}
+	subscriber, _ := bus(t, "azapp1", topic, func(_ context.Context, msg *polytransit.Message) error { subscribers.add(msg); return nil }, false, nil)
+	sender, tr := cmdBus(t, "azsender", topic, nil, true, nil)
+	start(t, subscriber, sender)
+	for i := 0; i < 2; i++ { // twice: the first attempt must not have created the queue
+		_, err := sender.Send(context.Background(), topic, "azapp3", map[string]string{"text": "x"})
+		var enf *polytransit.EndpointNotFoundError
+		if !errors.As(err, &enf) || enf.Endpoint != "azapp3" || !strings.Contains(enf.Message, "azapp3/"+topic+"._command") {
+			t.Fatalf("send %d: %v", i, err)
+		}
+		if o, _ := polytransit.ClassifyPublishOutcome(err); o != polytransit.OutcomeUnroutable || !errors.Is(err, polytransit.ErrEndpointNotFound) {
+			t.Errorf("send %d: %q", i, o)
+		}
+	}
+	if tr.Stats().PublishFailed["unroutable"] != 2 {
+		t.Errorf("stats %+v", tr.Stats())
+	}
+	time.Sleep(2 * time.Second)
+	if subscribers.len() != 0 {
+		t.Errorf("an event subscriber got %d copies of a command", subscribers.len())
+	}
+	// A handler for a queue nobody provisioned fails its startup, naming the queue.
+	handler, _ := cmdBus(t, "no-queue-app", topic, func(context.Context, *polytransit.Message) error { return nil }, false, nil)
+	err := handler.Start(context.Background())
+	var missing *polytransit.ResourceMissingError
+	if !errors.As(err, &missing) || missing.Resource != "no-queue-app/"+topic+"._command" {
+		t.Errorf("handler start: %v", err)
+	}
+}
+
+func TestWritesAndReadsACommandLikeTheDotNetAdapter(t *testing.T) {
+	needEmulator(t)
+	contract := nextCommand(t)
+	g := &got{}
+	handler, _ := cmdBus(t, "azapp1", contract, func(_ context.Context, msg *polytransit.Message) error { g.add(msg); return nil }, false, nil)
+	sender, _ := cmdBus(t, "azsender", contract, nil, true, nil)
+	start(t, handler, sender)
+	client, err := azservicebus.NewClientFromConnectionString(emulatorCS, nil)
+	must(t, err)
+	defer client.Close(context.Background())
+	queue := "azapp1/" + contract + "._command"
+
+	// A command written the way the .NET transport writes one (broker id = x-message-id, every header a property) is handled unchanged.
+	netID := "6f1d7c1e-3c3a-4b6e-9a55-0d2f7b1c9a20"
+	envelope, _ := json.Marshal(map[string]any{"messageId": netID, "messageType": contract, "contractVersion": "1.0", "timestamp": "2026-01-01T00:00:00.000Z",
+		"source": "dotnet-app", "correlationId": "net-corr", "payload": map[string]string{"text": "from dotnet"}})
+	s, err := client.NewSender(queue, nil)
+	must(t, err)
+	ct, corr := "application/json", "net-corr"
+	must(t, s.SendMessage(context.Background(), &azservicebus.Message{Body: envelope, ContentType: &ct, MessageID: &netID, CorrelationID: &corr, ApplicationProperties: map[string]any{
+		"x-message-id": netID, "x-message-type": contract, "x-contract-version": "1.0", "x-messaging-protocol-version": "1", "x-source": "dotnet-app", "x-correlation-id": "net-corr"}}, nil))
+	_ = s.Close(context.Background())
+	until(t, "the .NET-style command", 30*time.Second, func() bool { return g.len() == 1 })
+	m := g.all()[0]
+	if m.MessageID != netID || string(m.Payload) != `{"text":"from dotnet"}` || m.Source != "dotnet-app" || m.CorrelationID != "net-corr" {
+		t.Errorf("%+v", m)
+	}
+
+	// What a raw receiver of another SDK sees of a command the Go sender wrote: stop the handler first so the message stays on the queue.
+	must(t, handler.Stop(context.Background()))
+	id, err := sender.Send(context.Background(), contract, "azapp1", map[string]string{"text": "from go"}, polytransit.WithCorrelationID("c-7"))
+	must(t, err)
+	r, err := client.NewReceiverForQueue(queue, nil)
+	must(t, err)
+	defer r.Close(context.Background())
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	raws, err := r.ReceiveMessages(ctx, 1, nil)
+	must(t, err)
+	raw := raws[0]
+	must(t, r.CompleteMessage(context.Background(), raw, nil))
+	props := map[string]string{}
+	for k, v := range raw.ApplicationProperties {
+		props[k] = fmt.Sprint(v)
+	}
+	if raw.MessageID != id || props["x-message-id"] != id || props["x-message-type"] != contract || props["x-source"] != "azsender" || props["x-correlation-id"] != "c-7" {
+		t.Errorf("broker id %q, properties %v", raw.MessageID, props)
+	}
+	if _, targeted := props[TargetApplicationProperty]; targeted {
+		t.Error("a command carries the event routing property")
+	}
+	if raw.ContentType == nil || *raw.ContentType != "application/json" || raw.CorrelationID == nil || *raw.CorrelationID != "c-7" {
+		t.Errorf("content type %v, correlation %v", raw.ContentType, raw.CorrelationID)
+	}
+}
+
+func TestTheInboxRunsACommandHandlerOnceForADuplicateDelivery(t *testing.T) {
+	needEmulator(t)
+	contract := nextCommand(t)
+	g := &got{}
+	handler, tr := cmdBus(t, "azapp1", contract, func(_ context.Context, msg *polytransit.Message) error { g.add(msg); return nil }, false,
+		func(c *polytransit.Config, _ *Options) { c.Inbox = polytransit.NewInMemoryInboxStore() })
+	start(t, handler)
+	client, err := azservicebus.NewClientFromConnectionString(emulatorCS, nil)
+	must(t, err)
+	defer client.Close(context.Background())
+	s, err := client.NewSender("azapp1/"+contract+"._command", nil)
+	must(t, err)
+	defer s.Close(context.Background())
+	id := "6f1d7c1e-3c3a-4b6e-9a55-0d2f7b1c9a21"
+	envelope, _ := json.Marshal(map[string]any{"messageId": id, "messageType": contract, "contractVersion": "1.0", "timestamp": "2026-01-01T00:00:00.000Z", "source": "dup", "payload": map[string]string{"text": "once"}})
+	headers := map[string]any{"x-message-id": id, "x-message-type": contract, "x-contract-version": "1.0", "x-messaging-protocol-version": "1", "x-source": "dup"}
+	for range 2 { // a sender that retried after an unknown outcome
+		brokerID := fmt.Sprintf("dup-%d", time.Now().UnixNano())
+		must(t, s.SendMessage(context.Background(), &azservicebus.Message{Body: envelope, MessageID: &brokerID, ApplicationProperties: headers}, nil))
+	}
+	until(t, "both copies to be settled", 30*time.Second, func() bool { return tr.Stats().Settled["ack"] >= 2 })
+	if g.len() != 1 {
+		t.Errorf("the handler ran %d times for one command id", g.len())
+	}
+}
+
+func TestAFailingCommandIsRetriedOnItsQueueThenDeadLetteredWithTheFaultReason(t *testing.T) {
+	needEmulator(t)
+	contract := nextCommand(t)
+	var attempts atomic.Int32
+	var mu sync.Mutex
+	var counts []string
+	handler, _ := cmdBus(t, "azapp1", contract, func(_ context.Context, msg *polytransit.Message) error {
+		attempts.Add(1)
+		mu.Lock()
+		counts = append(counts, msg.Headers["x-retry-count"])
+		mu.Unlock()
+		return errors.New("always")
+	}, false, nil)
+	sender, _ := cmdBus(t, "azsender", contract, nil, true, nil)
+	start(t, handler, sender)
+	_, err := sender.Send(context.Background(), contract, "azapp1", map[string]string{"text": "poison"})
+	must(t, err)
+	parked := deadLetters(t, "azapp1/"+contract+"._command", "", 30*time.Second)
+	if len(parked) != 1 || parked[0].DeadLetterReason == nil || *parked[0].DeadLetterReason != "fault" {
+		t.Fatalf("dead letters %+v", parked)
+	}
+	if v := fmt.Sprint(parked[0].ApplicationProperties["x-error-consumer"]); v != "azapp1" {
+		t.Errorf("x-error-consumer = %q", v)
+	}
+	if _, targeted := parked[0].ApplicationProperties[TargetApplicationProperty]; targeted {
+		t.Error("a retry copy of a command carried the event routing property")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if attempts.Load() != 3 || strings.Join(counts, ",") != ",1,2" && strings.Join(counts, ",") != "0,1,2" {
+		t.Errorf("%d attempts, headers %v", attempts.Load(), counts)
+	}
+}
+
 // ---- a real namespace -------------------------------------------------------------------------------------------------------
 
 func TestRealNamespaceCreateIfMissingRoundTrip(t *testing.T) {
@@ -675,7 +939,7 @@ func TestRealNamespaceCreateIfMissingRoundTrip(t *testing.T) {
 	topic := fmt.Sprintf("polytransit.live.go%d", time.Now().UnixNano()%1_000_000_000)
 	adm, err := admin.NewClientFromConnectionString(realCS, nil)
 	must(t, err)
-	defer adm.DeleteTopic(context.Background(), topic, nil)
+	t.Cleanup(func() { _, _ = adm.DeleteTopic(context.Background(), topic, nil) }) // registered before start(): cleanups run last-in-first-out, so after the transport stopped
 	g := &got{}
 	opts := Options{ConnectionString: realCS, ProvisioningMode: polytransit.CreateIfMissing}
 	tr, err := New("goapp", opts)
@@ -690,6 +954,22 @@ func TestRealNamespaceCreateIfMissingRoundTrip(t *testing.T) {
 	until(t, "the live delivery", 60*time.Second, func() bool { return g.len() == 1 })
 	if g.all()[0].MessageID != id {
 		t.Errorf("message id %s != %s", g.all()[0].MessageID, id)
+	}
+	// The command queue of the endpoint is created by its receiver, and a sender finds it.
+	cmdTopic := topic + ".cmd"
+	cg := &got{}
+	ctr, _ := New("goapp", opts)
+	cm, err := polytransit.New(polytransit.Config{ApplicationName: "goapp", Transport: ctr})
+	must(t, err)
+	must(t, cm.Sends(cmdTopic+":1.0", polytransit.Unvalidated()))
+	must(t, cm.Handles(cmdTopic+":1.0", func(_ context.Context, msg *polytransit.Message) error { cg.add(msg); return nil }, polytransit.Unvalidated()))
+	t.Cleanup(func() { _, _ = adm.DeleteQueue(context.Background(), "goapp/"+cmdTopic+"._command", nil) })
+	start(t, cm)
+	cid, err := cm.Send(context.Background(), cmdTopic, "goapp", map[string]string{"text": "live command"})
+	must(t, err)
+	until(t, "the live command", 60*time.Second, func() bool { return cg.len() == 1 })
+	if cg.all()[0].MessageID != cid {
+		t.Errorf("command id %s != %s", cg.all()[0].MessageID, cid)
 	}
 	// A second start finds what exists and alters nothing.
 	tr2, _ := New("goapp", opts)

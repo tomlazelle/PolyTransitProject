@@ -71,7 +71,7 @@ cd go && go run ./examples/quickstart
 
 * **Generated models.** `polytransit-contracts generate --language go --contracts contracts --out internal/contracts` writes structs for your contracts ([Code Generation wiki](https://github.com/tomlazelle/PolyTransitProject/wiki/Code-Generation)); the generated `<Type>Contract` constants plug into `Publishes` and `Consumes`.
 
-* **Azure Service Bus (optional, events).** `go get github.com/tomlazelle/PolyTransitProject/go/azureservicebus` is a separate module (it is not published yet: see the guide): `polytransit.Config{Transport: transport}` with `azureservicebus.New(app, azureservicebus.Options{...})` carries events over Service Bus topics and subscriptions with the .NET adapter's entity names and wire format, `polytransit.VerifyExisting` or `CreateIfMissing` provisioning, and the neutral publish outcomes. Commands, request/response and notifications are not supported and fail explicitly. See [`docs/azure-service-bus-go.md`](../docs/azure-service-bus-go.md).
+* **Azure Service Bus (optional, events and commands).** `go get github.com/tomlazelle/PolyTransitProject/go/azureservicebus` is a separate module (it is not published yet: see the guide): `polytransit.Config{Transport: transport}` with `azureservicebus.New(app, azureservicebus.Options{...})` carries events over Service Bus topics and subscriptions with the .NET adapter's entity names and wire format, `polytransit.VerifyExisting` or `CreateIfMissing` provisioning, and the neutral publish outcomes. Commands go to queues `<endpoint>/<contract>._command`; request/response and notifications are not supported and fail explicitly. See [`docs/azure-service-bus-go.md`](../docs/azure-service-bus-go.md).
 
 ## Not in this release
 
