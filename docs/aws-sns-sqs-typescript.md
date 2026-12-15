@@ -1,0 +1,129 @@
+# AWS SNS/SQS transport (TypeScript)
+
+Contract-governed **events** over AWS SNS topics fanned out to SQS **Standard** queues for the TypeScript SDK (PT-943). It uses the same topic and queue names, message attributes and settlement behaviour as the
+.NET adapter ([AWS SNS/SQS (.NET)](aws-sns-sqs.md), [ADR 017](adr/017-aws-sns-sqs-events.md)) and the [Python adapter](aws-sns-sqs-python.md), so a TypeScript producer and a .NET or Python consumer (or the
+reverse, or two TypeScript services) exchange real SNS/SQS messages. **Commands (PT-944), request/response, registry notifications, FIFO and native scheduling are not supported** here and fail explicitly
+(`UnsupportedTransportCapabilityError`); the outbox, failure and recovery tests through this adapter are a separate story (PT-945).
+
+The adapter is a separate entry point with optional peer dependencies: `npm install @aws-sdk/client-sns @aws-sdk/client-sqs @aws-sdk/client-sts`, then
+`import { AwsSnsSqsTransport } from "polytransit/aws-sns-sqs"`. `import "polytransit"` never loads an AWS SDK, so a RabbitMQ-only application is unaffected; importing the subpath without the clients fails with the
+module-not-found error naming them.
+
+```ts
+import { Messaging } from "polytransit";
+import { AwsSnsSqsTransport } from "polytransit/aws-sns-sqs";
+
+const transport = new AwsSnsSqsTransport("billing", { region: "eu-west-1" });   // credentials: the usual AWS chain (environment, profile, role)
+const m = new Messaging({ applicationName: "billing", transport, registryUrl: "https://registry.example.com" });
+m.publishes("billing.invoice-issued:1.0");
+m.consumes("orders.order-submitted:1.0", onOrderSubmitted);
+await m.start();
+await m.publish("billing.invoice-issued", { orderId: "o-1" });
+```
+
+`Messaging` is unchanged: contract loading and validation, the canonical envelope, correlation and trace headers, retry policy and handler dispatch are the same as on RabbitMQ. Messaging options that configure
+the RabbitMQ adapter are refused with a custom transport; set AWS settings on `AwsSnsSqsOptions`.
+
+## Credentials and configuration
+
+Nothing is invented: `AwsSnsSqsOptions` passes `region` and an optional `credentials` (an object or a provider from `@aws-sdk/credential-providers`) to the AWS SDK for JavaScript v3, which resolves everything else
+with the standard chain (environment variables, shared config and `AWS_PROFILE`, SSO, ECS/EKS task or pod roles, EC2 instance roles). `serviceUrl` points at an emulator such as LocalStack. The account that owns the
+topics is `accountId`, or the caller's (`sts:GetCallerIdentity`, which needs no permission, asked once).
+
+## Mapping
+
+| PolyTransit | AWS |
+| --- | --- |
+| event contract `orders.order-submitted` | SNS topic `pt-orders_porder-submitted` (prefix `pt-`, up to 256 characters) |
+| consuming application `billing` and that contract | SQS queue `pt-billing__orders_porder-submitted` (up to 75 characters) and its parking queue `...__dlq` |
+| workers of one application | compete on that application's queue |
+| two applications | each has its own queue subscribed to the topic, so each gets its own copy (at-least-once: a copy may repeat, with the same message id) |
+| body | the canonical envelope JSON, the SQS message body (SNS raw message delivery) |
+| headers (`x-message-id`, `x-correlation-id`, `traceparent`, `x-contract-version`, ...) | **one** message attribute, `polytransit-headers`, a JSON object (AWS allows ten attributes), delivered unchanged |
+
+Names are escaped injectively (`_` → `_u`, `.` → `_p`, `/` → `_s`) because AWS allows only letters, digits, `-` and `_`; the queue name is `<prefix><app>__<contract>` and the double underscore cannot occur
+inside an escaped part, so two pairs never share a queue. `namePrefix` (default `pt-`; empty for none) scopes one environment and lets an IAM policy name `arn:aws:sns:*:*:pt-*`. A name that can never be a topic or
+queue throws `RangeError` at startup, and a publish of such a contract is *rejected* (`PublishRejectedError`) before anything is sent.
+
+`ttlMs` has no SNS meaning and is ignored (retention is the queue's `messageRetentionSeconds`); `persistent: false` has no meaning either: SQS messages are always durable.
+
+## Provisioning and permissions
+
+| Mode | Behaviour | IAM needs |
+| --- | --- | --- |
+| `verify-existing` (default) | creates nothing; a consumer fails at start naming a missing queue, parking queue, subscription (or one without raw delivery), and a publisher a missing topic (unless `verifyTopics: false`) | consumers: `sqs:GetQueueUrl`, `sqs:GetQueueAttributes`, `sqs:ReceiveMessage`, `sqs:DeleteMessage`, `sqs:ChangeMessageVisibility`, `sqs:SendMessage` (retry copies and parking) on their queues and parking queues, `sns:ListSubscriptionsByTopic`, `sns:GetSubscriptionAttributes`, `sns:GetTopicAttributes`; publishers: `sns:Publish` (and `sns:GetTopicAttributes` unless `verifyTopics` is off) |
+| `create-if-missing` | creates the topic, parking queue (retention 14 days), queue (visibility timeout, retention, redrive policy, queue policy for the topic) and a raw-delivery subscription; never alters an existing queue | also `sns:CreateTopic`, `sns:Subscribe`, `sqs:CreateQueue`, `sqs:SetQueueAttributes` |
+
+An ordinary runtime therefore needs **no admin credentials**: provision with infrastructure code (or one `create-if-missing` run with a privileged identity) and run the services in `verify-existing`.
+Create the entities like this:
+
+```
+SNS topic            pt-orders_porder-submitted
+SQS parking queue    pt-billing__orders_porder-submitted__dlq    (retention 14 days)
+SQS queue            pt-billing__orders_porder-submitted         RedrivePolicy {deadLetterTargetArn: <parking queue>, maxReceiveCount: 10}
+SQS queue policy     Allow Service sns.amazonaws.com sqs:SendMessage on the queue, Condition ArnEquals aws:SourceArn = <topic ARN>
+SNS subscription     protocol sqs, endpoint <queue ARN>, attribute RawMessageDelivery=true
+```
+
+A queue that already exists with other settings is used as it is (logged), never altered; its policy must allow the topic to send to it. Topics may live in another account (`accountId`, plus the topic policy
+described in the .NET guide); queues belong to the consuming application's account, and topic and queue must be in the same region.
+
+## Behaviour
+
+* **Publish outcomes** (the neutral vocabulary of [delivery semantics](delivery-semantics.md), `classifyPublishOutcome`):
+
+  | Situation | Thrown | Outcome |
+  | --- | --- | --- |
+  | SNS accepted the message | resolves | accepted (not that a queue received it or anyone processed it; a topic with no subscription accepts and drops it) |
+  | the topic does not exist | `TransportResourceMissingError` (names the topic) | not sent |
+  | the transport is not started or stopped; throttling; no credentials | `TransportUnavailableError` | not sent |
+  | not authorized, invalid parameter, KMS refusal | `PublishRejectedError` | rejected |
+  | a timeout, a connection failure or a server error | `PublishOutcomeUnknownError` | unknown: the message may exist; retry with the same message id and consumers deduplicate |
+
+* **Receive:** long polling (`waitTimeSeconds`, 20 by default), at most `maxConcurrentCalls` handlers per queue, never fetching more than there are free slots (up to 10 at a time).
+* **Visibility:** SQS has no lock renewal, so while a handler runs the transport extends the visibility timeout at half its length, up to `maxVisibilityExtensionSeconds` (30 minutes by default; counted in
+  `transport.stats.visibilityExtended`). A handler that outlives it loses the message to another delivery: set it above your longest handler. After a crash a message is redelivered when its visibility timeout
+  (default 60 s) ends.
+* **Settlement:** `ack`/`discard` delete; `retry` and `defer` send a copy with the new `x-retry-count` and a delivery delay (whole seconds, at most 15 minutes) and delete the original; `invalid` and `fault`
+  are written to the parking queue with `polytransit-parked-reason` (`invalid`, `fault`, `unrecognized`), `polytransit-parked-detail` (at most 1024 characters) and the diagnostic headers
+  (`x-error-*`, `x-invalid-*`), then deleted: written first, so a crash in between duplicates rather than loses. SQS also moves a message to the parking queue after `maxReceiveCount` receives. A message without
+  the headers attribute (raw delivery off, or a foreign writer) is parked as `unrecognized` and never handled. The full failure and recovery behaviour is proven in PT-945.
+* **Shutdown:** `stop()` aborts the long poll in progress (a message that response held becomes visible again when its visibility timeout ends; a batch that arrives as the stop begins is released at once), takes no new deliveries, lets in-flight handlers finish within `shutdownTimeoutMs`, then makes their messages visible at once (a handler that is still running is not interrupted, but its late settlement is skipped).
+* **Health:** `Messaging.isReady` is false before start, after stop, when a poller has stopped unexpectedly, and for 10 seconds after the last connection problem. A failed receive is retried after a two second pause and never gives up while the transport runs.
+* **Differences from .NET:** no OpenTelemetry meters and no parking-queue depth gauge yet (`transport.stats` counts published, failed publishes by outcome, settled by disposition, abandoned, unrecognized, visibility extended);
+  `traceparent` propagation is the core's and works as on RabbitMQ. The health window is 10 seconds, not 30.
+
+## Configuration reference (`AwsSnsSqsOptions`)
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `region` | `us-east-1` | AWS region (topic and queues must share it) |
+| `serviceUrl` | none | an emulator endpoint (LocalStack) |
+| `credentials` | the default AWS chain | explicit credentials or a provider |
+| `accountId` | the caller's | account that owns the topics |
+| `namePrefix` | `pt-` | prefix of every topic and queue |
+| `provisioningMode` | `verify-existing` | or `create-if-missing` |
+| `verifyTopics` | `true` | a publisher checks its topic at start (`verify-existing`) |
+| `maxConcurrentCalls` | 1 | handlers per queue at once |
+| `waitTimeSeconds` | 20 | long-poll length (0-20) |
+| `visibilityTimeoutSeconds` | 60 | invisibility after a receive; also the queue default when created |
+| `maxVisibilityExtensionSeconds` | 1800 | longest a running handler's message is kept |
+| `maxReceiveCount` | 10 | receives before SQS parks a message (queues this transport creates) |
+| `messageRetentionSeconds` | 4 days | SQS retention (queues this transport creates) |
+| `operationTimeoutMs` | 30000 | one AWS call; past it a publish's outcome is unknown |
+| `maxRetries` | 3 | retries inside the SDK |
+
+Invalid settings throw `RangeError` when the transport is constructed, before any connection.
+
+## Tests
+
+`typescript/test/aws-sns-sqs.test.ts`: unit tests (names, options, outcome mapping, headers) need no broker; the rest run against **LocalStack 4.4** (`docker run -p 4566:4566 -e SERVICES=sns,sqs,sts localstack/localstack:4.4`,
+`POLYTRANSIT_AWS_ENDPOINT_URL=http://localhost:4566`): fan-out to independent applications, work sharing, the wire format both ways (a message written the way the .NET transport writes one is consumed),
+validation and parking, `verify-existing` against provisioned and missing resources, the `create-if-missing` topology, retry then fault, every disposition, a stop mid-handler, and visibility extension. CI job
+`typescript-aws-sns-sqs`. The real-AWS test runs only with `POLYTRANSIT_AWS_REAL=1` and the default credential chain in a disposable account ([live cloud](live-cloud.md)); no real-cloud run is recorded.
+
+## Limitations
+
+* Events only: commands (PT-944) and the outbox, failure and recovery tests (PT-945) are separate stories; request/response, notifications, native scheduling and FIFO are not supported. No replay tool, no OpenTelemetry meters.
+* LocalStack is an emulator: IAM is not enforced there, so the permission lists above are documented, not exercised.
+* No .NET process is run against the TypeScript adapter here; the wire format is tested in both directions at the message level (a raw SQS read and a message written as .NET writes it).
