@@ -38,6 +38,8 @@ const (
 	TargetApplicationProperty = "x-target-application"
 	// TargetRuleName is the subscription rule that keeps a copy addressed to another application out.
 	TargetRuleName = "polytransit-target"
+	// CommandQueueSuffix ends the name of a command queue, <endpoint>/<contract>._command (the .NET name).
+	CommandQueueSuffix = "._command"
 	// ProblemWindow is how long after a connection problem the transport reports itself not ready.
 	ProblemWindow = 10 * time.Second
 
@@ -56,6 +58,16 @@ func TopicFor(contractName string) (string, error) {
 		return "", fmt.Errorf("the contract name '%s' cannot be a Service Bus topic name (letters, digits, '.', '_', '-', '/', at most %d characters, starting and ending with a letter or digit)", contractName, MaxTopicLength)
 	}
 	return contractName, nil
+}
+
+// CommandQueueFor is the queue of the commands of a contract for an endpoint: <endpoint>/<contract>._command (the .NET name; '/' cannot
+// occur in an endpoint, so two pairs never share a queue).
+func CommandQueueFor(endpoint, contractName string) (string, error) {
+	name := endpoint + "/" + contractName + CommandQueueSuffix
+	if len(name) > MaxTopicLength || !topicRE.MatchString(name) {
+		return "", fmt.Errorf("the endpoint '%s' and contract '%s' cannot be a Service Bus queue name (letters, digits, '.', '_', '-', '/', at most %d characters, starting and ending with a letter or digit)", endpoint, contractName, MaxTopicLength)
+	}
+	return name, nil
 }
 
 // SubscriptionFor is the subscription of a consuming application: its name (letters, digits and . _ -, at most 50 characters,
@@ -107,8 +119,8 @@ type Stats struct {
 	LockLost      int64
 }
 
-// Transport carries events over Azure Service Bus: one topic per event contract, one subscription per consuming application, the
-// .NET adapter's names and wire format. Pass it as polytransit.Config.Transport; it serves one application.
+// Transport carries events and commands over Azure Service Bus: one topic per event contract, one subscription per consuming application,
+// one queue per command endpoint and contract, the .NET adapter's names and wire format. Pass it as polytransit.Config.Transport; it serves one application.
 type Transport struct {
 	app string
 	o   Options
@@ -197,7 +209,7 @@ func New(applicationName string, o Options) (*Transport, error) {
 func (t *Transport) Provider() string { return Provider }
 
 func (t *Transport) Capabilities() polytransit.Capabilities {
-	c := polytransit.CapEvents | polytransit.CapConsuming | polytransit.CapEventRouteProvisioning | polytransit.CapPreprovisionedResources
+	c := polytransit.CapEvents | polytransit.CapConsuming | polytransit.CapCommands | polytransit.CapEventRouteProvisioning | polytransit.CapPreprovisionedResources
 	if !t.o.DisableManagementAPI {
 		c |= polytransit.CapCreatesResources
 	}
@@ -321,12 +333,17 @@ func (t *Transport) start(ctx context.Context) error {
 	}
 	type entity struct {
 		ep           polytransit.ConsumerEndpoint
-		topic, subID string
+		topic, subID string // for a command: the queue, and no subscription
 	}
 	var entities []entity
 	for _, ep := range endpoints {
 		if ep.Command {
-			return &polytransit.UnsupportedCapabilityError{Provider: Provider, Capability: polytransit.CapCommands, Detail: "Commands over Azure Service Bus are a separate story (PT-937)."}
+			queue, err := CommandQueueFor(t.app, ep.Contract.Name)
+			if err != nil {
+				return err
+			}
+			entities = append(entities, entity{ep, queue, ""})
+			continue
 		}
 		topic, err := TopicFor(ep.Contract.Name)
 		if err != nil {
@@ -338,9 +355,15 @@ func (t *Transport) start(ctx context.Context) error {
 		}
 		entities = append(entities, entity{ep, topic, sub})
 	}
-	// Phase one verifies or creates every subscription, so a missing one fails startup before any handler runs; phase two receives.
+	// Phase one verifies or creates every queue and subscription, so a missing one fails startup before any handler runs; phase two receives.
 	for _, e := range entities {
-		if err := t.ensureSubscription(ctx, e.topic, e.subID); err != nil {
+		var err error
+		if e.subID == "" {
+			err = t.ensureQueue(ctx, e.topic)
+		} else {
+			err = t.ensureSubscription(ctx, e.topic, e.subID)
+		}
+		if err != nil {
 			return err
 		}
 	}
@@ -348,7 +371,13 @@ func (t *Transport) start(ctx context.Context) error {
 	t.runCtx, t.runCancel = context.WithCancel(context.Background())
 	t.started = true
 	for _, e := range entities {
-		receiver, err := t.client.NewReceiverForSubscription(e.topic, e.subID, &azservicebus.ReceiverOptions{ReceiveMode: azservicebus.ReceiveModePeekLock})
+		var receiver *azservicebus.Receiver
+		var err error
+		if e.subID == "" {
+			receiver, err = t.client.NewReceiverForQueue(e.topic, &azservicebus.ReceiverOptions{ReceiveMode: azservicebus.ReceiveModePeekLock})
+		} else {
+			receiver, err = t.client.NewReceiverForSubscription(e.topic, e.subID, &azservicebus.ReceiverOptions{ReceiveMode: azservicebus.ReceiveModePeekLock})
+		}
 		if err != nil {
 			t.mu.Unlock()
 			return err
@@ -356,7 +385,7 @@ func (t *Transport) start(ctx context.Context) error {
 		l := &loop{t: t, receiver: receiver, ep: e.ep, topic: e.topic, sub: e.subID, done: make(chan struct{}), stop: make(chan struct{})}
 		t.loops = append(t.loops, l)
 		go l.run(t.runCtx)
-		t.log.Info("Consumer started", "entity", e.topic+"/"+e.subID, "contract", e.ep.Contract.String())
+		t.log.Info("Consumer started", "entity", loopLabel(e.topic, e.subID), "contract", e.ep.Contract.String())
 	}
 	t.mu.Unlock()
 	return nil
@@ -594,29 +623,75 @@ func (t *Transport) ensureSubscription(ctx context.Context, topic, sub string) e
 	return nil
 }
 
+// ensureQueue creates (CreateIfMissing, needs Manage) or verifies (VerifyExisting, a read-only look needing Listen) the command queue of this
+// application. It is never altered if it exists.
+func (t *Transport) ensureQueue(ctx context.Context, queue string) error {
+	c, cancel := t.opCtx(ctx)
+	defer cancel()
+	if t.o.ProvisioningMode == polytransit.CreateIfMissing {
+		lock := fmt.Sprintf("PT%dS", int(t.o.LockDuration.Seconds()))
+		max := t.o.MaxDeliveryCount
+		if _, err := t.admin.CreateQueue(c, queue, &admin.CreateQueueOptions{Properties: &admin.QueueProperties{LockDuration: &lock, MaxDeliveryCount: &max}}); err != nil {
+			if isConflict(err) {
+				return nil
+			}
+			if isDenied(err) {
+				return t.unauthorized(queue, "create", err)
+			}
+			return err
+		}
+		t.log.Info("Topology created", "queue", queue)
+		return nil
+	}
+	probe, err := t.client.NewReceiverForQueue(queue, nil)
+	if err != nil {
+		return err
+	}
+	defer probe.Close(context.WithoutCancel(c))
+	if _, err := probe.PeekMessages(c, 1, nil); err != nil {
+		switch {
+		case isNotFound(err):
+			return polytransit.NewResourceMissingError(queue, fmt.Sprintf("The Service Bus queue '%s' does not exist. Create it, or set ProvisioningMode to CreateIfMissing.", queue), err)
+		case isDenied(err):
+			return t.unauthorized(queue, "listen on", err)
+		}
+		return err
+	}
+	return nil
+}
+
 // ---- publishing -------------------------------------------------------------------------------------------------------------
 
-func (t *Transport) sender(topic string) (*azservicebus.Sender, error) {
+func senderKey(entity string, queue bool) string {
+	if queue {
+		return "q:" + entity
+	}
+	return "t:" + entity
+}
+
+func (t *Transport) sender(entity string, queue bool) (*azservicebus.Sender, error) {
+	key := senderKey(entity, queue)
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.client == nil {
 		return nil, fmt.Errorf("%w: the transport is not started (or was stopped)", polytransit.ErrTransportUnavailable)
 	}
-	if s := t.senders[topic]; s != nil {
+	if s := t.senders[key]; s != nil {
 		return s, nil
 	}
-	s, err := t.client.NewSender(topic, nil)
+	s, err := t.client.NewSender(entity, nil)
 	if err != nil {
 		return nil, err
 	}
-	t.senders[topic] = s
+	t.senders[key] = s
 	return s, nil
 }
 
-func (t *Transport) dropSender(topic string) {
+func (t *Transport) dropSender(entity string, queue bool) {
+	key := senderKey(entity, queue)
 	t.mu.Lock()
-	s := t.senders[topic]
-	delete(t.senders, topic)
+	s := t.senders[key]
+	delete(t.senders, key)
 	t.mu.Unlock()
 	if s != nil {
 		c, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -625,8 +700,9 @@ func (t *Transport) dropSender(topic string) {
 	}
 }
 
-// Publish sends the message to its event contract's topic and returns once Service Bus has taken it. Errors wrap the neutral
-// sentinels (polytransit.ClassifyPublishOutcome): a missing topic is *polytransit.ResourceMissingError (not sent), a timeout is
+// Publish sends an event to its contract's topic, or a command (msg.Endpoint set) to the queue of that endpoint, and returns once
+// Service Bus has taken it. Errors wrap the neutral sentinels (polytransit.ClassifyPublishOutcome): a missing topic is
+// *polytransit.ResourceMissingError (not sent), a missing command queue *polytransit.EndpointNotFoundError (unroutable), a timeout
 // ErrPublishOutcomeUnknown.
 func (t *Transport) Publish(ctx context.Context, msg polytransit.OutboundMessage) error {
 	err := t.publish(ctx, msg)
@@ -639,17 +715,21 @@ func (t *Transport) Publish(ctx context.Context, msg polytransit.OutboundMessage
 }
 
 func (t *Transport) publish(ctx context.Context, msg polytransit.OutboundMessage) error {
-	if msg.Endpoint != "" {
-		return &polytransit.UnsupportedCapabilityError{Provider: Provider, Capability: polytransit.CapCommands, Detail: "Commands over Azure Service Bus are a separate story (PT-937)."}
-	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	topic, err := TopicFor(msg.Contract.Name)
+	isCommand := msg.Endpoint != ""
+	var topic string
+	var err error
+	if isCommand {
+		topic, err = CommandQueueFor(msg.Endpoint, msg.Contract.Name)
+	} else {
+		topic, err = TopicFor(msg.Contract.Name)
+	}
 	if err != nil { // it can never be sent: refused at once, not retried as if a resource were missing
 		return fmt.Errorf("%w: %v", polytransit.ErrPublishRejected, err)
 	}
-	s, err := t.sender(topic)
+	s, err := t.sender(topic, isCommand)
 	if err != nil {
 		return err
 	}
@@ -668,21 +748,26 @@ func (t *Transport) publish(ctx context.Context, msg polytransit.OutboundMessage
 	c, cancel := t.opCtx(ctx)
 	defer cancel()
 	if err := s.SendMessage(c, m, nil); err != nil {
-		return t.classifySend(ctx, topic, err)
+		return t.classifySend(ctx, topic, msg.Endpoint, err)
 	}
 	t.sendProblem.Store(0)
 	t.count(func(s *Stats) { s.Published++ })
 	return nil
 }
 
-func (t *Transport) classifySend(ctx context.Context, topic string, err error) error {
+// classifySend maps a failed send to the neutral outcomes; endpoint is set for a command (and topic is then its queue).
+func (t *Transport) classifySend(ctx context.Context, topic, endpoint string, err error) error {
 	if ctx.Err() != nil { // the caller's own cancellation is not a neutral outcome
 		return ctx.Err()
 	}
 	text := strings.ToLower(err.Error())
 	switch {
 	case isNotFound(err):
-		t.dropSender(topic) // so a topic created later is found
+		t.dropSender(topic, endpoint != "") // so a topic or queue created later is found
+		if endpoint != "" {
+			// A command to a queue that does not exist: reported, never dropped, never sent as an event, and never created (a typo is an error).
+			return &polytransit.EndpointNotFoundError{Endpoint: endpoint, Message: fmt.Sprintf("Service Bus has no queue '%s': the endpoint '%s' does not exist for this contract (no worker of it has provisioned it), so the command was not sent.", topic, endpoint)}
+		}
 		return polytransit.NewResourceMissingError(topic, fmt.Sprintf("The Service Bus topic '%s' does not exist. Create it, or set ProvisioningMode to CreateIfMissing.", topic), err)
 	case isDenied(err):
 		return fmt.Errorf("%w: not authorized to send to '%s': %v", polytransit.ErrPublishRejected, topic, err)
@@ -713,7 +798,17 @@ type loop struct {
 	stop   chan struct{} // closed by stopReceiving
 }
 
-func (l *loop) label() string { return l.topic + "/" + l.sub }
+func loopLabel(topic, sub string) string {
+	if sub == "" {
+		return topic
+	}
+	return topic + "/" + sub
+}
+
+func (l *loop) label() string { return loopLabel(l.topic, l.sub) }
+
+// isEvent: an event consumer reads a subscription; a command consumer reads the queue of its endpoint.
+func (l *loop) isEvent() bool { return l.sub != "" }
 
 func (l *loop) stopReceiving() {
 	l.mu.Lock()
@@ -829,7 +924,7 @@ func (l *loop) onMessage(run context.Context, m *azservicebus.ReceivedMessage) {
 	// A redelivery copy addressed to another application (the subscription rule normally keeps these out): not ours, drop our copy.
 	target := headers[TargetApplicationProperty]
 	delete(headers, TargetApplicationProperty) // routing only: never shown to the handler
-	if target != "" && target != t.app {
+	if l.isEvent() && target != "" && target != t.app {
 		if err := l.settleCtx(func(c context.Context) error { return l.receiver.CompleteMessage(c, m, nil) }); err != nil {
 			l.failed(m, err)
 		}
@@ -1008,7 +1103,8 @@ func (l *loop) deadLetter(m *azservicebus.ReceivedMessage, reason, description s
 	})
 }
 
-// redeliver sends a copy of the delivery, addressed to this application's subscription only, becoming visible after delay.
+// redeliver sends a copy of the delivery, becoming visible after delay: an event copy to the topic, addressed to this application's
+// subscription only (x-target-application), a command copy back onto the endpoint's own queue (no routing property).
 func (l *loop) redeliver(orig *azservicebus.ReceivedMessage, headers, extra map[string]string, delay time.Duration) error {
 	props := make(map[string]any, len(headers)+len(extra)+1)
 	for k, v := range headers {
@@ -1017,7 +1113,9 @@ func (l *loop) redeliver(orig *azservicebus.ReceivedMessage, headers, extra map[
 	for k, v := range extra {
 		props[k] = v
 	}
-	props[TargetApplicationProperty] = l.t.app
+	if l.isEvent() { // a command goes back onto its own queue, which belongs to one endpoint already
+		props[TargetApplicationProperty] = l.t.app
+	}
 	// A fresh broker message id: a topic with duplicate detection would drop a copy that reused the original's. The PolyTransit id stays in x-message-id.
 	var raw [16]byte
 	_, _ = rand.Read(raw[:])
@@ -1027,7 +1125,7 @@ func (l *loop) redeliver(orig *azservicebus.ReceivedMessage, headers, extra map[
 		ttl := max(time.Until(*orig.ExpiresAt), time.Millisecond)
 		cp.TimeToLive = &ttl
 	}
-	s, err := l.t.sender(l.topic)
+	s, err := l.t.sender(l.topic, !l.isEvent())
 	if err != nil {
 		return err
 	}

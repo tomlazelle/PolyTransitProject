@@ -1,8 +1,8 @@
 # Azure Service Bus transport (Go)
 
-Contract-governed **events** over Azure Service Bus topics and subscriptions for the Go SDK (PT-936). It uses the same entity names, message properties and settlement behaviour as the
+Contract-governed **events** over Azure Service Bus topics and subscriptions (PT-936) and point-to-point **commands** over queues (PT-937) for the Go SDK. It uses the same entity names, message properties and settlement behaviour as the
 .NET adapter ([Azure Service Bus (.NET)](azure-service-bus.md), [ADR 016](adr/016-azure-service-bus-events.md)) and the [Python](azure-service-bus-python.md) and [TypeScript](azure-service-bus-typescript.md) adapters, so a Go producer and a .NET, Python or
-TypeScript consumer (or the reverse) exchange real Service Bus messages. **Point-to-point commands (PT-937), request/response, registry notifications and native scheduling are not supported** here and fail
+TypeScript consumer (or the reverse) exchange real Service Bus messages. **Request/response, registry notifications and native scheduling are not supported** here and fail
 explicitly (`*polytransit.UnsupportedCapabilityError`); the full failure and recovery behaviour and the outbox through this adapter are a separate story (PT-938).
 
 The adapter is **its own Go module**, `github.com/tomlazelle/PolyTransitProject/go/azureservicebus` (directory `go/azureservicebus`), so a RabbitMQ-only application's `go.mod` never lists an Azure SDK:
@@ -49,12 +49,22 @@ The module's `go.mod` carries a `replace` directive to the checkout (`../`) whil
 
 `azureservicebus.New` returns an error for an application name that can never be a subscription, and a publish of a contract that can never be a topic is *rejected* (`polytransit.ErrPublishRejected`) before anything is sent; it is not a missing resource.
 
+## Commands (point-to-point)
+
+`m.Sends("orders.cancel-order:1.0")` then `m.Send(ctx, "orders.cancel-order", "billing", payload)` sends a command to the endpoint `billing`; `m.Handles(...)` in the `billing` application consumes it.
+
+* **One queue per endpoint and contract**: `<endpoint>/<contract>._command` (the .NET name; `/` cannot occur in an endpoint, so two pairs never share a queue). Workers of the endpoint compete on it: each command goes to exactly one worker and is never delivered to event subscribers, even if an event topic of the same contract name exists. The consumer name the inbox keys on is `<application>.<contract>._command`.
+* **A missing queue is `*polytransit.EndpointNotFoundError`** (unroutable; `errors.Is(err, polytransit.ErrEndpointNotFound)`): the command was not sent, and **a sender never creates a queue** (a typo is an error, and it is never degraded to an event). The receiving application provisions its queue: `CreateIfMissing` creates it (Manage rights), `VerifyExisting` fails the handler's startup with a `*polytransit.ResourceMissingError` naming the queue. An existing queue is never altered.
+* **Accepted is not handled.** `Send` returns when Service Bus has taken the command (the message id is returned); whether and when a worker handled it is the receiver's business. Delivery is **at-least-once**: a command may be delivered again (a lost lock, a sender that retried after an unknown outcome, the same id), so a handler must tolerate it; the [inbox](idempotency.md) runs it once per message id.
+* **Settlement** is the event one without the routing property: `retry` and `defer` send a copy back onto the same queue, a handler that keeps failing is dead-lettered on the queue's dead-letter sub-queue with reason `fault`.
+* Permissions: a sender needs **Send** on the queue, a handler **Listen** (and **Manage** only to create it).
+
 ## Provisioning and permissions
 
 | Mode | Behaviour | Needs |
 | --- | --- | --- |
-| `polytransit.VerifyExisting` (default) | creates nothing; a consumer fails at start naming a missing subscription (`*polytransit.ResourceMissingError`; an authorization failure is `polytransit.ErrPublishRejected`, not a missing resource), and a publisher a missing topic (checked at start through the management API when it is enabled and the identity has Manage rights; a Send-only identity skips the check with a warning, and the first publish reports a missing topic) | **Send** on the topics, **Listen** on the application's subscriptions (*Azure Service Bus Data Sender* and *Receiver*); **Manage** only for the topic check |
-| `polytransit.CreateIfMissing` | creates missing topics and subscriptions (the `polytransit-target` rule replaces the default match-everything rule; a subscription whose rule could not be created is deleted again), never alters existing ones | **Manage** on the namespace |
+| `polytransit.VerifyExisting` (default) | creates nothing; a consumer fails at start naming a missing subscription or command queue (`*polytransit.ResourceMissingError`; an authorization failure is `polytransit.ErrPublishRejected`, not a missing resource), and a publisher a missing topic (checked at start through the management API when it is enabled and the identity has Manage rights; a Send-only identity skips the check with a warning, and the first publish reports a missing topic) | **Send** on the topics, **Listen** on the application's subscriptions (*Azure Service Bus Data Sender* and *Receiver*); **Manage** only for the topic check |
+| `polytransit.CreateIfMissing` | creates missing topics, subscriptions and command queues (the `polytransit-target` rule replaces the default match-everything rule; a subscription whose rule could not be created is deleted again), never alters existing ones | **Manage** on the namespace |
 
 `CreateIfMissing` requires the management API. **The development emulator has no management API:** set `DisableManagementAPI: true` and use `VerifyExisting` there (the adapter then does not claim `CapCreatesResources`). Create the entities in your infrastructure code; for each subscription add the **target rule** (and remove the default rule):
 
@@ -104,11 +114,11 @@ SQL filter  [x-target-application] IS NULL OR [x-target-application] = '<applica
 `go/azureservicebus/transport_test.go`. The first group needs no broker. The rest run against the Service Bus **emulator** (`docker compose -f docker-compose.servicebus.yml up -d --wait`, `POLYTRANSIT_ASB_CONNECTION_STRING`;
 the entities come from `conformance/servicebus/emulator-config.json`, so the adapter runs `VerifyExisting` without the management API, how a namespace managed by infrastructure code is used): fan-out of one copy per subscribed application with the envelope intact,
 competing workers, the wire format read and written like the .NET adapter, a delivery that is not an envelope dead-lettered, a missing subscription and a missing topic, retry then success, dead-lettering with the fault reason for that application only,
-and a graceful and an interrupted stop. The tests use each emulator topic once, so start a fresh emulator for each run (`docker compose down -v`). `TestRealNamespaceCreateIfMissingRoundTrip` runs only with
+and a graceful and an interrupted stop; for commands (queues `azapp1/conf.cmd0..7`): one worker of the endpoint per command with the identity kept and the send accepted before it is handled, a missing endpoint, a handler's startup on a missing queue, the .NET wire format, an inbox duplicate, and retry on the queue then dead-letter. The tests use each emulator topic once, so start a fresh emulator for each run (`docker compose down -v`). `TestRealNamespaceCreateIfMissingRoundTrip` runs only with
 `POLYTRANSIT_ASB_REAL_CONNECTION_STRING` (a disposable Standard-tier namespace with Manage rights; [live cloud](live-cloud.md)); **no real-cloud run is recorded**. CI job `go-azure-servicebus`.
 
 ## Limits
 
-* Events only; commands (PT-937), request/response, notifications, native scheduling and FIFO are not supported. The Go core has no replay tool for Azure: replay a dead-lettered message with the [operator recipe](transports.md#message-identity-and-replay).
+* Events and commands only; request/response, notifications, native scheduling and FIFO are not supported. The Go core has no replay tool for Azure: replay a dead-lettered message with the [operator recipe](transports.md#message-identity-and-replay).
 * No outbox through this adapter yet, and the .NET standalone dispatcher is not run against it (PT-938).
 * Ordering is not guaranteed and delivery is at-least-once: use the [inbox](idempotency.md).
