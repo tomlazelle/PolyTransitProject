@@ -64,3 +64,8 @@ Status: alpha. Node 20+, ESM only.
 subscriptions and point-to-point commands over queues (`<endpoint>/<contract>._command`) with the .NET adapter's entity names and wire format, `verify-existing` or `create-if-missing` provisioning, and the neutral publish outcomes. Request/response and notifications are not supported
 and fail explicitly. See [`docs/azure-service-bus-typescript.md`](../docs/azure-service-bus-typescript.md).
 
+## AWS SNS/SQS (optional, events)
+
+`npm install @aws-sdk/client-sns @aws-sdk/client-sqs @aws-sdk/client-sts`, then `new Messaging({ applicationName, transport: new AwsSnsSqsTransport(app, { region }) })` from `polytransit/aws-sns-sqs`: events over SNS topics fanned out to SQS
+queues with the .NET adapter's names and wire format, `verify-existing` or `create-if-missing` provisioning, and the neutral publish outcomes. Commands, request/response and notifications are not supported and fail
+explicitly. See [`docs/aws-sns-sqs-typescript.md`](../docs/aws-sns-sqs-typescript.md).

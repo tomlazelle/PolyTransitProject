@@ -1,0 +1,661 @@
+// PT-943: the AWS SNS/SQS Standard event transport (docs/aws-sns-sqs-typescript.md).
+// The first group needs no broker. The rest run against **LocalStack** (`docker run -p 4566:4566 -e SERVICES=sns,sqs,sts localstack/localstack:4.4`; set
+// POLYTRANSIT_AWS_ENDPOINT_URL=http://localhost:4566): the last release that starts without an account token is pinned, exactly as the .NET and Python suites do. LocalStack has a management
+// API, so the suite exercises create-if-missing and also verify-existing against resources it provisioned itself.
+// The real-AWS test runs only with POLYTRANSIT_AWS_REAL=1 (a disposable account, the default credential chain, AWS_REGION; docs/live-cloud.md).
+import { randomUUID } from "node:crypto";
+import {
+  CreateTopicCommand, GetSubscriptionAttributesCommand, ListSubscriptionsByTopicCommand, ListTopicsCommand, PublishCommand, SNSClient, SubscribeCommand, DeleteTopicCommand,
+} from "@aws-sdk/client-sns";
+import {
+  CreateQueueCommand, DeleteMessageCommand, DeleteQueueCommand, GetQueueAttributesCommand, GetQueueUrlCommand, ReceiveMessageCommand, SendMessageCommand, SQSClient, type Message,
+} from "@aws-sdk/client-sqs";
+import { describe, expect, it } from "vitest";
+import {
+  ContractIdentity, ContractValidationError, Messaging, PublishOutcomeUnknownError, PublishRejectedError, SchemaValidator, StartupError, TransportCapabilities, TransportProvisioningMode,
+  TransportResourceMissingError, TransportUnavailableError, UnsupportedTransportCapabilityError, classifyPublishOutcome,
+  type InboundResult, type InboundTransportMessage, type MessageContext, type OutboundTransportMessage,
+} from "../src/index.js";
+import { RetrySchedule } from "../src/retry.js";
+import {
+  AwsSnsSqsTransport, HEADERS_ATTRIBUTE, PARKED_REASON_ATTRIBUTE, escape, parkingQueueFor, queueFor, topicFor, type AwsSnsSqsOptions,
+} from "../src/aws-sns-sqs.js";
+
+const ENDPOINT = process.env.POLYTRANSIT_AWS_ENDPOINT_URL;
+const REAL = process.env.POLYTRANSIT_AWS_REAL;
+const localstack = ENDPOINT ? describe : describe.skip;
+const real = REAL ? describe : describe.skip;
+
+const SCHEMA = { $schema: "https://json-schema.org/draft/2020-12/schema", type: "object", required: ["text"], properties: { text: { type: "string" } }, additionalProperties: false };
+const CREDENTIALS = { accessKeyId: "test", secretAccessKey: "test" };
+/** A contract name unique to one test (letters only: a contract's segments must not be digits-only). */
+const unique = () => "conf." + [...randomUUID().replaceAll("-", "").slice(0, 10)].map((c) => String.fromCharCode(97 + Number.parseInt(c, 16))).join("");
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+async function until(predicate: () => boolean, timeoutMs = 30_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!predicate()) {
+    if (Date.now() > deadline) throw new Error("timed out waiting");
+    await wait(100);
+  }
+}
+
+const options = (extra: Partial<AwsSnsSqsOptions> = {}): AwsSnsSqsOptions => ({
+  region: "us-east-1", serviceUrl: ENDPOINT, provisioningMode: TransportProvisioningMode.CreateIfMissing, waitTimeSeconds: 1, visibilityTimeoutSeconds: 5, operationTimeoutMs: 10_000,
+  maxRetries: 1, credentials: CREDENTIALS, logger: process.env.TS_DEBUG ? console : undefined, ...extra,
+});
+
+function bus(app: string, topic: string, handler?: (ctx: MessageContext) => void | Promise<void>, o: { validate?: boolean; publish?: boolean; attempts?: number; transport?: Partial<AwsSnsSqsOptions> } = {}): Messaging {
+  const m = new Messaging({
+    applicationName: app, transport: new AwsSnsSqsTransport(app, options(o.transport)), retryInitialDelayMs: 0, retryJitter: false, maxConsumerAttempts: o.attempts ?? 5, shutdownTimeoutMs: 5000,
+    logger: process.env.TS_DEBUG ? console : undefined,
+  } as any);
+  if (o.publish !== false) m.publishes(`${topic}:1.0`, { validate: o.validate ?? false });
+  if (handler) m.consumes(`${topic}:1.0`, handler, { validate: o.validate ?? false });
+  if (o.validate) (m as any).store.add({ identity: ContractIdentity.parse(`${topic}:1.0`), hash: "sha256:x", validator: new SchemaValidator(SCHEMA) });   // no registry needed
+  return m;
+}
+
+/** Start `m`, expect the failure, and release the transport the failed start left open. */
+async function failsToStart(m: Messaging): Promise<any> {
+  try {
+    return await m.start().then(() => undefined, (e) => e);
+  } finally {
+    await m.stop();
+  }
+}
+
+/** A plain SQS/SNS client of the test, independent of the transport under test. */
+class Raw {
+  readonly sqs = new SQSClient({ region: "us-east-1", endpoint: ENDPOINT, credentials: CREDENTIALS });
+  readonly sns = new SNSClient({ region: "us-east-1", endpoint: ENDPOINT, credentials: CREDENTIALS });
+  async url(queue: string): Promise<string> { return (await this.sqs.send(new GetQueueUrlCommand({ QueueName: queue }))).QueueUrl!; }
+  async take(queue: string, wait = 5, count = 10): Promise<Message[]> {
+    const url = await this.url(queue);
+    const out = (await this.sqs.send(new ReceiveMessageCommand({ QueueUrl: url, MaxNumberOfMessages: count, WaitTimeSeconds: wait, MessageAttributeNames: ["All"], VisibilityTimeout: 0 }))).Messages ?? [];
+    for (const m of out) await this.sqs.send(new DeleteMessageCommand({ QueueUrl: url, ReceiptHandle: m.ReceiptHandle! }));
+    return out;
+  }
+  close() { this.sqs.destroy(); this.sns.destroy(); }
+}
+async function withRaw<T>(work: (raw: Raw) => Promise<T>): Promise<T> {
+  const raw = new Raw();
+  try { return await work(raw); } finally { raw.close(); }
+}
+
+class Script {
+  seen: InboundTransportMessage[] = [];
+  constructor(private readonly decide: (m: InboundTransportMessage) => InboundResult) {}
+  async handle(message: InboundTransportMessage): Promise<InboundResult> {
+    this.seen.push(message);
+    return this.decide(message);
+  }
+}
+
+const awsError = (name: string, status = 400) => Object.assign(new Error(name), { name, $metadata: { httpStatusCode: status }, $fault: status >= 500 ? "server" : "client" });
+
+// -- no broker needed --------------------------------------------------------------------------------------------------
+describe("the AWS SNS/SQS transport: no broker needed", () => {
+  it("names entities like the .NET adapter", () => {
+    expect(escape("orders.order_submitted/x")).toBe("orders_porder_usubmitted_sx");
+    expect(topicFor("pt-", "orders.order-submitted")).toBe("pt-orders_porder-submitted");
+    expect(queueFor("pt-", "billing", "orders.order-submitted")).toBe("pt-billing__orders_porder-submitted");
+    expect(parkingQueueFor("pt-billing__orders_porder-submitted")).toBe("pt-billing__orders_porder-submitted__dlq");
+    expect(topicFor("", "a.b")).toBe("a_pb");
+  });
+
+  it("escapes injectively", () => {
+    const names = ["a.b", "a_b", "a_pb", "a/b", "a_sb", "a__b", "a.b.c", "a_p.b"];
+    expect(new Set(names.map(escape)).size).toBe(names.length);
+    expect(["a__b", "_", "__", "a_.b"].map(escape).join("")).not.toContain("__");   // the queue separator cannot occur inside an escaped part
+  });
+
+  it.each([() => topicFor("pt-", "a b"), () => topicFor("pt-", "x".repeat(300)), () => queueFor("pt-", "x".repeat(40), "y".repeat(40)), () => queueFor("pt-", "billing", "has space")])(
+    "refuses a name that can never be an AWS name (%#)", (call) => { expect(call).toThrow(/cannot be/); });
+
+  it.each<[Partial<AwsSnsSqsOptions>, RegExp]>([
+    [{ namePrefix: "a b" }, /namePrefix/], [{ namePrefix: "a__" }, /namePrefix/], [{ region: " " }, /region/], [{ maxConcurrentCalls: 0 }, /maxConcurrentCalls/],
+    [{ waitTimeSeconds: 21 }, /waitTimeSeconds/], [{ visibilityTimeoutSeconds: 0 }, /visibilityTimeoutSeconds/], [{ maxVisibilityExtensionSeconds: -1 }, /maxVisibilityExtensionSeconds/],
+    [{ maxReceiveCount: 0 }, /maxReceiveCount/], [{ messageRetentionSeconds: 10 }, /messageRetentionSeconds/], [{ operationTimeoutMs: 0 }, /operationTimeoutMs/], [{ maxRetries: -1 }, /maxRetries/],
+  ])("refuses options that cannot work before any connection: %j", (o, message) => {
+    expect(() => new AwsSnsSqsTransport("app", o)).toThrow(message);
+  });
+
+  it("creates nothing by default and declares exactly what it supports", () => {
+    const t = new AwsSnsSqsTransport("app");
+    expect(t.provider).toBe("aws-sns-sqs");
+    for (const c of ["Events", "Consuming", "EventRouteProvisioning", "CreatesResources", "PreprovisionedResources"] as const) expect(t.capabilities & TransportCapabilities[c]).toBe(TransportCapabilities[c]);
+    for (const c of ["Commands", "RequestReply", "Notifications", "DelayedDelivery"] as const) expect(t.capabilities & TransportCapabilities[c]).toBe(0);
+    const m = new Messaging({ applicationName: "app", transport: t });
+    expect(() => m.sends("scratch.do:1.0", { validate: false })).toThrow(UnsupportedTransportCapabilityError);
+    expect(() => m.requests("a.ask:1.0", "a.answer:1.0", { validate: false })).toThrow(UnsupportedTransportCapabilityError);
+  });
+
+  it("keys the inbox on <application>.<contract> and refuses a command consumer name", () => {
+    const t = new AwsSnsSqsTransport("billing");
+    expect(t.consumerName(ContractIdentity.parse("orders.order-submitted:1.0"), false)).toBe("billing.orders.order-submitted");
+    expect(() => t.consumerName(ContractIdentity.parse("orders.cancel-order:1.0"), true)).toThrow(UnsupportedTransportCapabilityError);
+  });
+
+  const message = (name: string, extra: Partial<OutboundTransportMessage> = {}): OutboundTransportMessage =>
+    ({ contract: ContractIdentity.parse(`${name}:1.0`), body: Buffer.from("{}"), headers: { "x-message-id": randomUUID() }, ...extra });
+  const withSns = (send: (cmd: any) => Promise<unknown>) => {
+    const t = new AwsSnsSqsTransport("app", { accountId: "123456789012" });
+    (t as any).sns = { send };
+    (t as any).started = true;
+    return t;
+  };
+
+  it.each<[Error, string, new (...a: any[]) => Error]>([
+    [awsError("NotFound", 404), "not-sent", TransportResourceMissingError],
+    [awsError("AuthorizationError", 403), "rejected", PublishRejectedError],
+    [awsError("AccessDenied", 403), "rejected", PublishRejectedError],
+    [awsError("InvalidParameter"), "rejected", PublishRejectedError],
+    [awsError("KMSDisabled"), "rejected", PublishRejectedError],
+    [awsError("Throttling", 429), "not-sent", TransportUnavailableError],
+    [awsError("ExpiredToken"), "not-sent", TransportUnavailableError],
+    [awsError("RequestTimeout", 408), "not-sent", TransportUnavailableError],
+    [awsError("InternalError", 500), "unknown", PublishOutcomeUnknownError],
+    [Object.assign(new Error("read timed out"), { name: "TimeoutError" }), "unknown", PublishOutcomeUnknownError],
+    [Object.assign(new Error("refused"), { code: "ECONNREFUSED" }), "unknown", PublishOutcomeUnknownError],
+  ])("maps the AWS failure %s to the neutral publish outcome %s", async (failure, outcome, kind) => {
+    const t = withSns(async () => { throw failure; });
+    const error = await t.publish(message("a.b")).catch((e) => e);
+    expect(error).toBeInstanceOf(kind);
+    expect(classifyPublishOutcome(error)).toBe(outcome);
+    expect(t.stats.publishFailed).toEqual({ [outcome]: 1 });
+    expect(!t.isReady).toBe(outcome === "unknown");   // an unknown outcome is a connection problem: not ready for the problem window
+  });
+
+  it("rejects a name that can never be a topic, not retried as a missing resource", async () => {
+    const t = withSns(async () => ({}));
+    const error = await t.publish(message(`${"a.".repeat(140)}a`)).catch((e) => e);
+    expect(error).toBeInstanceOf(PublishRejectedError);
+    expect(error.message).toMatch(/cannot be/);
+  });
+
+  it("reports a failure to resolve the topic ARN as not sent: nothing was sent", async () => {
+    const t = new AwsSnsSqsTransport("app");   // no account id: the first publish asks STS
+    (t as any).sns = { send: async () => { throw new Error("must not be called"); } };
+    (t as any).sts = { send: async () => { throw Object.assign(new Error("timed out"), { name: "TimeoutError" }); } };
+    (t as any).started = true;
+    const error = await t.publish(message("a.b")).catch((e) => e);
+    expect(error).toBeInstanceOf(TransportUnavailableError);
+    expect(classifyPublishOutcome(error)).toBe("not-sent");
+    expect(t.isReady).toBe(true);   // no connection problem was recorded for a send that never happened
+  });
+
+  it("carries the body and every header in one message attribute", async () => {
+    const sent: any[] = [];
+    const t = withSns(async (cmd) => { sent.push(cmd.input); return { MessageId: "sns-1" }; });
+    const headers = { "x-message-id": randomUUID(), "x-correlation-id": "c-1", "x-source": "app" };
+    await t.publish(message("orders.placed", { body: Buffer.from('{"payload":1}'), headers }));
+    expect(sent).toHaveLength(1);
+    expect(sent[0].TopicArn).toBe("arn:aws:sns:us-east-1:123456789012:pt-orders_pplaced");
+    expect(sent[0].Message).toBe('{"payload":1}');
+    expect(sent[0].MessageAttributes).toEqual({ [HEADERS_ATTRIBUTE]: { DataType: "String", StringValue: JSON.stringify(headers) } });
+    expect(t.stats.published).toBe(1);
+  });
+
+  it("refuses a command and never sends it as an event", async () => {
+    const t = withSns(async () => ({}));
+    await expect(t.publish(message("a.b", { endpoint: "billing" }))).rejects.toBeInstanceOf(UnsupportedTransportCapabilityError);
+  });
+
+  it("publishing before start is not sent", async () => {
+    const t = new AwsSnsSqsTransport("app");
+    const error = await t.publish(message("a.b")).catch((e) => e);
+    expect(error).toBeInstanceOf(TransportUnavailableError);
+    expect(t.isReady).toBe(false);
+  });
+
+  it("an unreachable endpoint fails a publisher startup with a transient cause", async () => {
+    const t = new AwsSnsSqsTransport("app", { serviceUrl: "http://127.0.0.1:1", accountId: "123456789012", maxRetries: 0, operationTimeoutMs: 3000, credentials: CREDENTIALS });
+    const m = new Messaging({ applicationName: "app", transport: t, startupRetryTimeoutMs: 0 } as any);
+    m.publishes("a.b:1.0", { validate: false });
+    const error = await m.start().then(() => undefined, (e) => e);
+    expect(error).toBeInstanceOf(StartupError);
+    expect(error.transient).toBe(true);
+    expect(t.isReady).toBe(false);
+  }, 30_000);
+
+  it("an unreachable endpoint fails a consumer startup with a transient cause the runtime retries", async () => {
+    const t = new AwsSnsSqsTransport("app", { serviceUrl: "http://127.0.0.1:1", accountId: "123456789012", maxRetries: 0, operationTimeoutMs: 3000, credentials: CREDENTIALS });
+    const m = new Messaging({ applicationName: "app", transport: t, startupRetryTimeoutMs: 0 } as any);
+    m.consumes("a.b:1.0", () => {}, { validate: false });
+    const error = await m.start().then(() => undefined, (e) => e);
+    expect(error).toBeInstanceOf(StartupError);
+    expect(error.transient).toBe(true);
+    expect(t.isReady).toBe(false);
+    expect((t as any).sqs).toBeUndefined();   // the failed start released its clients
+  }, 30_000);
+
+  it("a foreign header attribute without text does not stop a message being parked", async () => {
+    const sent: any[] = [];
+    const t = new AwsSnsSqsTransport("app");
+    (t as any).sqs = { send: async (cmd: any) => { sent.push(cmd.input); return {}; } };
+    const original: Message = { Body: "x", ReceiptHandle: "r", MessageAttributes: { [HEADERS_ATTRIBUTE]: { DataType: "Binary", BinaryValue: Buffer.from("x") } } };
+    await (t as any).park("q-url", "dlq-url", original, {}, "unrecognized", "");
+    const park = sent.find((i) => i.QueueUrl === "dlq-url");
+    expect(park.MessageAttributes[HEADERS_ATTRIBUTE]).toBeUndefined();
+    expect(park.MessageAttributes["polytransit-parked-detail"].StringValue).toBe("(no detail)");
+  });
+});
+
+// -- against LocalStack ------------------------------------------------------------------------------------------------
+localstack("the AWS SNS/SQS transport against LocalStack", () => {
+  it("gives every subscribed application one copy with the envelope intact", async () => {
+    const topic = unique();
+    const got: Record<string, MessageContext[]> = { "app-a": [], "app-b": [], "app-c": [] };
+    const consumers = Object.keys(got).map((app) => bus(app, topic, (ctx) => void got[app]!.push(ctx), { publish: false }));
+    const producer = bus("producer", topic);
+    for (const m of [...consumers, producer]) await m.start();
+    try {
+      await producer.publish(topic, { text: "hello" }, { correlationId: "corr-1" });
+      await until(() => Object.values(got).every((v) => v.length === 1));
+      await wait(2000);   // nobody gets a second copy
+    } finally {
+      for (const m of [producer, ...consumers]) await m.stop();
+    }
+    const contexts = Object.values(got).map((v) => v[0]!);
+    expect(Object.values(got).every((v) => v.length === 1)).toBe(true);
+    expect(new Set(contexts.map((c) => c.messageId)).size).toBe(1);   // one message, the same id everywhere
+    for (const c of contexts) {
+      expect(c.payload).toEqual({ text: "hello" });
+      expect(c.correlationId).toBe("corr-1");
+      expect(c.contract.toString()).toBe(`${topic}:1.0`);
+      expect(c.source).toBe("producer");
+    }
+  }, 60_000);
+
+  it("shares the work among the workers of one application", async () => {
+    const topic = unique();
+    const got: [number, string][] = [];
+    const worker = (n: number) => async (ctx: MessageContext) => { await wait(200); got.push([n, ctx.payload.text]); };
+    const workers = [1, 2, 3].map((n) => bus("app-a", topic, worker(n), { publish: false }));
+    const producer = bus("producer", topic);
+    for (const m of [...workers, producer]) await m.start();
+    try {
+      for (let i = 0; i < 30; i++) await producer.publish(topic, { text: String(i) });
+      await until(() => got.length >= 30, 60_000);
+      await wait(2000);
+    } finally {
+      for (const m of [producer, ...workers]) await m.stop();
+    }
+    expect(got.map(([, t]) => t).sort()).toEqual(Array.from({ length: 30 }, (_, i) => String(i)).sort());   // every message once: no duplicates, none lost
+    expect(new Set(got.map(([n]) => n)).size).toBeGreaterThan(1);
+  }, 120_000);
+
+  it("writes and reads the wire format of the .NET adapter", async () => {
+    const topic = unique();
+    const got: MessageContext[] = [];
+    const consumer = bus("app-a", topic, (ctx) => void got.push(ctx), { publish: false });
+    const observer = bus("app-b", topic, () => {}, { publish: false });   // a second application's queue, read raw below (its poller is stopped first)
+    const producer = bus("producer", topic);
+    await consumer.start();
+    await observer.start();
+    await (observer.messageTransport as AwsSnsSqsTransport).stopConsuming();
+    await producer.start();
+    try {
+      await producer.publish(topic, { text: "from typescript" }, { correlationId: "c-9" });
+      await until(() => got.length === 1);
+      await withRaw(async (raw) => {
+        // What a raw receiver of another SDK sees on a second queue: the body is the canonical envelope, every header is in one message attribute.
+        const [message] = await raw.take(queueFor("pt-", "app-b", topic));
+        const headers = JSON.parse(message!.MessageAttributes![HEADERS_ATTRIBUTE]!.StringValue!);
+        expect(headers["x-message-id"]).toBe(got[0]!.messageId);
+        expect(headers["x-message-type"]).toBe(topic);
+        expect(headers["x-contract-version"]).toBe("1.0");
+        expect(headers["x-source"]).toBe("producer");
+        expect(headers["x-correlation-id"]).toBe("c-9");
+        expect(JSON.parse(message!.Body!).payload).toEqual({ text: "from typescript" });
+
+        // A message written the way the .NET transport writes one (SNS Publish: the body text and the headers attribute) is consumed unchanged.
+        const netId = randomUUID();
+        const envelope = { messageId: netId, messageType: topic, contractVersion: "1.0", timestamp: "2026-01-01T00:00:00.000Z", source: "dotnet-app", correlationId: "net-corr", payload: { text: "from dotnet" } };
+        const netHeaders = { "x-message-id": netId, "x-message-type": topic, "x-contract-version": "1.0", "x-messaging-protocol-version": "1", "x-source": "dotnet-app", "x-correlation-id": "net-corr" };
+        const arn = (await raw.sns.send(new CreateTopicCommand({ Name: topicFor("pt-", topic) }))).TopicArn!;
+        await raw.sns.send(new PublishCommand({ TopicArn: arn, Message: JSON.stringify(envelope), MessageAttributes: { [HEADERS_ATTRIBUTE]: { DataType: "String", StringValue: JSON.stringify(netHeaders) } } }));
+        await until(() => got.length === 2);
+        expect(got[1]!.messageId).toBe(netId);
+        expect(got[1]!.payload).toEqual({ text: "from dotnet" });
+        expect(got[1]!.source).toBe("dotnet-app");
+        expect(got[1]!.correlationId).toBe("net-corr");
+      });
+    } finally {
+      await producer.stop();
+      await observer.stop();
+      await consumer.stop();
+    }
+  }, 60_000);
+
+  it("refuses a payload that breaks the contract before sending, and parks a bad message", async () => {
+    const topic = unique();
+    const got: MessageContext[] = [];
+    const consumer = bus("app-a", topic, (ctx) => void got.push(ctx), { publish: false, validate: true });
+    const producer = bus("producer", topic, undefined, { validate: true });
+    await consumer.start();
+    await producer.start();
+    try {
+      await expect(producer.publish(topic, { unexpected: 1 })).rejects.toBeInstanceOf(ContractValidationError);
+      // A producer that does not validate (or another SDK) sends a message that breaks the schema: the consumer parks it, it never reaches the handler.
+      const lax = bus("lax", topic);
+      await lax.start();
+      try { await lax.publish(topic, { unexpected: 1 }); } finally { await lax.stop(); }
+      await until(() => (consumer.messageTransport as AwsSnsSqsTransport).stats.settled["invalid"] === 1);
+    } finally {
+      await producer.stop();
+      await consumer.stop();
+    }
+    expect(got).toEqual([]);
+    await withRaw(async (raw) => {
+      const [parked] = await raw.take(parkingQueueFor(queueFor("pt-", "app-a", topic)));
+      expect(parked!.MessageAttributes![PARKED_REASON_ATTRIBUTE]!.StringValue).toBe("invalid");
+      expect(parked!.MessageAttributes!["polytransit-parked-detail"]!.StringValue!.toLowerCase()).toContain("validation");
+    });
+  }, 60_000);
+
+  it("parks a message without PolyTransit headers: never handled, never looped", async () => {
+    const topic = unique();
+    const got: MessageContext[] = [];
+    const consumer = bus("app-a", topic, (ctx) => void got.push(ctx), { publish: false });
+    await consumer.start();
+    try {
+      await withRaw(async (raw) => {
+        await raw.sqs.send(new SendMessageCommand({ QueueUrl: await raw.url(queueFor("pt-", "app-a", topic)), MessageBody: "not a polytransit message" }));
+      });
+      await until(() => (consumer.messageTransport as AwsSnsSqsTransport).stats.unrecognized === 1);
+    } finally {
+      await consumer.stop();
+    }
+    expect(got).toEqual([]);
+    await withRaw(async (raw) => {
+      const [parked] = await raw.take(parkingQueueFor(queueFor("pt-", "app-a", topic)));
+      expect(parked!.Body).toBe("not a polytransit message");
+      expect(parked!.MessageAttributes![PARKED_REASON_ATTRIBUTE]!.StringValue).toBe("unrecognized");
+    });
+  }, 60_000);
+
+  const verify = { provisioningMode: TransportProvisioningMode.VerifyExisting };
+
+  it("verify-existing uses what exists and creates nothing", async () => {
+    const topic = unique();
+    const got: string[] = [];
+    const handler = (ctx: MessageContext) => void got.push(ctx.payload.text);
+    const provision = bus("app-a", topic, handler);   // create-if-missing: an administrator's run
+    await provision.start();
+    await provision.stop();
+    const consumer = bus("app-a", topic, handler, { publish: false, transport: verify });
+    const producer = bus("producer", topic, undefined, { transport: verify });
+    await consumer.start();
+    await producer.start();
+    try {
+      await producer.publish(topic, { text: "verified" });
+      await until(() => got.length === 1);
+      expect(got).toEqual(["verified"]);
+    } finally {
+      await producer.stop();
+      await consumer.stop();
+    }
+  }, 60_000);
+
+  it("fails startup naming a missing queue, and creates nothing", async () => {
+    const topic = unique();
+    const consumer = bus("no-such-app", topic, () => {}, { publish: false, transport: verify });
+    const error = await failsToStart(consumer);
+    expect(error).toBeInstanceOf(TransportResourceMissingError);
+    expect(error.message).toContain(queueFor("pt-", "no-such-app", topic));
+    await withRaw(async (raw) => { await expect(raw.url(queueFor("pt-", "no-such-app", topic))).rejects.toThrow(); });
+  }, 30_000);
+
+  it("names a queue that is not subscribed, or not raw, at startup", async () => {
+    const topic = unique();
+    const queue = queueFor("pt-", "app-a", topic);
+    await withRaw(async (raw) => {
+      for (const name of [queue, parkingQueueFor(queue)]) await raw.sqs.send(new CreateQueueCommand({ QueueName: name }));
+      const arn = (await raw.sns.send(new CreateTopicCommand({ Name: topicFor("pt-", topic) }))).TopicArn!;
+      const start = () => failsToStart(bus("app-a", topic, () => {}, { publish: false, transport: verify }));
+      let error = await start();
+      expect(error).toBeInstanceOf(TransportResourceMissingError);
+      expect(error.message).toContain("not subscribed");
+      const url = await raw.url(queue);
+      const queueArn = (await raw.sqs.send(new GetQueueAttributesCommand({ QueueUrl: url, AttributeNames: ["QueueArn"] }))).Attributes!["QueueArn"]!;
+      await raw.sns.send(new SubscribeCommand({ TopicArn: arn, Protocol: "sqs", Endpoint: queueArn }));   // no raw message delivery
+      error = await start();
+      expect(error).toBeInstanceOf(TransportResourceMissingError);
+      expect(error.message).toContain("raw message delivery");
+    });
+  }, 60_000);
+
+  it("reports a missing topic as not sent and never creates it", async () => {
+    const topic = unique();
+    const atStart = await failsToStart(bus("producer", topic, undefined, { transport: verify }));   // verifyTopics: caught when the publisher starts
+    expect(atStart).toBeInstanceOf(TransportResourceMissingError);
+    expect(atStart.message).toContain("does not exist");
+    expect(classifyPublishOutcome(atStart)).toBe("not-sent");
+    const producer = bus("producer", topic, undefined, { transport: { ...verify, verifyTopics: false } });   // not checked at startup: the first publish names it
+    await producer.start();
+    try {
+      const error = await producer.publish(topic, { text: "x" }).catch((e) => e);
+      expect(error).toBeInstanceOf(TransportResourceMissingError);
+      expect(classifyPublishOutcome(error)).toBe("not-sent");
+      expect(error.message).toContain(topicFor("pt-", topic));
+    } finally {
+      await producer.stop();
+    }
+    await withRaw(async (raw) => {
+      const names = (await raw.sns.send(new ListTopicsCommand({}))).Topics?.map((t) => t.TopicArn!) ?? [];
+      expect(names.some((n) => n.endsWith(":" + topicFor("pt-", topic)))).toBe(false);
+    });
+  }, 60_000);
+
+  it("create-if-missing builds the documented topology and leaves an existing queue alone", async () => {
+    const topic = unique();
+    const queue = queueFor("pt-", "app-a", topic);
+    const consumer = bus("app-a", topic, () => {}, { publish: false, transport: { visibilityTimeoutSeconds: 7, maxReceiveCount: 4 } });
+    await consumer.start();
+    await consumer.stop();
+    let url: string;
+    await withRaw(async (raw) => {
+      url = await raw.url(queue);
+      const attrs = (await raw.sqs.send(new GetQueueAttributesCommand({ QueueUrl: url, AttributeNames: ["All"] }))).Attributes!;
+      expect(attrs["VisibilityTimeout"]).toBe("7");
+      const redrive = JSON.parse(attrs["RedrivePolicy"]!);
+      expect(redrive.maxReceiveCount).toBe(4);
+      expect(redrive.deadLetterTargetArn.endsWith(":" + parkingQueueFor(queue))).toBe(true);
+      expect(attrs["Policy"]).toContain("polytransit-sns-to-sqs");
+      const parking = await raw.sqs.send(new GetQueueAttributesCommand({ QueueUrl: await raw.url(parkingQueueFor(queue)), AttributeNames: ["MessageRetentionPeriod"] }));
+      expect(parking.Attributes!["MessageRetentionPeriod"]).toBe("1209600");
+      const topicArn = (await raw.sns.send(new CreateTopicCommand({ Name: topicFor("pt-", topic) }))).TopicArn!;
+      const subscriptions = (await raw.sns.send(new ListSubscriptionsByTopicCommand({ TopicArn: topicArn }))).Subscriptions!;
+      expect(subscriptions.map((s) => s.Endpoint)).toEqual([attrs["QueueArn"]]);
+      expect((await raw.sns.send(new GetSubscriptionAttributesCommand({ SubscriptionArn: subscriptions[0]!.SubscriptionArn! }))).Attributes!["RawMessageDelivery"]).toBe("true");
+    });
+    // A second start with other settings finds everything and alters nothing.
+    const again = bus("app-a", topic, () => {}, { publish: false, transport: { visibilityTimeoutSeconds: 9 } });
+    await again.start();
+    await again.stop();
+    await withRaw(async (raw) => {
+      expect((await raw.sqs.send(new GetQueueAttributesCommand({ QueueUrl: url, AttributeNames: ["VisibilityTimeout"] }))).Attributes!["VisibilityTimeout"]).toBe("7");
+    });
+  }, 60_000);
+
+  it("retries a failing handler with the attempt counted, then succeeds", async () => {
+    const topic = unique();
+    const attempts: string[] = [];
+    const consumer = bus("app-a", topic, (ctx) => {
+      attempts.push(ctx.headers["x-retry-count"] ?? "0");
+      if (attempts.length < 3) throw new Error("boom");
+    }, { publish: false });
+    const producer = bus("producer", topic);
+    await consumer.start();
+    await producer.start();
+    try {
+      await producer.publish(topic, { text: "x" });
+      await until(() => attempts.length === 3);
+      await wait(2000);
+    } finally {
+      await producer.stop();
+      await consumer.stop();
+    }
+    expect(attempts).toEqual(["0", "1", "2"]);
+  }, 60_000);
+
+  it("parks a message that keeps failing with the fault reason, only for that application", async () => {
+    const topic = unique();
+    const seen = { "app-a": 0, "app-b": 0 };
+    const failing = bus("app-a", topic, () => { seen["app-a"]++; throw new Error("always"); }, { publish: false, attempts: 2 });
+    const healthy = bus("app-b", topic, () => { seen["app-b"]++; }, { publish: false });
+    const producer = bus("producer", topic);
+    for (const m of [failing, healthy, producer]) await m.start();
+    try {
+      await producer.publish(topic, { text: "x" });
+      await until(() => seen["app-a"] === 2 && seen["app-b"] >= 1 && (failing.messageTransport as AwsSnsSqsTransport).stats.settled["fault"] === 1);
+      await wait(2000);
+    } finally {
+      for (const m of [producer, healthy, failing]) await m.stop();
+    }
+    expect(seen).toEqual({ "app-a": 2, "app-b": 1 });   // the retry copy went back to the failing application's queue only
+    await withRaw(async (raw) => {
+      const [parked] = await raw.take(parkingQueueFor(queueFor("pt-", "app-a", topic)));
+      expect(parked!.MessageAttributes![PARKED_REASON_ATTRIBUTE]!.StringValue).toBe("fault");
+      const headers = JSON.parse(parked!.MessageAttributes![HEADERS_ATTRIBUTE]!.StringValue!);
+      expect(headers["x-error-consumer"]).toBe("app-a");
+      expect(headers["x-error-timestamp"]).toBeDefined();
+      expect(await raw.take(parkingQueueFor(queueFor("pt-", "app-b", topic)), 1)).toEqual([]);
+    });
+  }, 60_000);
+
+  it("maps every disposition to its SQS operation with no silent loss", async () => {
+    const topic = unique();
+    const handler = new Script((m) => {
+      const kind = JSON.parse(m.body.toString()).payload.text as string;
+      const count = Number(m.headers["x-retry-count"] ?? "0");
+      switch (kind) {
+        case "ack": return { disposition: "ack", errors: [] };
+        case "retry-once": return count === 0 ? { disposition: "retry", reason: "try again", errors: [] } : { disposition: "ack", errors: [] };
+        case "defer-once": return m.headers["x-retry-reason"] === undefined ? { disposition: "defer", reason: "busy", errors: [] } : { disposition: "ack", errors: [] };
+        case "fault": return { disposition: "fault", reason: "gave up", errors: [] };
+        case "invalid": return { disposition: "invalid", reason: "bad shape", errors: [{ path: "$.text", message: "must be shorter" }] };
+        default: return { disposition: "discard", reason: "drop it", errors: [] };
+      }
+    });
+    const identity = ContractIdentity.parse(`${topic}:1.0`);
+    const consumer = new AwsSnsSqsTransport("app-a", options()), producer = new AwsSnsSqsTransport("producer", options());
+    producer.declarePublisher(identity);
+    await consumer.start();
+    await producer.start();
+    await consumer.startConsuming([{ contract: identity, handler, command: false }], { retry: new RetrySchedule(5, 0, 0, 1, false), shutdownTimeoutMs: 5000 });
+    const sent: Record<string, string> = {};
+    let settled: Record<string, number>;
+    try {
+      for (const kind of ["ack", "retry-once", "defer-once", "fault", "invalid", "discard"]) {
+        const id = randomUUID();
+        sent[kind] = id;
+        const envelope = { messageId: id, messageType: topic, contractVersion: "1.0", timestamp: "2026-01-01T00:00:00.000Z", source: "producer", payload: { text: kind } };
+        await producer.publish({
+          contract: identity, body: Buffer.from(JSON.stringify(envelope)),
+          headers: { "x-message-id": id, "x-message-type": topic, "x-contract-version": "1.0", "x-messaging-protocol-version": "1", "x-source": "producer" },
+        });
+      }
+      await until(() => handler.seen.length >= 8 && Object.values(consumer.stats.settled).reduce((a, b) => a + b, 0) >= 8, 60_000);   // 6 first deliveries + the retry copy + the defer copy
+      await wait(3000);   // nothing else arrives: no redelivery of settled messages
+      settled = { ...consumer.stats.settled };
+    } finally {
+      await consumer.stop();
+      await producer.stop();
+    }
+    const byId = new Map<string, InboundTransportMessage[]>();
+    for (const m of handler.seen) byId.set(m.headers["x-message-id"]!, [...(byId.get(m.headers["x-message-id"]!) ?? []), m]);
+    for (const kind of ["ack", "fault", "invalid", "discard"]) expect(byId.get(sent[kind]!), kind).toHaveLength(1);   // settled, never redelivered
+    const retried = byId.get(sent["retry-once"]!)!;
+    expect(retried.map((m) => m.headers["x-retry-count"] ?? "0")).toEqual(["0", "1"]);   // the attempt is counted; the canonical id is stable
+    expect(retried[1]!.headers["x-retry-reason"]).toBe("try again");
+    expect(retried[1]!.headers["x-retry-timestamp"]).toBeDefined();
+    const deferred = byId.get(sent["defer-once"]!)!;
+    expect(deferred).toHaveLength(2);
+    expect(deferred[1]!.headers["x-retry-count"] ?? "0").toBe("0");   // a deferral spends no attempt
+    expect(deferred[1]!.headers["x-retry-reason"]).toBe("busy");
+    expect(settled).toEqual({ ack: 3, retry: 1, defer: 1, fault: 1, invalid: 1, discard: 1 });
+    await withRaw(async (raw) => {
+      const parked = await raw.take(parkingQueueFor(queueFor("pt-", "app-a", topic)));
+      const reasons = parked.map((m) => m.MessageAttributes![PARKED_REASON_ATTRIBUTE]!.StringValue!).sort();
+      expect(reasons).toEqual(["fault", "invalid"]);   // Discard is dropped, not parked
+      const invalid = parked.find((m) => m.MessageAttributes![PARKED_REASON_ATTRIBUTE]!.StringValue === "invalid")!;
+      expect(JSON.parse(JSON.parse(invalid.MessageAttributes![HEADERS_ATTRIBUTE]!.StringValue!)["x-invalid-errors"])).toEqual([{ path: "$.text", message: "must be shorter" }]);
+    });
+  }, 120_000);
+
+  it("gives the message back when a stop interrupts its handler, for another worker", async () => {
+    const topic = unique();
+    let started = false;
+    const finished: string[] = [];
+    const first = bus("app-a", topic, async () => { started = true; await wait(60_000); }, { publish: false, transport: { visibilityTimeoutSeconds: 60 } });
+    (first.messageTransport as any).shutdownTimeoutMs = 1000;
+    const producer = bus("producer", topic);
+    await first.start();
+    await producer.start();
+    try {
+      await producer.publish(topic, { text: "survives" });
+      await until(() => started, 20_000);
+      (first.messageTransport as any).shutdownTimeoutMs = 1000;
+      await first.stop();   // the handler outlives the shutdown timeout: the message is released, not lost
+      const second = bus("app-a", topic, (ctx) => void finished.push(ctx.payload.text), { publish: false, transport: { visibilityTimeoutSeconds: 60 } });
+      await second.start();
+      try { await until(() => finished[0] === "survives", 20_000); } finally { await second.stop(); }   // well inside the 60 s visibility timeout: released, not waited out
+    } finally {
+      await producer.stop();
+    }
+  }, 120_000);
+
+  it("keeps a slow handler's message by extending the visibility timeout", async () => {
+    const topic = unique();
+    const handled: string[] = [];
+    const slow = async (ctx: MessageContext) => { await wait(9000); handled.push(ctx.payload.text); };   // longer than the 4 s visibility timeout
+    const consumer = bus("app-a", topic, slow, { publish: false, transport: { visibilityTimeoutSeconds: 4, maxConcurrentCalls: 2 } });
+    const twin = bus("app-a", topic, slow, { publish: false, transport: { visibilityTimeoutSeconds: 4 } });
+    const producer = bus("producer", topic);
+    for (const m of [consumer, twin, producer]) await m.start();
+    try {
+      await producer.publish(topic, { text: "once" });
+      await until(() => handled.length > 0, 30_000);
+      await wait(6000);
+    } finally {
+      for (const m of [producer, twin, consumer]) await m.stop();
+    }
+    expect(handled).toEqual(["once"]);   // not delivered a second time to the other worker
+    expect((consumer.messageTransport as AwsSnsSqsTransport).stats.visibilityExtended + (twin.messageTransport as AwsSnsSqsTransport).stats.visibilityExtended).toBeGreaterThanOrEqual(2);
+  }, 90_000);
+});
+
+// -- real AWS (gated; docs/live-cloud.md) ------------------------------------------------------------------------------
+real("the AWS SNS/SQS transport against a real account (gated; docs/live-cloud.md)", () => {
+  it("create-if-missing, then events flow between independent subscribers", async () => {
+    const run = randomUUID().replaceAll("-", "").slice(0, 8);
+    const topic = `polytransit.ts.${[...run].map((c) => String.fromCharCode(97 + Number.parseInt(c, 16))).join("")}`;
+    const apps = [`tsapp${run}a`, `tsapp${run}b`];
+    const got: Record<string, string[]> = { [apps[0]!]: [], [apps[1]!]: [] };
+    const region = process.env.AWS_REGION ?? process.env.AWS_DEFAULT_REGION ?? "us-east-1";
+    const opts: AwsSnsSqsOptions = { region, provisioningMode: TransportProvisioningMode.CreateIfMissing, waitTimeSeconds: 5 };
+    const consumers = apps.map((app) => {
+      const m = new Messaging({ applicationName: app, transport: new AwsSnsSqsTransport(app, opts) });
+      m.consumes(`${topic}:1.0`, (ctx) => void got[app]!.push(ctx.payload.text), { validate: false });
+      return m;
+    });
+    const producer = new Messaging({ applicationName: "tsproducer", transport: new AwsSnsSqsTransport("tsproducer", opts) });
+    producer.publishes(`${topic}:1.0`, { validate: false });
+    try {
+      for (const m of [...consumers, producer]) await m.start();
+      await producer.publish(topic, { text: "real" });
+      await until(() => Object.values(got).every((v) => v[0] === "real"), 90_000);
+    } finally {
+      for (const m of [producer, ...consumers]) await m.stop();
+      const sqs = new SQSClient({ region }), sns = new SNSClient({ region });
+      try {
+        for (const app of apps) for (const name of [queueFor("pt-", app, topic), parkingQueueFor(queueFor("pt-", app, topic))])
+          await sqs.send(new DeleteQueueCommand({ QueueUrl: (await sqs.send(new GetQueueUrlCommand({ QueueName: name }))).QueueUrl! })).catch(() => {});
+        const arn = (await sns.send(new CreateTopicCommand({ Name: topicFor("pt-", topic) }))).TopicArn!;
+        await sns.send(new DeleteTopicCommand({ TopicArn: arn })).catch(() => {});
+      } finally { sqs.destroy(); sns.destroy(); }
+    }
+  }, 180_000);
+});

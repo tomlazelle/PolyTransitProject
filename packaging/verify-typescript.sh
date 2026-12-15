@@ -73,3 +73,32 @@ if (t.provider !== "azure-service-bus" || !(t.capabilities & TransportCapabiliti
 console.log("typescript azure extra ok");
 JS
 node azure.mjs
+
+# The AWS adapter (PT-943): the same isolation, then the subpath with the clients installed.
+cat > aws-isolation.mjs <<'JS'
+import { createRequire } from "node:module";
+import "polytransit";
+const require = createRequire(import.meta.url);
+for (const name of ["@aws-sdk/client-sns", "@aws-sdk/client-sqs", "@aws-sdk/client-sts"]) {
+  let found = true;
+  try { require.resolve(name); } catch { found = false; }
+  if (found) throw new Error(name + " must not be installed with the package alone");
+}
+try {
+  await import("polytransit/aws-sns-sqs");
+  throw new Error("polytransit/aws-sns-sqs loaded without the AWS clients");
+} catch (e) {
+  if (!String(e.message).includes("@aws-sdk/client-")) throw e;
+}
+console.log("typescript aws isolation ok");
+JS
+node aws-isolation.mjs
+npm install --silent @aws-sdk/client-sns @aws-sdk/client-sqs @aws-sdk/client-sts
+cat > aws.mjs <<'JS'
+import { TransportCapabilities } from "polytransit";
+import { AwsSnsSqsTransport } from "polytransit/aws-sns-sqs";
+const t = new AwsSnsSqsTransport("app", { region: "eu-west-1" });
+if (t.provider !== "aws-sns-sqs" || !(t.capabilities & TransportCapabilities.Events) || (t.capabilities & TransportCapabilities.Commands) || (t.capabilities & TransportCapabilities.RequestReply)) throw new Error("capabilities");
+console.log("typescript aws extra ok");
+JS
+node aws.mjs
