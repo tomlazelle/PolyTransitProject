@@ -55,3 +55,14 @@ if [ -n "$hits" ]; then
 fi
 # The adapter module builds, is tidy and vets against this checkout.
 cd "$root/go/azureservicebus" && go mod tidy -diff && go vet ./...
+# PT-946: the same for the AWS adapter (go/awssnssqs): the core lists no AWS SDK.
+if grep -qi "aws-sdk-go" "$root/go/go.mod" "$root/go/go.sum"; then
+  echo "go/go.mod or go.sum lists an AWS module: the AWS adapter belongs in go/awssnssqs" >&2
+  exit 1
+fi
+hits="$(grep -rln --include='*.go' -e 'github.com/aws/' "$root/go" | grep -v '/awssnssqs/' || true)"
+if [ -n "$hits" ]; then
+  echo "a core Go file imports an AWS SDK" >&2
+  exit 1
+fi
+cd "$root/go/awssnssqs" && go mod tidy -diff && go vet ./...

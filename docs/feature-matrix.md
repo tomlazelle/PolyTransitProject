@@ -68,11 +68,11 @@ Real-cloud evidence: rabbitmq: **not-applicable**; azure-service-bus: **not-reco
 
 | Feature | RabbitMQ | Azure Service Bus | AWS SNS/SQS Standard |
 | --- | --- | --- | --- |
-| pubsub | native ([go-pubsub](#evidence-go-pubsub)) | native ([go-azure-events](#evidence-go-azure-events)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
+| pubsub | native ([go-pubsub](#evidence-go-pubsub)) | native ([go-azure-events](#evidence-go-azure-events)) | native ([go-aws-events](#evidence-go-aws-events)) |
 | commands | native ([go-commands](#evidence-go-commands)) | native ([go-azure-events](#evidence-go-azure-events)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
 | replies | native ([go-replies](#evidence-go-replies)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
 | validation | native ([go-validation](#evidence-go-validation)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
-| inbox | native ([go-inbox](#evidence-go-inbox)) | native ([go-azure-events](#evidence-go-azure-events)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
+| inbox | native ([go-inbox](#evidence-go-inbox)) | native ([go-azure-events](#evidence-go-azure-events)) | native ([go-aws-events](#evidence-go-aws-events)) |
 | outbox | native ([go-outbox](#evidence-go-outbox)) | native ([go-azure-events](#evidence-go-azure-events), [go-outbox](#evidence-go-outbox)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
 | scheduling | gateway ([go-scheduling](#evidence-go-scheduling)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
 | refresh | native ([go-refresh](#evidence-go-refresh)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
@@ -499,6 +499,14 @@ Separate Go module github.com/tomlazelle/PolyTransitProject/go/azureservicebus (
 Sources: [go/azureservicebus/transport.go](../go/azureservicebus/transport.go), [go/transport_adapter.go](../go/transport_adapter.go), [docs/azure-service-bus-go.md](../docs/azure-service-bus-go.md), [docs/azure-service-bus.md](../docs/azure-service-bus.md), [docs/adr/016-azure-service-bus-events.md](../docs/adr/016-azure-service-bus-events.md).
 
 Tests: [go/azureservicebus/transport_test.go](../go/azureservicebus/transport_test.go), [go/transport_adapter_test.go](../go/transport_adapter_test.go), [go/azureservicebus/reliability_test.go](../go/azureservicebus/reliability_test.go).
+
+### Evidence go-aws-events
+
+Separate Go module github.com/tomlazelle/PolyTransitProject/go/awssnssqs (the core module lists no AWS SDK): contract-governed events over SNS topics fanned out to SQS queues with the .NET names, raw message delivery and polytransit-headers wire format, one copy per subscribed application, competing workers per queue, VerifyExisting and CreateIfMissing, publish-outcome classification, health, visibility extension and basic settlement (retry, parking queue). Tested against LocalStack 4.4 in CI; the real-AWS create-if-missing test is gated and no real-cloud run is recorded. Commands, request/reply, notifications and scheduling are refused explicitly (commands are PT-947); settlement hardening and the outbox are PT-948. The core inbox suppresses a duplicate delivery through the adapter (tested). Schema validation is the core's and is not exercised through this adapter in its tests (they use unvalidated contracts).
+
+Sources: [go/awssnssqs/transport.go](../go/awssnssqs/transport.go), [go/transport_adapter.go](../go/transport_adapter.go), [docs/aws-sns-sqs-go.md](../docs/aws-sns-sqs-go.md), [docs/aws-sns-sqs.md](../docs/aws-sns-sqs.md).
+
+Tests: [go/awssnssqs/transport_test.go](../go/awssnssqs/transport_test.go), [go/transport_adapter_test.go](../go/transport_adapter_test.go).
 
 ## Maintenance gate
 
