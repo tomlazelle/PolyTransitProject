@@ -51,10 +51,10 @@ Real-cloud evidence: rabbitmq: **not-applicable**; azure-service-bus: **not-reco
 | Feature | RabbitMQ | Azure Service Bus | AWS SNS/SQS Standard |
 | --- | --- | --- | --- |
 | pubsub | native ([typescript-pubsub](#evidence-typescript-pubsub)) | native ([typescript-azure-servicebus](#evidence-typescript-azure-servicebus)) | native ([typescript-aws-events](#evidence-typescript-aws-events)) |
-| commands | native ([typescript-commands](#evidence-typescript-commands)) | native ([typescript-azure-servicebus](#evidence-typescript-azure-servicebus)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
+| commands | native ([typescript-commands](#evidence-typescript-commands)) | native ([typescript-azure-servicebus](#evidence-typescript-azure-servicebus)) | native ([typescript-aws-events](#evidence-typescript-aws-events)) |
 | replies | native ([typescript-replies](#evidence-typescript-replies)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
 | validation | native ([typescript-validation](#evidence-typescript-validation)) | native ([typescript-azure-servicebus](#evidence-typescript-azure-servicebus)) | native ([typescript-aws-events](#evidence-typescript-aws-events)) |
-| inbox | native ([typescript-inbox](#evidence-typescript-inbox)) | native ([typescript-azure-servicebus](#evidence-typescript-azure-servicebus)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
+| inbox | native ([typescript-inbox](#evidence-typescript-inbox)) | native ([typescript-azure-servicebus](#evidence-typescript-azure-servicebus)) | native ([typescript-aws-events](#evidence-typescript-aws-events)) |
 | outbox | native ([typescript-outbox](#evidence-typescript-outbox)) | native ([typescript-azure-servicebus](#evidence-typescript-azure-servicebus), [typescript-outbox](#evidence-typescript-outbox)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
 | scheduling | gateway ([typescript-scheduling](#evidence-typescript-scheduling)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
 | refresh | native ([typescript-refresh](#evidence-typescript-refresh)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
@@ -86,7 +86,7 @@ Real-cloud evidence: rabbitmq: **not-applicable**; azure-service-bus: **not-reco
 
 ### Evidence cloud-gaps
 
-Go has no shipped Azure/AWS adapters, TypeScript has an Azure Service Bus adapter for events, commands and the outbox, and an AWS SNS/SQS adapter for events only, and Python's AWS adapter carries events and commands with the outbox. Protocol interoperability and a pluggable transport interface do not provide native cloud SDK parity. No successful real-cloud runs are recorded here.
+Go has no shipped Azure/AWS adapters, TypeScript has an Azure Service Bus adapter for events, commands and the outbox, and an AWS SNS/SQS adapter for events and commands, and Python's AWS adapter carries events and commands with the outbox. Protocol interoperability and a pluggable transport interface do not provide native cloud SDK parity. No successful real-cloud runs are recorded here.
 
 Sources: [docs/transports.md](../docs/transports.md), [docs/live-cloud.md](../docs/live-cloud.md).
 
@@ -486,7 +486,7 @@ Tests: [typescript/test/azure-servicebus.test.ts](../typescript/test/azure-servi
 
 ### Evidence typescript-aws-events
 
-Optional peer dependencies @aws-sdk/client-sns, client-sqs and client-sts, separate entry point polytransit/aws-sns-sqs: contract-governed events over SNS topics fanned out to SQS queues with the .NET names, raw message delivery and polytransit-headers wire format, one copy per subscribed application, competing workers per queue, schema validation, verify-existing and create-if-missing, publish-outcome classification, health, visibility extension, parking queue, basic settlement. Tested against LocalStack 4.4 in CI; the real-AWS create-if-missing test is gated and no real-cloud run is recorded. Events only: commands (PT-944), request/reply, notifications and native scheduling raise UnsupportedTransportCapabilityError; the outbox and failure/recovery on AWS are separate stories (PT-945).
+Optional peer dependencies @aws-sdk/client-sns, client-sqs and client-sts, separate entry point polytransit/aws-sns-sqs: contract-governed events over SNS topics fanned out to SQS queues with the .NET names, raw message delivery and polytransit-headers wire format, one copy per subscribed application, competing workers per queue, schema validation, verify-existing and create-if-missing, publish-outcome classification, health, visibility extension, parking queue, basic settlement. Tested against LocalStack 4.4 in CI; the real-AWS create-if-missing test is gated and no real-cloud run is recorded. Point-to-point commands over direct SQS queues (PT-944): competing workers, EndpointNotFoundError for a missing queue, never created by a sender, never sent through SNS, an inbox-suppressed duplicate tested with the in-memory store. Request/reply, notifications and native scheduling raise UnsupportedTransportCapabilityError; the outbox and failure/recovery on AWS are separate stories (PT-945).
 
 Sources: [typescript/src/aws-sns-sqs.ts](../typescript/src/aws-sns-sqs.ts), [docs/aws-sns-sqs-typescript.md](../docs/aws-sns-sqs-typescript.md), [docs/aws-sns-sqs.md](../docs/aws-sns-sqs.md), [docs/adr/017-aws-sns-sqs-events.md](../docs/adr/017-aws-sns-sqs-events.md).
 

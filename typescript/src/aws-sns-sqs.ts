@@ -9,7 +9,8 @@
  * message). Messages a handler gave up on are moved to the queue's parking queue (`<queue>__dlq`) with a reason attribute.
  *
  * This is a separate entry point (`polytransit/aws-sns-sqs`) with `@aws-sdk/client-sns`, `@aws-sdk/client-sqs` and `@aws-sdk/client-sts` as optional peer dependencies, so importing
- * `polytransit` never loads an AWS SDK. Commands, request/response, notifications and native scheduling are not supported and fail deterministically (`UnsupportedTransportCapabilityError`).
+ * `polytransit` never loads an AWS SDK. Point-to-point commands (PT-944) go straight to one SQS queue per endpoint and contract, never through SNS. Request/response, notifications and native
+ * scheduling are not supported and fail deterministically (`UnsupportedTransportCapabilityError`).
  */
 import {
   ChangeMessageVisibilityCommand, CreateQueueCommand, DeleteMessageCommand, GetQueueAttributesCommand, GetQueueUrlCommand, ReceiveMessageCommand, SendMessageCommand, SQSClient, type Message,
@@ -20,7 +21,7 @@ import {
 import { GetCallerIdentityCommand, STSClient } from "@aws-sdk/client-sts";
 import type { ContractIdentity } from "./contracts.js";
 import { H, utcNow } from "./envelope.js";
-import { PublishOutcomeUnknownError, PublishRejectedError, StartupError, TransportUnavailableError } from "./errors.js";
+import { EndpointNotFoundError, PublishOutcomeUnknownError, PublishRejectedError, StartupError, TransportUnavailableError } from "./errors.js";
 import { readRetryCount, type InboundResult } from "./pipeline.js";
 import { RetrySchedule } from "./retry.js";
 import {
@@ -33,6 +34,7 @@ export const PROVIDER = "aws-sns-sqs";
 export const MAX_TOPIC_LENGTH = 256;
 export const MAX_QUEUE_LENGTH = 80;
 export const PARKING_SUFFIX = "__dlq";
+export const COMMAND_SUFFIX = "__cmd";
 export const SEPARATOR = "__";
 export const HEADERS_ATTRIBUTE = "polytransit-headers";
 export const PARKED_REASON_ATTRIBUTE = "polytransit-parked-reason";
@@ -71,6 +73,10 @@ export const topicFor = (prefix: string, contractName: string): string => check(
 export const queueFor = (prefix: string, applicationName: string, contractName: string): string =>
   check(prefix + escape(applicationName) + SEPARATOR + escape(contractName), MAX_QUEUE_LENGTH - PARKING_SUFFIX.length, `${applicationName} / ${contractName}`, "an SQS queue (and its parking queue)");
 
+/** The SQS queue of the commands of a contract for an endpoint: `<prefix><endpoint>__<contract>__cmd` (the .NET name; SNS is not involved). Throws `RangeError` for names that can never be a queue. */
+export const commandQueueFor = (prefix: string, endpoint: string, contractName: string): string =>
+  check(prefix + escape(endpoint) + SEPARATOR + escape(contractName) + COMMAND_SUFFIX, MAX_QUEUE_LENGTH - PARKING_SUFFIX.length, `${endpoint} / ${contractName}`, "an SQS command queue (and its parking queue)");
+
 export const parkingQueueFor = (queue: string): string => queue + PARKING_SUFFIX;
 
 /** Counters the transport keeps (the .NET adapter's meter, as plain numbers): read `transport.stats`, or export them yourself. */
@@ -97,6 +103,8 @@ export interface AwsSnsSqsOptions {
   serviceUrl?: string;
   /** Explicit credentials. Unset: the usual AWS chain (environment, shared config and `AWS_PROFILE`, container or instance role). */
   credentials?: AwsCredentials;
+  /** The account that owns the command queues this application sends to, when it is not the caller's (that queue's policy must allow `sqs:GetQueueUrl` and `sqs:SendMessage`). */
+  commandQueueOwnerAccountId?: string;
   /** The account that owns the topics. Unset: the caller's account (STS `GetCallerIdentity`, once). */
   accountId?: string;
   /** Prefix of every topic and queue; scopes one environment and lets an IAM policy name `arn:aws:sns:*:*:pt-*`. Empty for none. Default `pt-`. */
@@ -141,7 +149,7 @@ export class AwsSnsSqsTransport implements MessageTransport, ConsumerTransport, 
   readonly provider = PROVIDER;
   readonly capabilities: number;
   readonly stats: TransportStats = { published: 0, publishFailed: {}, settled: {}, abandoned: 0, unrecognized: 0, visibilityExtended: 0 };
-  private readonly o: Required<Omit<AwsSnsSqsOptions, "serviceUrl" | "credentials" | "accountId" | "logger">> & Pick<AwsSnsSqsOptions, "serviceUrl" | "credentials" | "accountId">;
+  private readonly o: Required<Omit<AwsSnsSqsOptions, "serviceUrl" | "credentials" | "accountId" | "commandQueueOwnerAccountId" | "logger">> & Pick<AwsSnsSqsOptions, "serviceUrl" | "credentials" | "accountId" | "commandQueueOwnerAccountId">;
   private readonly log: NonNullable<AwsSnsSqsOptions["logger"]>;
   private readonly publishes: ContractIdentity[] = [];
   private sns?: SNSClient;
@@ -149,6 +157,7 @@ export class AwsSnsSqsTransport implements MessageTransport, ConsumerTransport, 
   private sts?: STSClient;
   private caller?: string;
   private readonly topicArns = new Map<string, string>();
+  private readonly commandUrls = new Map<string, string>();
   private workers: Promise<void>[] = [];
   private readonly inflight = new Set<Delivery>();
   private retry: RetrySchedule = new RetrySchedule(5, 0, 0, 1, false);
@@ -167,10 +176,11 @@ export class AwsSnsSqsTransport implements MessageTransport, ConsumerTransport, 
       region: options.region ?? "us-east-1", namePrefix: options.namePrefix ?? "pt-", provisioningMode: options.provisioningMode ?? TransportProvisioningMode.VerifyExisting, verifyTopics: options.verifyTopics ?? true,
       maxConcurrentCalls: options.maxConcurrentCalls ?? 1, waitTimeSeconds: options.waitTimeSeconds ?? 20, visibilityTimeoutSeconds: options.visibilityTimeoutSeconds ?? 60,
       maxVisibilityExtensionSeconds: options.maxVisibilityExtensionSeconds ?? 1800, maxReceiveCount: options.maxReceiveCount ?? 10, messageRetentionSeconds: options.messageRetentionSeconds ?? 4 * 24 * 3600,
-      operationTimeoutMs: options.operationTimeoutMs ?? 30_000, maxRetries: options.maxRetries ?? 3, serviceUrl: options.serviceUrl, credentials: options.credentials, accountId: options.accountId,
+      operationTimeoutMs: options.operationTimeoutMs ?? 30_000, maxRetries: options.maxRetries ?? 3, serviceUrl: options.serviceUrl, credentials: options.credentials, accountId: options.accountId, commandQueueOwnerAccountId: options.commandQueueOwnerAccountId,
     };
     const o = this.o;
     validatePrefix(o.namePrefix);
+    if (o.commandQueueOwnerAccountId !== undefined && !/^\d{12}$/.test(o.commandQueueOwnerAccountId)) throw new RangeError("commandQueueOwnerAccountId must be a 12-digit AWS account id.");
     if (!o.region.trim()) throw new RangeError("region is required.");
     if (!Number.isInteger(o.maxConcurrentCalls) || o.maxConcurrentCalls < 1) throw new RangeError("maxConcurrentCalls must be at least 1.");
     if (!(Number.isInteger(o.waitTimeSeconds) && o.waitTimeSeconds >= 0 && o.waitTimeSeconds <= 20)) throw new RangeError("waitTimeSeconds must be between 0 and 20 (SQS limit).");
@@ -181,7 +191,7 @@ export class AwsSnsSqsTransport implements MessageTransport, ConsumerTransport, 
     if (!(o.operationTimeoutMs > 0)) throw new RangeError("operationTimeoutMs must be positive.");
     if (!Number.isInteger(o.maxRetries) || o.maxRetries < 0) throw new RangeError("maxRetries must not be negative.");
     this.log = options.logger ?? silent;
-    this.capabilities = TransportCapabilities.Events | TransportCapabilities.Consuming | TransportCapabilities.EventRouteProvisioning | TransportCapabilities.CreatesResources | TransportCapabilities.PreprovisionedResources;
+    this.capabilities = TransportCapabilities.Events | TransportCapabilities.Consuming | TransportCapabilities.Commands | TransportCapabilities.EventRouteProvisioning | TransportCapabilities.CreatesResources | TransportCapabilities.PreprovisionedResources;
   }
 
   // -- lifecycle ------------------------------------------------------------------------------------------
@@ -236,6 +246,7 @@ export class AwsSnsSqsTransport implements MessageTransport, ConsumerTransport, 
   private async disposeClients(): Promise<void> {
     this.started = false;
     this.topicArns.clear();
+    this.commandUrls.clear();
     this.caller = undefined;
     this.lastProblem = 0;
     const clients = [this.sns, this.sqs, this.sts];
@@ -346,13 +357,42 @@ export class AwsSnsSqsTransport implements MessageTransport, ConsumerTransport, 
     }
   }
 
+  /** The command queue of this application for a contract and its parking queue: no topic, no subscription, no queue policy for SNS. */
+  private async ensureCommandQueues(endpoint: string, contract: ContractIdentity): Promise<{ queue: string; url: string; parkingUrl: string }> {
+    const o = this.o;
+    const queue = commandQueueFor(o.namePrefix, endpoint, contract.name);
+    const parking = parkingQueueFor(queue);
+    try {
+      try {
+        if (o.provisioningMode === TransportProvisioningMode.CreateIfMissing) {
+          const parkingUrl = await this.createQueue(parking, { MessageRetentionPeriod: "1209600" });
+          const parkingArn = await this.queueArn(parkingUrl);
+          const url = await this.createQueue(queue, {
+            VisibilityTimeout: String(o.visibilityTimeoutSeconds), MessageRetentionPeriod: String(Math.floor(o.messageRetentionSeconds)),
+            RedrivePolicy: JSON.stringify({ deadLetterTargetArn: parkingArn, maxReceiveCount: o.maxReceiveCount }),
+          });
+          this.log.info(`Topology ensured: command queue ${queue}`);
+          return { queue, url, parkingUrl };
+        }
+        return { queue, url: await this.queueUrl(queue, "command queue"), parkingUrl: await this.queueUrl(parking, "parking queue") };
+      } catch (ex) {
+        if (isDenied(ex)) throw this.unauthorized(queue, "create or check", ex);
+        throw ex;
+      }
+    } catch (ex) {
+      if (ex instanceof TransportResourceMissingError) throw ex;
+      if (this.isUnreachable(ex)) throw new TransportUnavailableError(`AWS could not be reached while preparing the command queue of '${contract.name}': ${(ex as Error).message}`, { cause: ex });
+      throw ex;
+    }
+  }
+
   private async createQueue(name: string, attributes: Record<string, string>): Promise<string> {
     try {
       return (await this.sqs!.send(new CreateQueueCommand({ QueueName: name, Attributes: attributes }))).QueueUrl!;
     } catch (ex) {
       if (!["QueueNameExists", "QueueAlreadyExists"].includes(codeOf(ex))) throw ex;
       // Never altered afterwards: an existing queue with other settings is used as it is.
-      this.log.info(`Queue ${name} already exists with other settings; using it as it is. Its policy must allow the topic to send to it (docs/aws-sns-sqs-typescript.md)`);
+      this.log.info(`Queue ${name} already exists with other settings; using it as it is.${name.endsWith(COMMAND_SUFFIX) || name.endsWith(COMMAND_SUFFIX + PARKING_SUFFIX) ? "" : " Its policy must allow the topic to send to it (docs/aws-sns-sqs-typescript.md)"}`);
       return (await this.sqs!.send(new GetQueueUrlCommand({ QueueName: name }))).QueueUrl!;
     }
   }
@@ -410,9 +450,9 @@ export class AwsSnsSqsTransport implements MessageTransport, ConsumerTransport, 
   }
 
   private async publishCore(message: OutboundTransportMessage, options?: PublishOptions): Promise<void> {
-    if (message.endpoint !== undefined) throw new UnsupportedTransportCapabilityError(PROVIDER, TransportCapabilities.Commands, "Commands over SNS/SQS are a separate capability (PT-944); a command is never sent as an event.");
     if (!this.sns || !this.started) throw new TransportUnavailableError("Cannot publish: the transport is not started (or was stopped).");
     options?.signal?.throwIfAborted();
+    if (message.endpoint !== undefined) return this.sendCommand(message.endpoint, message, options);
     let topic: string;
     try {
       topic = topicFor(this.o.namePrefix, message.contract.name);
@@ -440,43 +480,84 @@ export class AwsSnsSqsTransport implements MessageTransport, ConsumerTransport, 
     }
   }
 
+  /** A command: straight to its endpoint's SQS queue, never through SNS and never creating the queue. A queue that does not exist is `EndpointNotFoundError`. */
+  private async sendCommand(endpoint: string, message: OutboundTransportMessage, options?: PublishOptions): Promise<void> {
+    let queue: string;
+    try {
+      queue = commandQueueFor(this.o.namePrefix, endpoint, message.contract.name);
+    } catch (ex) {   // no queue of that name can exist, so no such endpoint does
+      throw new EndpointNotFoundError(endpoint, (ex as Error).message, { cause: ex });
+    }
+    const sqs = this.sqs;
+    if (!sqs) throw new TransportUnavailableError("Cannot publish: the transport is not started (or was stopped).");
+    try {
+      let url = this.commandUrls.get(queue);
+      if (url === undefined) {   // a failed lookup sent nothing: not "unknown"
+        const owner = this.o.commandQueueOwnerAccountId;
+        try {
+          url = (await sqs.send(new GetQueueUrlCommand({ QueueName: queue, ...(owner ? { QueueOwnerAWSAccountId: owner } : {}) }), { abortSignal: options?.signal })).QueueUrl!;
+          this.commandUrls.set(queue, url);
+        } catch (ex) {
+          if (options?.signal?.aborted || NO_QUEUE.has(codeOf(ex))) throw ex;
+          if (isDenied(ex)) throw new PublishRejectedError(`Not authorized to look up the command queue '${queue}': ${(ex as Error).message}`, { cause: ex });
+          const status = statusOf(ex);
+          if (isAwsError(ex) && status >= 400 && status < 500 && !THROTTLED.has(codeOf(ex)) && !EXPIRED.has(codeOf(ex)) && status !== 408)   // a definite answer, such as a malformed owner account: retrying cannot help
+            throw new PublishRejectedError(`SQS refused the lookup of the command queue '${queue}': ${(ex as Error).message}`, { cause: ex });
+          if (this.isUnreachable(ex)) this.lastProblem = Date.now();   // a timeout or a server error: AWS is not reachable right now
+          throw new TransportUnavailableError(`AWS could not look up the command queue '${queue}' (${(ex as Error).message}); nothing was sent.`, { cause: ex });
+        }
+      }
+      await sqs.send(new SendMessageCommand({
+        QueueUrl: url, MessageBody: message.body.toString("utf8"), MessageAttributes: { [HEADERS_ATTRIBUTE]: stringAttribute(JSON.stringify(message.headers)) },
+      }), { abortSignal: options?.signal });
+      this.lastProblem = 0;
+      this.stats.published++;
+    } catch (ex) {
+      if (options?.signal?.aborted) throw options.signal.reason ?? ex;
+      if (NO_QUEUE.has(codeOf(ex))) {
+        this.commandUrls.delete(queue);   // a queue created later is found
+        throw new EndpointNotFoundError(endpoint, `SQS has no queue '${queue}': the endpoint '${endpoint}' does not exist for this contract (no worker of it has provisioned it, or this identity may not see it), so the command was not sent.`, { cause: ex });
+      }
+      if (ex instanceof TransportUnavailableError || ex instanceof PublishRejectedError) throw ex;
+      throw this.translate(queue, ex, "SQS", "queue");
+    }
+  }
+
   /** Puts an AWS failure into PolyTransit's publish-outcome vocabulary. A failure that leaves it unclear whether SNS took the message is unknown. */
-  private translate(topic: string, ex: unknown): Error {
+  private translate(topic: string, ex: unknown, service = "SNS", kind = "topic"): Error {
     if (ex instanceof TransportResourceMissingError || ex instanceof TransportUnavailableError || ex instanceof PublishRejectedError || ex instanceof PublishOutcomeUnknownError) return ex;
     const code = codeOf(ex), message = (ex as Error).message;
     if (isAwsError(ex)) {
-      if (NO_TOPIC.has(code)) {
+      if (NO_TOPIC.has(code) && service === "SNS") {
         this.topicArns.delete(topic);
         return new TransportResourceMissingError(topic, `The SNS topic '${topic}' does not exist. Create it, or set provisioningMode to create-if-missing.`, { cause: ex });
       }
-      if (isDenied(ex)) return new PublishRejectedError(`Not authorized to publish to '${topic}': ${message}`, { cause: ex });
-      if (REFUSED.has(code)) return new PublishRejectedError(`SNS refused the message for topic '${topic}': ${message}`, { cause: ex });
-      if (EXPIRED.has(code) || statusOf(ex) === 408) return new TransportUnavailableError(`SNS could not accept the message for topic '${topic}' (${message}); expired credentials or a slow request: try again later.`, { cause: ex });
-      if (THROTTLED.has(code)) return new TransportUnavailableError(`SNS did not accept the message for topic '${topic}' (${message}); try again later.`, { cause: ex });   // transient: clears with the load
-      if (statusOf(ex) >= 400 && statusOf(ex) < 500) return new PublishRejectedError(`SNS refused the message for topic '${topic}': ${message}`, { cause: ex });   // a definite answer: SNS did not take it
+      if (isDenied(ex)) return new PublishRejectedError(`Not authorized to ${service === "SNS" ? "publish to" : "send to"} ${kind} '${topic}': ${message}`, { cause: ex });
+      if (REFUSED.has(code)) return new PublishRejectedError(`${service} refused the message for ${kind} '${topic}': ${message}`, { cause: ex });
+      if (EXPIRED.has(code) || statusOf(ex) === 408) return new TransportUnavailableError(`${service} could not accept the message for ${kind} '${topic}' (${message}); expired credentials or a slow request: try again later.`, { cause: ex });
+      if (THROTTLED.has(code)) return new TransportUnavailableError(`${service} did not accept the message for ${kind} '${topic}' (${message}); try again later.`, { cause: ex });   // transient: clears with the load
+      if (statusOf(ex) >= 400 && statusOf(ex) < 500) return new PublishRejectedError(`${service} refused the message for ${kind} '${topic}': ${message}`, { cause: ex });   // a definite answer: SNS did not take it
     }
     if (ex instanceof RangeError) return new PublishRejectedError(message, { cause: ex });
-    if (["CredentialsProviderError"].includes(codeOf(ex))) return new TransportUnavailableError(`Could not get AWS credentials to publish to '${topic}' (${message}); try again later.`, { cause: ex });
+    if (["CredentialsProviderError"].includes(codeOf(ex))) return new TransportUnavailableError(`Could not get AWS credentials to send to ${kind} '${topic}' (${message}); try again later.`, { cause: ex });
     this.lastProblem = Date.now();   // a timeout, a connection failure or a server error: the message may or may not have been accepted
-    return new PublishOutcomeUnknownError(`SNS did not confirm the message for topic '${topic}' (${message}). It may or may not have been accepted.`, { cause: ex });
+    return new PublishOutcomeUnknownError(`${service} did not confirm the message for ${kind} '${topic}' (${message}). It may or may not have been accepted.`, { cause: ex });
   }
 
   // -- consuming ------------------------------------------------------------------------------------------
-  /** The consumer's identity (what the inbox keys on), the same as every SDK: `<application>.<contract>` for an event. */
+  /** The consumer's identity (what the inbox keys on), the same as every SDK: `<application>.<contract>` for an event, `<application>.<contract>._command` for a command. */
   consumerName(contract: ContractIdentity, command: boolean): string {
-    if (command) throw new UnsupportedTransportCapabilityError(PROVIDER, TransportCapabilities.Commands, "Commands over SNS/SQS are a separate capability (PT-944).");
-    return `${this.applicationName}.${contract.name}`;
+    return command ? `${this.applicationName}.${contract.name}._command` : `${this.applicationName}.${contract.name}`;
   }
 
   async startConsuming(endpoints: ConsumerEndpoint[], settings: ConsumeSettings): Promise<void> {
     if (!this.sqs || !this.started) throw new StartupError("The AWS SNS/SQS transport has not been started.");
-    if (endpoints.some((e) => e.command)) throw new UnsupportedTransportCapabilityError(PROVIDER, TransportCapabilities.Commands, "Commands over SNS/SQS are a separate capability (PT-944).");
     this.retry = settings.retry;
     this.shutdownTimeoutMs = settings.shutdownTimeoutMs;
     const prepared: { endpoint: ConsumerEndpoint; queue: string; url: string; parkingUrl: string }[] = [];
     try {
       // Phase 1 verifies or creates every queue, so a missing one fails startup before any handler runs; phase 2 starts receiving.
-      for (const endpoint of endpoints) prepared.push({ endpoint, ...(await this.ensureQueues(endpoint.contract)) });
+      for (const endpoint of endpoints) prepared.push({ endpoint, ...(endpoint.command ? await this.ensureCommandQueues(this.applicationName, endpoint.contract) : await this.ensureQueues(endpoint.contract)) });
     } catch (ex) {
       if (ex instanceof TransportResourceMissingError || ex instanceof RangeError) throw ex;
       throw new StartupError(`AWS SNS/SQS unavailable: ${(ex as Error).message}`, this.isUnreachable(ex), { cause: ex });

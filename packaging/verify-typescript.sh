@@ -98,7 +98,7 @@ cat > aws.mjs <<'JS'
 import { TransportCapabilities } from "polytransit";
 import { AwsSnsSqsTransport } from "polytransit/aws-sns-sqs";
 const t = new AwsSnsSqsTransport("app", { region: "eu-west-1" });
-if (t.provider !== "aws-sns-sqs" || !(t.capabilities & TransportCapabilities.Events) || (t.capabilities & TransportCapabilities.Commands) || (t.capabilities & TransportCapabilities.RequestReply)) throw new Error("capabilities");
+if (t.provider !== "aws-sns-sqs" || !(t.capabilities & TransportCapabilities.Events) || !(t.capabilities & TransportCapabilities.Commands) || (t.capabilities & TransportCapabilities.RequestReply)) throw new Error("capabilities");
 console.log("typescript aws extra ok");
 JS
 node aws.mjs
