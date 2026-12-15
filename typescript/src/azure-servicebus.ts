@@ -6,14 +6,15 @@
  * envelope JSON. Workers of one application compete on that application's subscription; two applications each get their own copy.
  *
  * This is a separate entry point (`polytransit/azure-servicebus`) with `@azure/service-bus` as an optional peer dependency, so importing `polytransit` never loads an Azure SDK.
- * Commands, request/response, notifications and native scheduling are not supported and fail deterministically (`UnsupportedTransportCapabilityError`).
+ * Point-to-point **commands** (PT-934) go to one queue per endpoint and contract, `<endpoint>/<contract>._command` (the .NET name), consumed by the workers of that endpoint only; a missing queue is
+ * `EndpointNotFoundError` and a sender never creates one. Request/response, notifications and native scheduling are not supported and fail deterministically (`UnsupportedTransportCapabilityError`).
  */
 import {
   ServiceBusAdministrationClient, ServiceBusClient, type ProcessErrorArgs, type ServiceBusMessage, type ServiceBusReceivedMessage, type ServiceBusReceiver, type ServiceBusSender,
 } from "@azure/service-bus";
 import type { ContractIdentity } from "./contracts.js";
 import { H } from "./envelope.js";
-import { PublishOutcomeUnknownError, PublishRejectedError, StartupError, TransportUnavailableError } from "./errors.js";
+import { EndpointNotFoundError, PublishOutcomeUnknownError, PublishRejectedError, StartupError, TransportUnavailableError } from "./errors.js";
 import { readRetryCount, type InboundResult } from "./pipeline.js";
 import {
   TransportCapabilities, TransportProvisioningMode, TransportResourceMissingError, UnsupportedTransportCapabilityError, classifyPublishOutcome,
@@ -27,6 +28,7 @@ export const MAX_SUBSCRIPTION_LENGTH = 50;
 /** Addresses a redelivered copy to one application's subscription (a subscription rule uses it; the transport also enforces it on receive). */
 export const TARGET_APPLICATION_PROPERTY = "x-target-application";
 export const TARGET_RULE_NAME = "polytransit-target";
+export const COMMAND_QUEUE_SUFFIX = "._command";
 /** Milliseconds after a connection problem during which the transport reports itself not ready (the SDK reconnects by itself and gives no positive signal; a publish in the window is "not sent"). */
 export const PROBLEM_WINDOW_MS = 10_000;
 
@@ -47,6 +49,14 @@ export function subscriptionFor(applicationName: string): string {
   if (applicationName.length > MAX_SUBSCRIPTION_LENGTH || !SUBSCRIPTION.test(applicationName))
     throw new RangeError(`The application name '${applicationName}' cannot be a Service Bus subscription name (letters, digits, '.', '_', '-', at most ${MAX_SUBSCRIPTION_LENGTH} characters, starting and ending with a letter or digit). Shorten the application name.`);
   return applicationName;
+}
+
+/** The queue of the commands of a contract for an endpoint: `<endpoint>/<contract>._command` (the .NET name; `/` cannot occur in an endpoint, so two pairs never share a queue). Throws `RangeError` for names that can never be a queue. */
+export function commandQueueFor(endpoint: string, contractName: string): string {
+  const name = `${endpoint}/${contractName}${COMMAND_QUEUE_SUFFIX}`;
+  if (name.length > MAX_TOPIC_LENGTH || !TOPIC.test(name))
+    throw new RangeError(`The endpoint '${endpoint}' and contract '${contractName}' cannot be a Service Bus queue name (letters, digits, '.', '_', '-', '/', at most ${MAX_TOPIC_LENGTH} characters, starting and ending with a letter or digit).`);
+  return name;
 }
 
 /** The SQL filter of the target rule: untargeted messages and copies addressed to this application. */
@@ -122,12 +132,15 @@ function bodyOf(message: ServiceBusReceivedMessage): Buffer {
   return Buffer.from(JSON.stringify(b), "utf8");   // an AMQP value body that was a JSON object: re-serialised
 }
 
+/** The entity in a log line: `topic/subscription` for an event, the queue name for a command. */
+const label = (entity: string, subscription: string | undefined): string => (subscription === undefined ? entity : `${entity}/${subscription}`);
+
 const describe = (reason: string, pairs: Record<string, string>): string => {
   const text = reason + Object.entries(pairs).map(([k, v]) => `; ${k}=${v}`).join("");
   return text.length <= DESCRIPTION_LIMIT ? text : text.slice(0, DESCRIPTION_LIMIT - 1) + "…";
 };
 
-/** Events over Azure Service Bus. Pass it as `new Messaging({ applicationName, transport })`; it serves one application (its subscription name). */
+/** Events and commands over Azure Service Bus. Pass it as `new Messaging({ applicationName, transport })`; it serves one application (its subscription name). */
 export class AzureServiceBusTransport implements MessageTransport, ConsumerTransport, EventRouteTransport {
   readonly provider = PROVIDER;
   readonly capabilities: number;
@@ -170,7 +183,7 @@ export class AzureServiceBusTransport implements MessageTransport, ConsumerTrans
     if (!(o.operationTimeoutMs > 0)) throw new RangeError("operationTimeoutMs must be positive.");
     if (!Number.isInteger(o.maxRetries) || o.maxRetries < 0) throw new RangeError("maxRetries must not be negative.");
     this.log = options.logger ?? silent;
-    this.capabilities = TransportCapabilities.Events | TransportCapabilities.Consuming | TransportCapabilities.EventRouteProvisioning | TransportCapabilities.PreprovisionedResources
+    this.capabilities = TransportCapabilities.Events | TransportCapabilities.Consuming | TransportCapabilities.Commands | TransportCapabilities.EventRouteProvisioning | TransportCapabilities.PreprovisionedResources
       | (o.useManagementApi ? TransportCapabilities.CreatesResources : 0);
   }
 
@@ -322,16 +335,44 @@ export class AzureServiceBusTransport implements MessageTransport, ConsumerTrans
     }
   }
 
+  /** Creates (`create-if-missing`, needs Manage) or verifies (`verify-existing`, a read-only look needing Listen) the command queue of this application. Never altered if it exists. */
+  private async ensureQueue(queue: string): Promise<void> {
+    const o = this.o;
+    if (o.provisioningMode === TransportProvisioningMode.CreateIfMissing) {
+      try {
+        await this.admin!.createQueue(queue, { lockDuration: `PT${o.lockDurationSeconds}S`, maxDeliveryCount: o.maxDeliveryCount });
+        this.log.info(`Topology created: queue ${queue}`);
+      } catch (ex) {
+        if (statusOf(ex) === 409) return;   // already exists
+        if (isDenied(ex)) throw this.unauthorized(queue, "create", ex);
+        throw ex;
+      }
+      return;
+    }
+    const probe = this.client!.createReceiver(queue);
+    try {
+      await probe.peekMessages(1);
+    } catch (ex) {
+      if (isNotFound(ex)) throw new TransportResourceMissingError(queue, `The Service Bus queue '${queue}' does not exist. Create it, or set provisioningMode to create-if-missing.`, { cause: ex });
+      if (isDenied(ex)) throw this.unauthorized(queue, "listen on", ex);
+      throw ex;
+    } finally {
+      await probe.close().catch(() => {});
+    }
+  }
+
   // -- publishing -----------------------------------------------------------------------------------------
-  private sender(topic: string): ServiceBusSender {
-    let s = this.senders.get(topic);
-    if (!s) this.senders.set(topic, (s = this.client!.createSender(topic)));
+  private sender(entity: string, queue = false): ServiceBusSender {
+    const key = (queue ? "q:" : "t:") + entity;
+    let s = this.senders.get(key);
+    if (!s) this.senders.set(key, (s = this.client!.createSender(entity)));
     return s;
   }
 
-  private async dropSender(topic: string): Promise<void> {
-    const s = this.senders.get(topic);
-    this.senders.delete(topic);
+  private async dropSender(entity: string, queue = false): Promise<void> {
+    const key = (queue ? "q:" : "t:") + entity;
+    const s = this.senders.get(key);
+    this.senders.delete(key);
     await s?.close().catch(() => {});
   }
 
@@ -348,12 +389,12 @@ export class AzureServiceBusTransport implements MessageTransport, ConsumerTrans
   }
 
   private async publishCore(message: OutboundTransportMessage, options?: PublishOptions): Promise<void> {
-    if (message.endpoint !== undefined) throw new UnsupportedTransportCapabilityError(PROVIDER, TransportCapabilities.Commands, "Commands over Service Bus are a separate capability (PT-934); a command is never sent as an event.");
     if (!this.client || !this.started) throw new TransportUnavailableError("Cannot publish: the transport is not started (or was stopped).");
     options?.signal?.throwIfAborted();
+    const endpoint = message.endpoint, isCommand = endpoint !== undefined;
     let topic: string;
     try {
-      topic = topicFor(message.contract.name);
+      topic = isCommand ? commandQueueFor(endpoint, message.contract.name) : topicFor(message.contract.name);
     } catch (ex) {   // it can never be sent: refused at once, not retried as if a resource were missing
       throw new PublishRejectedError((ex as Error).message);
     }
@@ -363,14 +404,16 @@ export class AzureServiceBusTransport implements MessageTransport, ConsumerTrans
       ...(message.ttlMs ? { timeToLive: message.ttlMs } : {}),   // persistent=false has no Service Bus meaning: always durable
     };
     try {
-      await this.sender(topic).sendMessages(sb, { abortSignal: options?.signal });
+      await this.sender(topic, isCommand).sendMessages(sb, { abortSignal: options?.signal });
       this.sendProblem = 0;
       this.stats.published++;
     } catch (ex) {
       if (options?.signal?.aborted) throw options.signal.reason ?? ex;   // an abort is not a neutral outcome
       const code = codeOf(ex);
       if (isNotFound(ex)) {
-        await this.dropSender(topic);
+        await this.dropSender(topic, isCommand);   // so a queue or topic created later is found
+        // A command to a queue that does not exist: reported, never dropped, never sent as an event, and never created (a typo is an error).
+        if (isCommand) throw new EndpointNotFoundError(endpoint, `Service Bus has no queue '${topic}': the endpoint '${endpoint}' does not exist for this contract (no worker of it has provisioned it), so the command was not sent.`, { cause: ex });
         throw new TransportResourceMissingError(topic, `The Service Bus topic '${topic}' does not exist. Create it, or set provisioningMode to create-if-missing.`, { cause: ex });
       }
       if (isCredentialFailure(ex)) throw new TransportUnavailableError(`Could not get a token to send to '${topic}' (${(ex as Error).message}); try again later.`, { cause: ex });
@@ -383,35 +426,38 @@ export class AzureServiceBusTransport implements MessageTransport, ConsumerTrans
   }
 
   // -- consuming ------------------------------------------------------------------------------------------
-  /** The consumer's identity (what the inbox keys on), the same as every SDK: `<application>.<contract>` for an event. */
+  /** The consumer's identity (what the inbox keys on), the same as every SDK: `<application>.<contract>` for an event, `<application>.<contract>._command` for a command. */
   consumerName(contract: ContractIdentity, command: boolean): string {
-    if (command) throw new UnsupportedTransportCapabilityError(PROVIDER, TransportCapabilities.Commands, "Commands over Service Bus are a separate capability (PT-934).");
-    return `${this.applicationName}.${contract.name}`;
+    return command ? `${this.applicationName}.${contract.name}${COMMAND_QUEUE_SUFFIX}` : `${this.applicationName}.${contract.name}`;
   }
 
   async startConsuming(endpoints: ConsumerEndpoint[], settings: ConsumeSettings): Promise<void> {
     if (!this.client || !this.started) throw new StartupError("The Azure Service Bus transport has not been started.");
-    if (endpoints.some((e) => e.command)) throw new UnsupportedTransportCapabilityError(PROVIDER, TransportCapabilities.Commands, "Commands over Service Bus are a separate capability (PT-934).");
     this.retry = settings.retry;
     this.shutdownTimeoutMs = settings.shutdownTimeoutMs;
-    const subscription = subscriptionFor(this.applicationName);
-    const entities = endpoints.map((e) => ({ endpoint: e, topic: topicFor(e.contract.name) }));
+    // A command-only application needs no subscription name.
+    const subscription = endpoints.some((e) => !e.command) ? subscriptionFor(this.applicationName) : undefined;
+    const entities = endpoints.map((e) => ({ endpoint: e, topic: e.command ? commandQueueFor(this.applicationName, e.contract.name) : topicFor(e.contract.name), sub: e.command ? undefined : subscription }));
     try {
-      // Phase 1 verifies or creates every subscription, so a missing one fails startup before any handler runs; phase 2 starts receiving.
-      for (const { topic } of entities) await this.ensureSubscription(topic, subscription);
+      // Phase 1 verifies or creates every queue and subscription, so a missing one fails startup before any handler runs; phase 2 starts receiving.
+      for (const { topic, sub } of entities) {
+        if (sub === undefined) await this.ensureQueue(topic);
+        else await this.ensureSubscription(topic, sub);
+      }
     } catch (ex) {
       if (ex instanceof TransportResourceMissingError || ex instanceof RangeError) throw ex;
       throw new StartupError(`Azure Service Bus unavailable: ${(ex as Error).message}`, this.isUnreachable(ex), { cause: ex });
     }
     try {
-      for (const { endpoint, topic } of entities) {
-        const receiver = this.client.createReceiver(topic, subscription, { receiveMode: "peekLock", maxAutoLockRenewalDurationInMs: this.o.maxAutoLockRenewalMs, skipParsingBodyAsJson: true });
+      for (const { endpoint, topic, sub } of entities) {
+        const receiverOptions = { receiveMode: "peekLock" as const, maxAutoLockRenewalDurationInMs: this.o.maxAutoLockRenewalMs, skipParsingBodyAsJson: true };
+        const receiver = sub === undefined ? this.client.createReceiver(topic, receiverOptions) : this.client.createReceiver(topic, sub, receiverOptions);
         const handle = receiver.subscribe({
-          processMessage: (message) => this.track(this.onMessage(receiver, message, endpoint, topic, subscription)),
-          processError: async (args: ProcessErrorArgs) => this.onError(args, topic, subscription),
+          processMessage: (message) => this.track(this.onMessage(receiver, message, endpoint, topic, sub)),
+          processError: async (args: ProcessErrorArgs) => this.onError(args, topic, sub),
         }, { autoCompleteMessages: false, maxConcurrentCalls: this.o.maxConcurrentCalls });
         this.receivers.push({ receiver, subscription: handle });
-        this.log.info(`Consumer started on ${topic}/${subscription} for contract ${endpoint.contract}`);
+        this.log.info(`${sub === undefined ? "Command consumer" : "Consumer"} started on ${label(topic, sub)} for contract ${endpoint.contract}`);
       }
     } catch (ex) {
       await this.closeReceivers();   // never leave the receivers of a failed start delivering to handlers
@@ -425,14 +471,14 @@ export class AzureServiceBusTransport implements MessageTransport, ConsumerTrans
     return tracked;
   }
 
-  private async onError(args: ProcessErrorArgs, topic: string, subscription: string): Promise<void> {
+  private async onError(args: ProcessErrorArgs, topic: string, subscription: string | undefined): Promise<void> {
     if (this.stopping) return;
     this.receiveProblem = Date.now();
-    const label = `${topic}/${subscription}`;
+    const lbl = label(topic, subscription);
     if (isNotFound(args.error) || isDenied(args.error)) {
       this.receiverFailed = true;   // a deleted subscription or a lost role does not heal by itself: stay unhealthy
-      this.log.error(`Cannot receive from ${label}: ${args.error.message}`);
-    } else this.log.warn(`Service Bus receive error on ${label} (${args.errorSource}): ${args.error.message}`);
+      this.log.error(`Cannot receive from ${lbl}: ${args.error.message}`);
+    } else this.log.warn(`Service Bus receive error on ${lbl} (${args.errorSource}): ${args.error.message}`);
   }
 
   /** Stops taking deliveries, lets in-flight handlers finish within the shutdown timeout, then abandons the rest (their messages are delivered again). */
@@ -455,21 +501,21 @@ export class AzureServiceBusTransport implements MessageTransport, ConsumerTrans
     await Promise.all(receivers.map(async (r) => { await r.subscription.close().catch(() => {}); await r.receiver.close().catch(() => {}); }));
   }
 
-  private async onMessage(receiver: ServiceBusReceiver, message: ServiceBusReceivedMessage, endpoint: ConsumerEndpoint, topic: string, subscription: string): Promise<void> {
+  private async onMessage(receiver: ServiceBusReceiver, message: ServiceBusReceivedMessage, endpoint: ConsumerEndpoint, topic: string, subscription: string | undefined): Promise<void> {
     this.receiveProblem = 0;
     const headers = headersOf(message.applicationProperties);
-    const label = `${topic}/${subscription}`;
+    const lbl = label(topic, subscription);
     try {
       // A redelivery copy addressed to another application (the subscription rule normally keeps these out): not ours, drop our copy.
       const target = headers[TARGET_APPLICATION_PROPERTY];
       delete headers[TARGET_APPLICATION_PROPERTY];   // routing only: never shown to the handler
-      if (target !== undefined && target !== this.applicationName) {
+      if (subscription !== undefined && target !== undefined && target !== this.applicationName) {   // a command queue belongs to one endpoint already
         await receiver.completeMessage(message);
         return;
       }
       const inbound: InboundTransportMessage = { body: bodyOf(message), headers, messageId: headers[H.messageId] ?? (message.messageId === undefined ? undefined : String(message.messageId)) };
       const result = await endpoint.handler.handle(inbound);
-      await this.settle(receiver, message, headers, result, topic, label);
+      await this.settle(receiver, message, headers, result, topic, subscription !== undefined, lbl);
       this.stats.settled[result.disposition] = (this.stats.settled[result.disposition] ?? 0) + 1;   // only a settlement the broker accepted
       if (["invalid", "fault", "discard"].includes(result.disposition) && endpoint.handler.notifyFailure) {
         try { await endpoint.handler.notifyFailure(inbound, result); } catch (ex) { this.log.warn(`Could not notify the handler of a failed delivery: ${(ex as Error).message}`); }
@@ -478,14 +524,14 @@ export class AzureServiceBusTransport implements MessageTransport, ConsumerTrans
       // Includes a lost lock or connection mid-flight: the broker delivers it again. Pause so a broken dependency cannot cause a hot redelivery loop.
       if (codeOf(ex) === "MessageLockLost") {
         this.stats.lockLost++;
-        this.log.warn(`The lock on a message from ${label} was lost; it will be delivered again`);
-      } else this.log.error(`Failed to complete a delivery from ${label}; it will be delivered again: ${(ex as Error).message}`);
+        this.log.warn(`The lock on a message from ${lbl} was lost; it will be delivered again`);
+      } else this.log.error(`Failed to complete a delivery from ${lbl}; it will be delivered again: ${(ex as Error).message}`);
       await receiver.abandonMessage(message).then(() => { this.stats.abandoned++; }, () => this.log.warn("Could not abandon a delivery (its lock is probably lost); the broker delivers it again"));
       if (!this.stopping) await sleep(1000);   // after the abandon, so a shutdown has already given the message back
     }
   }
 
-  private async settle(receiver: ServiceBusReceiver, message: ServiceBusReceivedMessage, headers: Record<string, string>, result: InboundResult, topic: string, label: string): Promise<void> {
+  private async settle(receiver: ServiceBusReceiver, message: ServiceBusReceivedMessage, headers: Record<string, string>, result: InboundResult, topic: string, isEvent: boolean, lbl: string): Promise<void> {
     const retry = this.retry!;
     switch (result.disposition) {
       case "ack":
@@ -495,13 +541,13 @@ export class AzureServiceBusTransport implements MessageTransport, ConsumerTrans
       case "retry": {
         // Wait in the broker, not here: a copy addressed to this application's subscription is scheduled for the delay, then the original is completed.
         const failed = readRetryCount(headers) + 1;
-        await this.redeliver(topic, message, headers, { [H.retryCount]: String(failed), [H.retryReason]: result.reason ?? "consumer failed", [H.retryTimestamp]: new Date().toISOString() }, retry.delayMs(failed));
+        await this.redeliver(topic, isEvent, message, headers, { [H.retryCount]: String(failed), [H.retryReason]: result.reason ?? "consumer failed", [H.retryTimestamp]: new Date().toISOString() }, retry.delayMs(failed));
         await receiver.completeMessage(message);
         return;
       }
       case "defer": {
         const delay = retry.delayMs(Math.max(1, readRetryCount(headers)));
-        await this.redeliver(topic, message, headers, { [H.retryReason]: result.reason ?? "deferred" }, delay > 0 ? delay : 1000);
+        await this.redeliver(topic, isEvent, message, headers, { [H.retryReason]: result.reason ?? "deferred" }, delay > 0 ? delay : 1000);
         await receiver.completeMessage(message);
         return;
       }
@@ -509,28 +555,28 @@ export class AzureServiceBusTransport implements MessageTransport, ConsumerTrans
         const errors = JSON.stringify(result.errors.map((e) => ({ path: e.path, message: e.message })));
         const stamp = { [H.invalidErrors]: errors, [H.invalidTimestamp]: new Date().toISOString(), [H.invalidConsumer]: this.applicationName };
         await receiver.deadLetterMessage(message, { deadLetterReason: "invalid", deadLetterErrorDescription: describe(result.reason ?? "invalid message", stamp), ...stamp });
-        this.log.warn(`Invalid message dead-lettered on ${label}: ${result.reason}`);
+        this.log.warn(`Invalid message dead-lettered on ${lbl}: ${result.reason}`);
         return;
       }
       case "fault": {
         const stamp = { [H.errorTimestamp]: new Date().toISOString(), [H.errorConsumer]: this.applicationName };
         await receiver.deadLetterMessage(message, { deadLetterReason: "fault", deadLetterErrorDescription: describe(result.reason ?? "consumer failed", stamp), ...stamp });
-        this.log.error(`Message dead-lettered on ${label} after repeated consumer failures: ${result.reason}`);
+        this.log.error(`Message dead-lettered on ${lbl} after repeated consumer failures: ${result.reason}`);
         return;
       }
     }
   }
 
-  /** A copy of the delivery, addressed to this application's subscription only, becoming visible after `delayMs`. */
-  private async redeliver(topic: string, original: ServiceBusReceivedMessage, headers: Record<string, string>, extra: Record<string, string>, delayMs: number): Promise<void> {
+  /** A copy of the delivery, addressed to this application's subscription only (a command goes back onto its queue), becoming visible after `delayMs`. */
+  private async redeliver(topic: string, isEvent: boolean, original: ServiceBusReceivedMessage, headers: Record<string, string>, extra: Record<string, string>, delayMs: number): Promise<void> {
     // A fresh broker message id: a topic with duplicate detection would drop a copy that reused the original's. The PolyTransit id stays in x-message-id.
     const copy: ServiceBusMessage = {
       body: bodyOf(original), contentType: original.contentType, messageId: crypto.randomUUID().replaceAll("-", ""), correlationId: original.correlationId,
-      applicationProperties: { ...headers, ...extra, [TARGET_APPLICATION_PROPERTY]: this.applicationName },
+      applicationProperties: { ...headers, ...extra, ...(isEvent ? { [TARGET_APPLICATION_PROPERTY]: this.applicationName } : {}) },
       // The copy expires when the original would have, not later.
       ...(original.expiresAtUtc ? { timeToLive: Math.max(1, original.expiresAtUtc.getTime() - Date.now()) } : {}),
     };
-    const sender = this.sender(topic);
+    const sender = this.sender(topic, !isEvent);
     if (delayMs <= 0) await sender.sendMessages(copy);
     else await sender.scheduleMessages(copy, new Date(Date.now() + delayMs));
   }

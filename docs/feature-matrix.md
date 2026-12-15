@@ -50,10 +50,10 @@ Real-cloud evidence: rabbitmq: **not-applicable**; azure-service-bus: **not-reco
 
 | Feature | RabbitMQ | Azure Service Bus | AWS SNS/SQS Standard |
 | --- | --- | --- | --- |
-| pubsub | native ([typescript-pubsub](#evidence-typescript-pubsub)) | native ([typescript-azure-events](#evidence-typescript-azure-events)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
-| commands | native ([typescript-commands](#evidence-typescript-commands)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
+| pubsub | native ([typescript-pubsub](#evidence-typescript-pubsub)) | native ([typescript-azure-servicebus](#evidence-typescript-azure-servicebus)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
+| commands | native ([typescript-commands](#evidence-typescript-commands)) | native ([typescript-azure-servicebus](#evidence-typescript-azure-servicebus)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
 | replies | native ([typescript-replies](#evidence-typescript-replies)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
-| validation | native ([typescript-validation](#evidence-typescript-validation)) | native ([typescript-azure-events](#evidence-typescript-azure-events)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
+| validation | native ([typescript-validation](#evidence-typescript-validation)) | native ([typescript-azure-servicebus](#evidence-typescript-azure-servicebus)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
 | inbox | native ([typescript-inbox](#evidence-typescript-inbox)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
 | outbox | native ([typescript-outbox](#evidence-typescript-outbox)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
 | scheduling | gateway ([typescript-scheduling](#evidence-typescript-scheduling)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
@@ -86,7 +86,7 @@ Real-cloud evidence: rabbitmq: **not-applicable**; azure-service-bus: **not-reco
 
 ### Evidence cloud-gaps
 
-Go has no shipped Azure/AWS adapters, TypeScript has an Azure Service Bus events adapter only (no AWS), and Python's AWS adapter carries events and commands with the outbox. Protocol interoperability and a pluggable transport interface do not provide native cloud SDK parity. No successful real-cloud runs are recorded here.
+Go has no shipped Azure/AWS adapters, TypeScript has an Azure Service Bus events and commands adapter only (no AWS), and Python's AWS adapter carries events and commands with the outbox. Protocol interoperability and a pluggable transport interface do not provide native cloud SDK parity. No successful real-cloud runs are recorded here.
 
 Sources: [docs/transports.md](../docs/transports.md), [docs/live-cloud.md](../docs/live-cloud.md).
 
@@ -476,9 +476,9 @@ Sources: [python/src/polytransit/aws_sns_sqs.py](../python/src/polytransit/aws_s
 
 Tests: [python/tests/test_aws_sns_sqs.py](../python/tests/test_aws_sns_sqs.py), [python/tests/test_aws_sns_sqs_reliability.py](../python/tests/test_aws_sns_sqs_reliability.py).
 
-### Evidence typescript-azure-events
+### Evidence typescript-azure-servicebus
 
-Optional peer dependency @azure/service-bus, separate entry point polytransit/azure-servicebus: contract-governed events over Service Bus topics and subscriptions with the .NET entity names and wire format, one copy per subscribed application, competing workers per application, schema validation, verify-existing and create-if-missing, publish-outcome classification, health, basic settlement (retry, dead-letter with diagnostics as properties). Tested against the Service Bus emulator in CI; the real-namespace create-if-missing test is gated and no real-cloud run is recorded. Events only: commands (PT-934), request/reply, notifications and native scheduling raise UnsupportedTransportCapabilityError; the inbox, outbox and failure/recovery on Azure are separate stories.
+Optional peer dependency @azure/service-bus, separate entry point polytransit/azure-servicebus: contract-governed events over Service Bus topics and subscriptions with the .NET entity names and wire format, one copy per subscribed application, competing workers per application, schema validation, verify-existing and create-if-missing, publish-outcome classification, health, basic settlement (retry, dead-letter with diagnostics as properties). Tested against the Service Bus emulator in CI; the real-namespace create-if-missing test is gated and no real-cloud run is recorded. Point-to-point commands over queues `<endpoint>/<contract>._command` (PT-934): competing workers, EndpointNotFoundError for a missing queue, never created by a sender. Request/reply, notifications and native scheduling raise UnsupportedTransportCapabilityError; the inbox, outbox and failure/recovery on Azure are separate stories.
 
 Sources: [typescript/src/azure-servicebus.ts](../typescript/src/azure-servicebus.ts), [docs/azure-service-bus-typescript.md](../docs/azure-service-bus-typescript.md), [docs/azure-service-bus.md](../docs/azure-service-bus.md), [docs/adr/016-azure-service-bus-events.md](../docs/adr/016-azure-service-bus-events.md).
 
