@@ -136,7 +136,7 @@ polytransit.New(polytransit.Config{ApplicationName: "orders", Transport: myTrans
 `Publishes`, `Consumes`, `Sends`, `Handles`, `Requests` and `Responds` return an `UnsupportedCapabilityError` (matches `ErrUnsupportedCapability`) when declared against a transport without that
 capability. The RabbitMQ options on `Config` (`Prefetch`, `QueueType`, `ContractQueueTypes`, `ConfirmTimeout`, `FailOnUnroutable`) belong to the adapter: combined with `Transport` they are an error, as is
 a transport serving a different application. `InMemoryTransport` is a broker-free double for unit tests and a reference for adapter authors. The Go package is one module, so `RabbitMQTransport` and
-amqp091 stay in it (the same documented exception as Python and TypeScript). The wire format and the public `Messaging` API are unchanged.
+amqp091 stay in it (the same documented exception as Python and TypeScript). Cloud adapters are separate Go modules (`go/azureservicebus`, PT-936), so a RabbitMQ-only `go.mod` lists no cloud SDK; they use the exported helpers of `transport_adapter.go` (header names, `RetryCount`, `ProvisioningMode`, `ResourceMissingError`). The wire format and the public `Messaging` API are unchanged.
 
 ## Outbox and scheduling
 

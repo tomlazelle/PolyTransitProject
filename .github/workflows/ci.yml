@@ -184,6 +184,40 @@ jobs:
         if: always()
         run: docker rm -f localstack
 
+  # PT-936: the Go Azure Service Bus adapter (its own module) against the Service Bus emulator.
+  go-azure-servicebus:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go/go.mod
+          cache-dependency-path: go/azureservicebus/go.sum
+      - name: Start the Service Bus emulator
+        run: |
+          docker compose -f docker-compose.servicebus.yml up -d --wait
+          for _ in $(seq 1 60); do
+            logs="$(docker compose -f docker-compose.servicebus.yml logs servicebus 2>&1)"   # captured first: grep -q would SIGPIPE the writer under pipefail
+            if grep -q "Emulator Service is Successfully Up" <<<"$logs"; then exit 0; fi
+            sleep 5
+          done
+          echo "::error title=Service Bus emulator::it did not become ready"; docker compose -f docker-compose.servicebus.yml logs; exit 1
+      - name: Go Azure Service Bus tests
+        working-directory: go/azureservicebus
+        env:
+          POLYTRANSIT_ASB_CONNECTION_STRING: Endpoint=sb://localhost;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;
+        run: |
+          test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+          go vet ./...
+          go test -race -count=1 ./...
+      - name: Emulator logs on failure
+        if: failure()
+        run: docker compose -f docker-compose.servicebus.yml logs
+      - name: Stop
+        if: always()
+        run: docker compose -f docker-compose.servicebus.yml down -v
+
   # PT-933: the TypeScript Azure Service Bus adapter against the Service Bus emulator (its own job, like the Python one).
   typescript-azure-servicebus:
     runs-on: ubuntu-latest

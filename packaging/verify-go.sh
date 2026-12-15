@@ -43,3 +43,15 @@ go vet ./...
 go run .
 # The module's own manifest must be tidy, or a consumer's `go mod tidy` rewrites it.
 cd "$root/go" && go mod tidy -diff
+# PT-936: the core module must list no cloud SDK (the Azure adapter is its own module, go/azureservicebus).
+if grep -qi "azure" "$root/go/go.mod" "$root/go/go.sum"; then
+  echo "go/go.mod or go.sum lists an Azure module: the Azure adapter belongs in go/azureservicebus" >&2
+  exit 1
+fi
+hits="$(grep -rln --include='*.go' -e 'github.com/Azure/' "$root/go" | grep -v '/azureservicebus/' || true)"   # captured first: grep -q would SIGPIPE the writer under pipefail
+if [ -n "$hits" ]; then
+  echo "a core Go file imports an Azure SDK" >&2
+  exit 1
+fi
+# The adapter module builds, is tidy and vets against this checkout.
+cd "$root/go/azureservicebus" && go mod tidy -diff && go vet ./...
