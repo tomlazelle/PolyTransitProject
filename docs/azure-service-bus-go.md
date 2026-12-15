@@ -3,7 +3,7 @@
 Contract-governed **events** over Azure Service Bus topics and subscriptions (PT-936) and point-to-point **commands** over queues (PT-937) for the Go SDK. It uses the same entity names, message properties and settlement behaviour as the
 .NET adapter ([Azure Service Bus (.NET)](azure-service-bus.md), [ADR 016](adr/016-azure-service-bus-events.md)) and the [Python](azure-service-bus-python.md) and [TypeScript](azure-service-bus-typescript.md) adapters, so a Go producer and a .NET, Python or
 TypeScript consumer (or the reverse) exchange real Service Bus messages. **Request/response, registry notifications and native scheduling are not supported** here and fail
-explicitly (`*polytransit.UnsupportedCapabilityError`); the full failure and recovery behaviour and the outbox through this adapter are a separate story (PT-938).
+explicitly (`*polytransit.UnsupportedCapabilityError`); settlement, lock renewal and loss, redelivery, dead-lettering and the PostgreSQL outbox through this adapter are described under [Reliability](#reliability-how-settlement-maps-to-service-bus) (PT-938).
 
 The adapter is **its own Go module**, `github.com/tomlazelle/PolyTransitProject/go/azureservicebus` (directory `go/azureservicebus`), so a RabbitMQ-only application's `go.mod` never lists an Azure SDK:
 
@@ -90,10 +90,37 @@ SQL filter  [x-target-application] IS NULL OR [x-target-application] = '<applica
 * **Consume:** peek-lock. The Go SDK does not renew locks, so the transport renews a message's lock at half its remaining time while the handler runs, up to `MaxLockRenewal` (default 5 minutes). `MaxConcurrentCalls` handlers run at once per subscription.
 * **Settlement:** `ack`/`discard` complete; `retry` and `defer` schedule a copy addressed to this application's subscription (`x-target-application`, a fresh broker id, `x-retry-count`) and complete the original;
   `invalid` and `fault` dead-letter with reason `invalid` / `fault`, and the diagnostics (`x-error-*`, `x-invalid-*`) are **properties** of the dead-lettered message as in .NET (and also in the description). A delivery that cannot be settled
-  (a lost lock, a lost connection) is abandoned after a one second pause; the broker redelivers and its max delivery count applies. The settlement is basic here; its failure modes are PT-938.
+  (a lost lock, a lost connection) is abandoned after a one second pause; the broker redelivers and its max delivery count applies. The failure modes are under Reliability below.
 * **Shutdown:** `Stop` stops taking deliveries, lets in-flight handlers finish within `ShutdownTimeout`, then closes; what is still running is delivered again.
 * **Health:** `IsReady` is false before start, after stop, and for 10 seconds after the last problem a sender or receiver reported (a connection error, or a deleted subscription or lost role, which is logged as an error and stays unhealthy). A publish in the window still tries; one that fails is unknown or not sent as above.
 * **Counters:** `transport.Stats()` (`Published`, `PublishFailed` by neutral outcome, `Settled` by disposition, `Abandoned`, `LockLost`). There are no OpenTelemetry meters yet; trace propagation (`traceparent`) is the core's.
+
+## Reliability: how settlement maps to Service Bus
+
+The mapping is the .NET one ([reliability](azure-service-bus.md#reliability-how-settlement-maps-to-service-bus)) and the [Python](azure-service-bus-python.md#reliability-how-settlement-maps-to-service-bus) and [TypeScript](azure-service-bus-typescript.md#reliability-how-settlement-maps-to-service-bus) adapters'; this is what the Go adapter does and what `reliability_test.go` proves. The settlement code is shared by an event subscription and a command queue; the dispositions, locks and the delivery limit are tested on a subscription, and retry then dead-letter on a command queue in `transport_test.go`.
+
+| PolyTransit result | Service Bus action | Notes |
+| --- | --- | --- |
+| `Ack` | complete | |
+| `Retry` (attempts left) | schedule a copy for the retry delay, then complete the original | `x-retry-count`, `x-retry-reason`, `x-retry-timestamp` (UTC) are set; the canonical `x-message-id` is unchanged, the copy has a fresh broker id |
+| `Defer` | schedule a copy, then complete | `x-retry-count` is **not** advanced: no attempt is spent; `x-retry-reason` says why |
+| `Fault` (attempts exhausted) | dead-letter, reason `fault` | the description holds the reason and `x-error-timestamp=...; x-error-consumer=...`, which are also properties |
+| `Invalid` | dead-letter, reason `invalid` | the description holds the reason, `x-invalid-errors=[{path,message}]`, timestamp and consumer |
+| `Discard` | complete | dropped on purpose, by the handler's decision; nothing is parked |
+| a settlement fails (the connection or lock is lost, an unknown disposition) | abandon, then a 1 second pause before the next delivery | the broker redelivers; at its max delivery count it dead-letters with reason `MaxDeliveryCountExceeded` |
+| shutdown timeout elapsed | the links are closed with the handler still running, so the message goes back to the broker | another worker takes it after the lock expires (tested: a stop mid-handler) |
+
+* **Two counters, no conflict.** `x-retry-count` governs handler failures: each retry is a new copy, so the broker's delivery count restarts. The broker's max delivery count governs infrastructure failures, ending in the dead-letter queue, never in silent loss. Tested: ten abandoned deliveries of one message, then `MaxDeliveryCountExceeded` with the original `x-message-id`.
+* **Lock expiry.** The Go SDK does not renew locks, so the transport renews a message's lock at half its remaining time while the handler runs, up to `MaxLockRenewal` (a negative value turns it off): a 13 second handler on a 5 second lock is delivered once. A renewal that fails is logged and stops. A handler that outlives the lock loses it; the broker delivers the message again **with the same message id** while the first handler is still running, the first handler's completion is refused and counted in `Stats().LockLost`. Use the [inbox](idempotency.md): a handler must tolerate being run twice.
+* **Settlement ambiguity.** A completion that fails after the handler succeeded leaves the message to be delivered again, and a scheduled retry copy followed by a failed completion delivers twice. Both are at-least-once with the same message id, never loss.
+* **Duplicates.** A message published twice under one id (a publisher retry after an unknown outcome) is delivered twice with that id; the inbox runs the handler once (tested for events and commands).
+* **Replay identity.** Replay a dead-lettered message with the recipe in the [.NET guide](azure-service-bus.md#operating-it): the same `x-message-id`, a fresh broker `MessageId`, without `x-retry-*`, `x-error-*` and `x-invalid-*`, with `x-target-application` set to the failing application and `x-replay-count` incremented. Tested: the replay reaches only that application, with the original canonical id and a full set of attempts (retry count 0). There is no Go replay tool for Service Bus; `polytransit-admin` does not read it.
+* **Transient connection failure and unknown outcomes.** A paused broker makes a publish *unknown* (counted in `Stats().PublishFailed["unknown"]`, tested directly and through the outbox) and the transport reports itself not ready for 10 seconds; the SDK reconnects by itself and a later publish succeeds. A row whose outcome was unknown stays pending in the outbox, and its retry reuses the message id.
+* **Counters.** `transport.Stats()`: `Published`, `PublishFailed` by neutral outcome (`not-sent`, `rejected`, `unknown`, `unroutable`), `Settled` by disposition, `Abandoned`, `LockLost`. The .NET adapter's OpenTelemetry meter has no Go counterpart here; export the counters yourself.
+
+### Outbox
+
+The [Go outbox](outbox-go.md) dispatches events and commands through this transport like any other (it creates the event route on demand and calls `Publish` with the stored bytes and id). Tested against the emulator and PostgreSQL: a row is delivered with its stored message id; an unknown outcome leaves the row pending and the retry reuses the id; a dispatcher that dies after the broker accepted a row (before recording "sent") publishes it again after its lease expires, with the same id, so the consumer sees it twice and the inbox once, and the row is never lost; a row for a missing topic is *not sent* but charged against `MaxAttempts` (a configuration problem, unlike an unreachable broker) and ends as poison. The .NET standalone outbox dispatcher writes the same messages (the same wire format) to the same entities; a live run of the .NET dispatcher against a Go consumer is not part of CI, and nothing here claims more than the tests above.
 
 ## Configuration reference
 
@@ -111,7 +138,7 @@ SQL filter  [x-target-application] IS NULL OR [x-target-application] = '<applica
 
 ## Tests
 
-`go/azureservicebus/transport_test.go`. The first group needs no broker. The rest run against the Service Bus **emulator** (`docker compose -f docker-compose.servicebus.yml up -d --wait`, `POLYTRANSIT_ASB_CONNECTION_STRING`;
+`go/azureservicebus/transport_test.go` and `reliability_test.go` (every disposition, lock renewal and loss, the broker's delivery limit, replay identity, the counters, a paused broker, and the outbox: they also need PostgreSQL, `POLYTRANSIT_POSTGRES_URL`, and for the paused-broker tests `POLYTRANSIT_ASB_PAUSE_CMD` / `POLYTRANSIT_ASB_UNPAUSE_CMD`, for example `docker pause polytransit-servicebus-servicebus-1`, which must run on the host that can reach Docker). In `transport_test.go` the first group needs no broker. The rest run against the Service Bus **emulator** (`docker compose -f docker-compose.servicebus.yml up -d --wait`, `POLYTRANSIT_ASB_CONNECTION_STRING`;
 the entities come from `conformance/servicebus/emulator-config.json`, so the adapter runs `VerifyExisting` without the management API, how a namespace managed by infrastructure code is used): fan-out of one copy per subscribed application with the envelope intact,
 competing workers, the wire format read and written like the .NET adapter, a delivery that is not an envelope dead-lettered, a missing subscription and a missing topic, retry then success, dead-lettering with the fault reason for that application only,
 and a graceful and an interrupted stop; for commands (queues `azapp1/conf.cmd0..7`): one worker of the endpoint per command with the identity kept and the send accepted before it is handled, a missing endpoint, a handler's startup on a missing queue, the .NET wire format, an inbox duplicate, and retry on the queue then dead-letter. The tests use each emulator topic once, so start a fresh emulator for each run (`docker compose down -v`). `TestRealNamespaceCreateIfMissingRoundTrip` runs only with
@@ -120,5 +147,5 @@ and a graceful and an interrupted stop; for commands (queues `azapp1/conf.cmd0..
 ## Limits
 
 * Events and commands only; request/response, notifications, native scheduling and FIFO are not supported. The Go core has no replay tool for Azure: replay a dead-lettered message with the [operator recipe](transports.md#message-identity-and-replay).
-* No outbox through this adapter yet, and the .NET standalone dispatcher is not run against it (PT-938).
+* The .NET standalone outbox dispatcher is not run against this adapter in CI, there is no Go replay tool or OpenTelemetry meter, and no real-cloud run of the reliability tests is recorded.
 * Ordering is not guaranteed and delivery is at-least-once: use the [inbox](idempotency.md).
