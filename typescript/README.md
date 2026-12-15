@@ -67,5 +67,5 @@ and fail explicitly. See [`docs/azure-service-bus-typescript.md`](../docs/azure-
 ## AWS SNS/SQS (optional, events and commands)
 
 `npm install @aws-sdk/client-sns @aws-sdk/client-sqs @aws-sdk/client-sts`, then `new Messaging({ applicationName, transport: new AwsSnsSqsTransport(app, { region }) })` from `polytransit/aws-sns-sqs`: events over SNS topics fanned out to SQS
-queues and point-to-point commands over direct SQS queues, with the .NET adapter's names and wire format, `verify-existing` or `create-if-missing` provisioning, and the neutral publish outcomes. Request/response and notifications are not supported and fail
+queues and point-to-point commands over direct SQS queues, with the .NET adapter's names and wire format, `verify-existing` or `create-if-missing` provisioning, and the neutral publish outcomes. Settlement maps to SQS with parking-queue redrive, and the PostgreSQL outbox dispatches through it. Request/response and notifications are not supported and fail
 explicitly. See [`docs/aws-sns-sqs-typescript.md`](../docs/aws-sns-sqs-typescript.md).
