@@ -229,7 +229,7 @@ export class AwsSnsSqsTransport implements MessageTransport, ConsumerTransport, 
     const o = this.o;
     try {
       const common = { region: o.region, ...(o.serviceUrl ? { endpoint: o.serviceUrl } : {}), ...(o.credentials ? { credentials: o.credentials } : {}), maxAttempts: o.maxRetries + 1 };
-      const handler = (extraMs: number) => ({ requestHandler: { requestTimeout: o.operationTimeoutMs + extraMs, connectionTimeout: o.operationTimeoutMs } });
+      const handler = (extraMs: number) => ({ requestHandler: { requestTimeout: o.operationTimeoutMs + extraMs, connectionTimeout: o.operationTimeoutMs, throwOnRequestTimeout: true } });
       this.sns = new SNSClient({ ...common, ...handler(0) });
       // A receive long-polls: its request timeout must outlast the wait.
       this.sqs = new SQSClient({ ...common, ...handler(o.waitTimeSeconds * 1000) });

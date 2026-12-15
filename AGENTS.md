@@ -64,7 +64,7 @@ Guide: `docs/azure-service-bus-typescript.md`. Code: `typescript/src/azure-servi
 
 ## AWS SNS/SQS in TypeScript (events and commands)
 
-Guide: `docs/aws-sns-sqs-typescript.md`. Code: `typescript/src/aws-sns-sqs.ts` (entry point `polytransit/aws-sns-sqs`, optional peers `@aws-sdk/client-sns`, `client-sqs`, `client-sts`); tests: `typescript/test/aws-sns-sqs.test.ts` (LocalStack 4.4, `POLYTRANSIT_AWS_ENDPOINT_URL`).
+Guide: `docs/aws-sns-sqs-typescript.md`. Code: `typescript/src/aws-sns-sqs.ts` (entry point `polytransit/aws-sns-sqs`, optional peers `@aws-sdk/client-sns`, `client-sqs`, `client-sts`); tests: `typescript/test/aws-sns-sqs.test.ts` and `aws-sns-sqs-reliability.test.ts` (LocalStack 4.4, `POLYTRANSIT_AWS_ENDPOINT_URL`; the reliability file also needs PostgreSQL for the outbox and pauses LocalStack, so run the files one at a time). The AWS SDK's request timeout only warns unless `throwOnRequestTimeout` is set: keep it set.
 
 - **Isolation.** Nothing in `typescript/src/index.ts` or the core may import `@aws-sdk/*` or `./aws-sns-sqs.js`; `packaging/verify-typescript.sh` checks that the package loads no AWS SDK and the subpath works with the peers installed.
 - **Same wire as .NET and Python.** Names `pt-` + escaped contract / `pt-<app>__<contract>` (+ `__dlq` parking queue), raw message delivery, every header in the one `polytransit-headers` attribute, parked messages carry `polytransit-parked-reason`. Change names or attributes in `docs/aws-sns-sqs.md` and the .NET adapter first.
