@@ -1,8 +1,8 @@
 # Azure Service Bus transport (TypeScript)
 
-Contract-governed **events** over Azure Service Bus topics and subscriptions for the TypeScript SDK (PT-933). It uses the same entity names, message properties and settlement behaviour as the
+Contract-governed **events** over Azure Service Bus topics and subscriptions (PT-933) and point-to-point **commands** over queues (PT-934) for the TypeScript SDK. It uses the same entity names, message properties and settlement behaviour as the
 .NET adapter ([Azure Service Bus (.NET)](azure-service-bus.md), [ADR 016](adr/016-azure-service-bus-events.md)) and the [Python adapter](azure-service-bus-python.md), so a TypeScript producer and a .NET or
-Python consumer (or the reverse) exchange real Service Bus messages. **Commands (PT-934), request/response, registry notifications and native scheduling are not supported** here and fail
+Python consumer (or the reverse) exchange real Service Bus messages. **Request/response, registry notifications and native scheduling are not supported** here and fail
 explicitly (`UnsupportedTransportCapabilityError`); reliability and the inbox/outbox through this adapter are separate stories (PT-935).
 
 The adapter is a separate entry point with an optional peer dependency: `npm install @azure/service-bus` (and `@azure/identity` for managed identity or Microsoft Entra ID), then
@@ -92,13 +92,27 @@ SQL filter  [x-target-application] IS NULL OR [x-target-application] = '<applica
 | `operationTimeoutMs` | 30000 | one send; past it the outcome is unknown |
 | `maxRetries` | 3 | retries inside the SDK |
 
+## Commands (point-to-point)
+
+`m.sends("orders.cancel-order:1.0")` then `await m.send("orders.cancel-order", "billing", payload)` sends a command to the endpoint `billing`; `m.handles(...)` in the `billing` application consumes it.
+
+* **One queue per endpoint and contract**: `<endpoint>/<contract>._command` (the .NET name; `/` cannot occur in an endpoint, so two pairs never share a queue). Workers of the endpoint compete on it: each command goes to exactly one worker and is never
+  delivered to event subscribers, even if an event topic of the same contract name exists.
+* **The receiving application owns the queue.** `create-if-missing` creates it at startup (needs Manage); `verify-existing` (default) fails the startup with `TransportResourceMissingError` naming the queue. A sender needs only Send and never creates a
+  queue: a missing one is `EndpointNotFoundError` (an *unroutable* outcome, so a typo in an endpoint is an error, not a new queue). An existing queue is never altered.
+* **Accepted is not handled.** `send` resolves when the broker holds the command, whether or not a worker is running; handling happens later, with the retry and dead-letter behaviour below. A timeout is an *unknown* outcome.
+* **Identity is preserved**: the broker `MessageId` is `x-message-id`, `x-message-kind=command` and `x-endpoint` travel as properties with the contract, version, correlation and trace headers; the inbox consumer key is `<application>.<contract>._command`.
+* **Settlement**: a retry or deferral puts a copy back on the same queue (fresh broker id, same `x-message-id`, scheduled for the delay); an invalid or repeatedly failing command is dead-lettered on the queue's own dead-letter queue with the
+  reason and diagnostics.
+* **At-least-once.** A delivery can repeat (a lost lock, a stop mid-handler, a publisher retry after an unknown outcome); use the inbox to suppress duplicates by message id. `ttlMs` becomes time-to-live; `persistent: false` is ignored (always durable).
+
 ## Tests
 
-`typescript/test/azure-servicebus.test.ts`: unit tests (names, options, outcome mapping, refused commands) need no broker; the rest run against the Service Bus **emulator** (`docker compose -f docker-compose.servicebus.yml up -d --wait`,
+`typescript/test/azure-servicebus.test.ts`: unit tests (names, options, outcome mapping) need no broker; the rest run against the Service Bus **emulator** (`docker compose -f docker-compose.servicebus.yml up -d --wait`,
 `POLYTRANSIT_ASB_CONNECTION_STRING`; entities from `conformance/servicebus/emulator-config.json`; restart it between local runs): fan-out to independent applications, work sharing, the wire format both ways (a message written the way
-.NET writes one is consumed), validation and dead-lettering, `verify-existing` against missing resources, retry then fault, and a stop mid-handler. CI job `typescript-azure-servicebus`. The real-namespace test runs only with `POLYTRANSIT_ASB_REAL_CONNECTION_STRING` ([live cloud](live-cloud.md)); no real-cloud run is recorded.
+.NET writes one is consumed), validation and dead-lettering, `verify-existing` against missing resources, retry then fault, and a stop mid-handler; for commands: competing workers on one endpoint (each command once, never fanned out as an event), the .NET wire shape both ways, a missing endpoint, a missing queue at startup, a duplicate suppressed by the inbox, and retry then dead-letter on the queue. CI job `typescript-azure-servicebus`. The real-namespace test runs only with `POLYTRANSIT_ASB_REAL_CONNECTION_STRING` ([live cloud](live-cloud.md)); no real-cloud run is recorded.
 
 ## Limitations
 
-* Events only: commands (PT-934), the inbox and outbox through this adapter and the failure and recovery tests (PT-935) are separate stories; request/response, notifications and native scheduling are not supported.
+* Events and commands only: the inbox and outbox through this adapter and the failure and recovery tests (PT-935) are separate stories; request/response, notifications and native scheduling are not supported.
 * The emulator has no management API, so `create-if-missing` is tested only by the gated real-namespace test.

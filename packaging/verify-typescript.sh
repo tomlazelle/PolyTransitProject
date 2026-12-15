@@ -69,7 +69,7 @@ cat > azure.mjs <<'JS'
 import { TransportCapabilities } from "polytransit";
 import { AzureServiceBusTransport } from "polytransit/azure-servicebus";
 const t = new AzureServiceBusTransport("app", { connectionString: "Endpoint=sb://x;SharedAccessKeyName=k;SharedAccessKey=v" });
-if (t.provider !== "azure-service-bus" || !(t.capabilities & TransportCapabilities.Events) || (t.capabilities & TransportCapabilities.Commands) || (t.capabilities & TransportCapabilities.RequestReply)) throw new Error("capabilities");
+if (t.provider !== "azure-service-bus" || !(t.capabilities & TransportCapabilities.Events) || !(t.capabilities & TransportCapabilities.Commands) || (t.capabilities & TransportCapabilities.RequestReply)) throw new Error("capabilities");
 console.log("typescript azure extra ok");
 JS
 node azure.mjs

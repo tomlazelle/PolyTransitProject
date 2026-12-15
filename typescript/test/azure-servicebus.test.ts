@@ -7,11 +7,11 @@ import { randomUUID } from "node:crypto";
 import { ServiceBusClient, ServiceBusAdministrationClient } from "@azure/service-bus";
 import { describe, expect, it } from "vitest";
 import {
-  ContractIdentity, ContractValidationError, InMemoryInboxStore, Messaging, PublishOutcomeUnknownError, PublishRejectedError, SchemaValidator, StartupError, TransportCapabilities,
+  ContractIdentity, ContractValidationError, EndpointNotFoundError, InMemoryInboxStore, Messaging, PublishOutcomeUnknownError, PublishRejectedError, SchemaValidator, StartupError, TransportCapabilities,
   TransportProvisioningMode, TransportResourceMissingError, TransportUnavailableError, UnsupportedTransportCapabilityError, classifyPublishOutcome, type MessageContext,
   type OutboundTransportMessage,
 } from "../src/index.js";
-import { AzureServiceBusTransport, subscriptionFor, targetFilter, topicFor, type AzureServiceBusOptions } from "../src/azure-servicebus.js";
+import { AzureServiceBusTransport, commandQueueFor, subscriptionFor, targetFilter, topicFor, type AzureServiceBusOptions } from "../src/azure-servicebus.js";
 
 const EMULATOR = process.env.POLYTRANSIT_ASB_CONNECTION_STRING;
 const REAL = process.env.POLYTRANSIT_ASB_REAL_CONNECTION_STRING;
@@ -96,18 +96,18 @@ describe("the Azure Service Bus transport: no broker needed", () => {
   it("creates nothing by default and declares exactly what it supports", () => {
     const t = new AzureServiceBusTransport("app", { connectionString: "x" });
     expect(t.provider).toBe("azure-service-bus");
-    for (const c of ["Events", "Consuming", "EventRouteProvisioning", "CreatesResources", "PreprovisionedResources"] as const) expect(t.capabilities & TransportCapabilities[c]).toBe(TransportCapabilities[c]);
-    for (const c of ["Commands", "RequestReply", "Notifications", "DelayedDelivery", "UnroutableDetection"] as const) expect(t.capabilities & TransportCapabilities[c]).toBe(0);
+    for (const c of ["Events", "Consuming", "Commands", "EventRouteProvisioning", "CreatesResources", "PreprovisionedResources"] as const) expect(t.capabilities & TransportCapabilities[c]).toBe(TransportCapabilities[c]);
+    for (const c of ["RequestReply", "Notifications", "DelayedDelivery", "UnroutableDetection"] as const) expect(t.capabilities & TransportCapabilities[c]).toBe(0);
     expect(new AzureServiceBusTransport("app", { connectionString: "x", useManagementApi: false }).capabilities & TransportCapabilities.CreatesResources).toBe(0);
     const m = new Messaging({ applicationName: "app", transport: t });
-    expect(() => m.sends("scratch.do:1.0", { validate: false })).toThrow(UnsupportedTransportCapabilityError);
+    expect(() => m.sends("scratch.do:1.0", { validate: false })).not.toThrow();
     expect(() => m.requests("a.ask:1.0", "a.answer:1.0", { validate: false })).toThrow(UnsupportedTransportCapabilityError);
   });
 
-  it("keys the inbox on <application>.<contract> and refuses a command consumer name", () => {
+  it("keys the inbox on <application>.<contract> and <application>.<contract>._command", () => {
     const t = new AzureServiceBusTransport("billing", { connectionString: "x" });
     expect(t.consumerName(ContractIdentity.parse("orders.order-submitted:1.0"), false)).toBe("billing.orders.order-submitted");
-    expect(() => t.consumerName(ContractIdentity.parse("orders.cancel-order:1.0"), true)).toThrow(UnsupportedTransportCapabilityError);
+    expect(t.consumerName(ContractIdentity.parse("orders.cancel-order:1.0"), true)).toBe("billing.orders.cancel-order._command");
   });
 
   it("classifies a missing resource as not sent and a rejection as rejected", () => {
@@ -119,11 +119,17 @@ describe("the Azure Service Bus transport: no broker needed", () => {
   const message = (name: string, extra: Partial<OutboundTransportMessage> = {}): OutboundTransportMessage =>
     ({ contract: ContractIdentity.parse(`${name}:1.0`), body: Buffer.from("{}"), headers: { "x-message-id": randomUUID() }, ...extra });
 
-  it("refuses a command and never sends it as an event", async () => {
+  it("names the command queue like the .NET adapter and refuses a name that can never be one", () => {
+    expect(commandQueueFor("billing", "orders.cancel-order")).toBe("billing/orders.cancel-order._command");
+    expect(() => commandQueueFor("bil ling", "orders.cancel-order")).toThrow(/queue name/);
+    expect(() => commandQueueFor("a", "b".repeat(300))).toThrow(/queue name/);
+  });
+
+  it("rejects a command whose queue name can never exist, not retried as a missing endpoint", async () => {
     const t = new AzureServiceBusTransport("app", { connectionString: "x" });
     (t as any).client = {};
     (t as any).started = true;
-    await expect(t.publish(message("a.b", { endpoint: "billing" }))).rejects.toBeInstanceOf(UnsupportedTransportCapabilityError);
+    await expect(t.publish(message("a.b", { endpoint: "bil ling" }))).rejects.toBeInstanceOf(PublishRejectedError);
   });
 
   it("rejects a name that can never be a topic, not retried as a missing resource", async () => {
@@ -141,7 +147,7 @@ describe("the Azure Service Bus transport: no broker needed", () => {
     const t = new AzureServiceBusTransport("app", { connectionString: "x" });
     (t as any).client = {};
     (t as any).started = true;
-    (t as any).senders.set("a.b", { sendMessages: async (m: unknown) => void sent.push(m) });
+    (t as any).senders.set("t:a.b", { sendMessages: async (m: unknown) => void sent.push(m) });
     await t.publish(message("a.b", { ttlMs: 30_000 }));
     expect(sent[0].timeToLive).toBe(30_000);
     expect(sent[0].contentType).toBe("application/json");
@@ -153,7 +159,7 @@ describe("the Azure Service Bus transport: no broker needed", () => {
     (t as any).client = {};
     (t as any).started = true;
     const failure = Object.assign(new Error("token endpoint unreachable"), { name: "AuthenticationError" });
-    (t as any).senders.set("a.b", { sendMessages: async () => { throw failure; } });
+    (t as any).senders.set("t:a.b", { sendMessages: async () => { throw failure; } });
     const error = await t.publish(message("a.b")).catch((e) => e);
     expect(error).toBeInstanceOf(TransportUnavailableError);
     expect(error).not.toBeInstanceOf(PublishOutcomeUnknownError);
@@ -409,6 +415,175 @@ emulator("the Azure Service Bus transport against the emulator", () => {
   }, 120_000);
 });
 
+let commandCounter = 0;
+const nextCommand = () => {
+  const n = commandCounter++;
+  if (n >= 8) throw new Error("the emulator configuration has 8 command queues; add more to conformance/servicebus/emulator-config.json");
+  return `conf.cmd${n}`;
+};
+
+function cmdBus(app: string, contract: string, handler?: (ctx: MessageContext) => void | Promise<void>, o: { sender?: boolean; attempts?: number; inbox?: boolean } = {}): Messaging {
+  const m = new Messaging({
+    applicationName: app, transport: new AzureServiceBusTransport(app, options()), retryInitialDelayMs: 0, retryJitter: false, maxConsumerAttempts: o.attempts ?? 5,
+    shutdownTimeoutMs: 5000, logger: process.env.TS_DEBUG ? console : undefined, ...(o.inbox ? { inbox: new InMemoryInboxStore() } : {}),
+  } as any);
+  if (o.sender !== false) m.sends(`${contract}:1.0`, { validate: false });
+  if (handler) m.handles(`${contract}:1.0`, handler, { validate: false });
+  return m;
+}
+
+/** Everything on a queue (or its dead-letter queue), taken off it unless `keep`. */
+async function rawQueue(queue: string, o: { deadLetter?: boolean; waitMs?: number; keep?: boolean } = {}) {
+  const client = new ServiceBusClient(EMULATOR!);
+  try {
+    const receiver = client.createReceiver(queue, { ...(o.deadLetter ? { subQueueType: "deadLetter" as const } : {}), receiveMode: "peekLock", skipParsingBodyAsJson: true });
+    const messages = await receiver.receiveMessages(10, { maxWaitTimeInMs: o.waitMs ?? 10_000 });
+    for (const m of messages) await (o.keep ? receiver.abandonMessage(m) : receiver.completeMessage(m));
+    await receiver.close();
+    return messages;
+  } finally {
+    await client.close();
+  }
+}
+
+emulator("the Azure Service Bus transport: commands against the emulator", () => {
+  it("delivers a command to one worker of the endpoint, never fanned out as an event", async () => {
+    const contract = nextCommand();
+    const got: [number, string][] = [];
+    const worker = (n: number) => async (ctx: MessageContext) => { await wait(50); got.push([n, ctx.payload.text]); };
+    const workers = [1, 2, 3].map((n) => cmdBus("azapp1", contract, worker(n), { sender: false }));
+    const sender = cmdBus("azproducer", contract);
+    for (const m of [...workers, sender]) await m.start();
+    try {
+      for (let i = 0; i < 20; i++) await sender.send(contract, "azapp1", { text: String(i) }, { correlationId: "c-cmd" });
+      await until(() => got.length >= 20);
+      await wait(2000);
+    } finally {
+      for (const m of [sender, ...workers]) await m.stop();
+    }
+    expect(got.map(([, t]) => t).sort()).toEqual(Array.from({ length: 20 }, (_, i) => String(i)).sort());   // each command once: competing workers, no duplicates, none lost
+    expect(new Set(got.map(([n]) => n)).size).toBeGreaterThan(1);
+  }, 90_000);
+
+  it("keeps identity and headers, is accepted before any worker runs, and handles a command written like the .NET adapter", async () => {
+    const contract = nextCommand();
+    const queue = `azapp1/${contract}._command`;
+    const sender = cmdBus("azproducer", contract);
+    await sender.start();
+    let sentId: string;
+    try {
+      sentId = await sender.send(contract, "azapp1", { text: "wait for me" }, { correlationId: "c-7" });   // accepted: the broker holds it, nothing handles it yet
+    } finally {
+      await sender.stop();
+    }
+    const [raw] = await rawQueue(queue, { keep: true });
+    const props = raw!.applicationProperties as Record<string, string>;
+    expect(raw!.messageId).toBe(props["x-message-id"]);
+    expect(raw!.messageId).toBe(sentId);
+    expect(raw!.contentType).toBe("application/json");
+    expect(raw!.correlationId).toBe("c-7");
+    expect(props["x-message-kind"]).toBe("command");
+    expect(props["x-endpoint"]).toBe("azapp1");
+    expect(props["x-message-type"]).toBe(contract);
+    expect(props["x-source"]).toBe("azproducer");
+
+    const got: MessageContext[] = [];
+    const worker = cmdBus("azapp1", contract, (ctx) => void got.push(ctx), { sender: false });
+    await worker.start();
+    const client = new ServiceBusClient(EMULATOR!);
+    try {
+      await until(() => got.length === 1);   // handled later, by a worker that started after the send
+      const netId = randomUUID();
+      const envelope = { ...JSON.parse((raw!.body as Buffer).toString("utf8")), messageId: netId, source: "dotnet-app", correlationId: "net-corr" };
+      const headers = { ...props, "x-message-id": netId, "x-source": "dotnet-app", "x-correlation-id": "net-corr" };
+      const raw2 = client.createSender(queue);
+      await raw2.sendMessages({ body: Buffer.from(JSON.stringify(envelope)), contentType: "application/json", messageId: netId, correlationId: "net-corr", applicationProperties: headers });
+      await raw2.close();
+      await until(() => got.length === 2);
+    } finally {
+      await client.close();
+      await worker.stop();
+    }
+    expect(got[0]!.messageId).toBe(sentId);
+    expect(got[0]!.correlationId).toBe("c-7");
+    expect(got[0]!.payload).toEqual({ text: "wait for me" });
+    expect(got[1]!.source).toBe("dotnet-app");
+    expect(got[1]!.correlationId).toBe("net-corr");
+  }, 60_000);
+
+  it("reports a command to a missing endpoint as unroutable, creates nothing, and never sends it as an event", async () => {
+    const topic = nextTopic();   // an EVENT topic with this contract name exists, with a subscriber
+    const seen: MessageContext[] = [];
+    const listener = bus("azapp1", topic, (ctx) => void seen.push(ctx), { publish: false });
+    const sender = cmdBus("azproducer", topic);
+    await listener.start();
+    await sender.start();
+    try {
+      const error = await sender.send(topic, "azapp1", { text: "x" }).catch((e) => e);   // but no command queue azapp1/<contract>._command
+      expect(error).toBeInstanceOf(EndpointNotFoundError);
+      expect(classifyPublishOutcome(error)).toBe("unroutable");
+      expect(error.endpoint).toBe("azapp1");
+      await expect(sender.send(topic, "typo-endpoint", { text: "x" })).rejects.toBeInstanceOf(EndpointNotFoundError);
+      await wait(3000);
+    } finally {
+      await sender.stop();
+      await listener.stop();
+    }
+    expect(seen).toEqual([]);   // the event subscribers never saw the command
+  }, 60_000);
+
+  it("fails the startup of a command handler whose queue is missing, naming the queue", async () => {
+    const contract = "conf.nosuchcommand";
+    const worker = cmdBus("azapp1", contract, () => {}, { sender: false });
+    const error = await worker.start().then(() => undefined, (e) => e);
+    expect(error).toBeInstanceOf(TransportResourceMissingError);
+    expect(error.message).toContain(`azapp1/${contract}._command`);
+    await worker.stop();
+  }, 30_000);
+
+  it("suppresses a duplicate command delivery with the inbox", async () => {
+    const contract = nextCommand();
+    const runs: string[] = [];
+    const worker = cmdBus("azapp1", contract, (ctx) => void runs.push(ctx.payload.text), { sender: false, inbox: true });
+    const sender = cmdBus("azproducer", contract);
+    await worker.start();
+    await sender.start();
+    try {
+      // The same message id arrives twice (a publisher retry after an unknown outcome, or a redelivery): the broker delivers both, the handler runs once.
+      const prepared = sender.prepareCommand(contract, "azapp1", { text: "once" });
+      await sender.messageTransport.publish(prepared);
+      await sender.messageTransport.publish(prepared);
+      await until(() => runs.length >= 1);
+      await wait(3000);
+    } finally {
+      await sender.stop();
+      await worker.stop();
+    }
+    expect(runs).toEqual(["once"]);
+  }, 60_000);
+
+  it("retries a failing command on its queue, then dead-letters it with the fault reason", async () => {
+    const contract = nextCommand();
+    const attempts: string[] = [];
+    const worker = cmdBus("azapp1", contract, (ctx) => { attempts.push(ctx.headers["x-retry-count"] ?? "0"); throw new Error("always"); }, { sender: false, attempts: 3 });
+    const sender = cmdBus("azproducer", contract);
+    await worker.start();
+    await sender.start();
+    try {
+      await sender.send(contract, "azapp1", { text: "x" });
+      await until(() => attempts.length === 3);
+      await wait(2000);
+    } finally {
+      await sender.stop();
+      await worker.stop();
+    }
+    expect(attempts).toEqual(["0", "1", "2"]);
+    const parked = await rawQueue(`azapp1/${contract}._command`, { deadLetter: true });
+    expect(parked.map((m) => m.deadLetterReason)).toEqual(["fault"]);
+    expect((parked[0]!.applicationProperties as Record<string, string>)["x-error-consumer"]).toBe("azapp1");
+  }, 90_000);
+});
+
 real("the Azure Service Bus transport against a real namespace (gated; docs/live-cloud.md)", () => {
   it("create-if-missing builds the topic and the subscription with the target rule, events flow, and a second start alters nothing", async () => {
     const run = randomUUID().replaceAll("-", "").slice(0, 8);
@@ -436,6 +611,30 @@ real("the Azure Service Bus transport against a real namespace (gated; docs/live
       await producer.stop();
       await consumer.stop();
       await admin.deleteTopic(topic).catch(() => {});
+    }
+  }, 180_000);
+
+  it("create-if-missing builds the command queue of the receiving endpoint; a sender never creates one", async () => {
+    const run = randomUUID().replaceAll("-", "").slice(0, 8);
+    const contract = `polytransit.ts.${[...run].map((c) => String.fromCharCode(97 + Number.parseInt(c, 16))).join("")}.cmd`;
+    const app = `tsapp${run}`;
+    const got: string[] = [];
+    const opts = { connectionString: REAL!, provisioningMode: TransportProvisioningMode.CreateIfMissing, useManagementApi: true } as AzureServiceBusOptions;
+    const worker = new Messaging({ applicationName: app, transport: new AzureServiceBusTransport(app, opts) });
+    worker.handles(`${contract}:1.0`, (ctx) => void got.push(ctx.payload.text), { validate: false });
+    const sender = new Messaging({ applicationName: "tsproducer", transport: new AzureServiceBusTransport("tsproducer", opts) });
+    sender.sends(`${contract}:1.0`, { validate: false });
+    const admin = new ServiceBusAdministrationClient(REAL!);
+    try {
+      await sender.start();
+      await expect(sender.send(contract, app, { text: "too early" })).rejects.toBeInstanceOf(EndpointNotFoundError);   // not created by the sender
+      await worker.start();                                                                                            // the receiving application creates it
+      await sender.send(contract, app, { text: "real-command" });
+      await until(() => got[0] === "real-command", 60_000);
+    } finally {
+      await sender.stop();
+      await worker.stop();
+      await admin.deleteQueue(`${app}/${contract}._command`).catch(() => {});
     }
   }, 180_000);
 });
