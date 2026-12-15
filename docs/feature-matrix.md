@@ -54,8 +54,8 @@ Real-cloud evidence: rabbitmq: **not-applicable**; azure-service-bus: **not-reco
 | commands | native ([typescript-commands](#evidence-typescript-commands)) | native ([typescript-azure-servicebus](#evidence-typescript-azure-servicebus)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
 | replies | native ([typescript-replies](#evidence-typescript-replies)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
 | validation | native ([typescript-validation](#evidence-typescript-validation)) | native ([typescript-azure-servicebus](#evidence-typescript-azure-servicebus)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
-| inbox | native ([typescript-inbox](#evidence-typescript-inbox)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
-| outbox | native ([typescript-outbox](#evidence-typescript-outbox)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
+| inbox | native ([typescript-inbox](#evidence-typescript-inbox)) | native ([typescript-azure-servicebus](#evidence-typescript-azure-servicebus)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
+| outbox | native ([typescript-outbox](#evidence-typescript-outbox)) | native ([typescript-azure-servicebus](#evidence-typescript-azure-servicebus), [typescript-outbox](#evidence-typescript-outbox)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
 | scheduling | gateway ([typescript-scheduling](#evidence-typescript-scheduling)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
 | refresh | native ([typescript-refresh](#evidence-typescript-refresh)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
 | notifications | native ([typescript-notifications](#evidence-typescript-notifications)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
@@ -478,11 +478,11 @@ Tests: [python/tests/test_aws_sns_sqs.py](../python/tests/test_aws_sns_sqs.py), 
 
 ### Evidence typescript-azure-servicebus
 
-Optional peer dependency @azure/service-bus, separate entry point polytransit/azure-servicebus: contract-governed events over Service Bus topics and subscriptions with the .NET entity names and wire format, one copy per subscribed application, competing workers per application, schema validation, verify-existing and create-if-missing, publish-outcome classification, health, basic settlement (retry, dead-letter with diagnostics as properties). Tested against the Service Bus emulator in CI; the real-namespace create-if-missing test is gated and no real-cloud run is recorded. Point-to-point commands over queues `<endpoint>/<contract>._command` (PT-934): competing workers, EndpointNotFoundError for a missing queue, never created by a sender. Request/reply, notifications and native scheduling raise UnsupportedTransportCapabilityError; the inbox, outbox and failure/recovery on Azure are separate stories.
+Optional peer dependency @azure/service-bus, separate entry point polytransit/azure-servicebus: contract-governed events over Service Bus topics and subscriptions with the .NET entity names and wire format, one copy per subscribed application, competing workers per application, schema validation, verify-existing and create-if-missing, publish-outcome classification, health, basic settlement (retry, dead-letter with diagnostics as properties). Tested against the Service Bus emulator in CI; the real-namespace create-if-missing test is gated and no real-cloud run is recorded. Point-to-point commands over queues `<endpoint>/<contract>._command` (PT-934): competing workers, EndpointNotFoundError for a missing queue, never created by a sender. Request/reply, notifications and native scheduling raise UnsupportedTransportCapabilityError; settlement, lock renewal and loss, the broker's delivery limit, dead-lettering, replay identity and the TypeScript outbox dispatching through the adapter are tested against the emulator and PostgreSQL (PT-935); the core inbox suppresses a duplicate delivery; the .NET standalone outbox dispatcher is not run against it.
 
 Sources: [typescript/src/azure-servicebus.ts](../typescript/src/azure-servicebus.ts), [docs/azure-service-bus-typescript.md](../docs/azure-service-bus-typescript.md), [docs/azure-service-bus.md](../docs/azure-service-bus.md), [docs/adr/016-azure-service-bus-events.md](../docs/adr/016-azure-service-bus-events.md).
 
-Tests: [typescript/test/azure-servicebus.test.ts](../typescript/test/azure-servicebus.test.ts).
+Tests: [typescript/test/azure-servicebus.test.ts](../typescript/test/azure-servicebus.test.ts), [typescript/test/azure-servicebus-reliability.test.ts](../typescript/test/azure-servicebus-reliability.test.ts).
 
 ## Maintenance gate
 

@@ -3,7 +3,7 @@
 Contract-governed **events** over Azure Service Bus topics and subscriptions (PT-933) and point-to-point **commands** over queues (PT-934) for the TypeScript SDK. It uses the same entity names, message properties and settlement behaviour as the
 .NET adapter ([Azure Service Bus (.NET)](azure-service-bus.md), [ADR 016](adr/016-azure-service-bus-events.md)) and the [Python adapter](azure-service-bus-python.md), so a TypeScript producer and a .NET or
 Python consumer (or the reverse) exchange real Service Bus messages. **Request/response, registry notifications and native scheduling are not supported** here and fail
-explicitly (`UnsupportedTransportCapabilityError`); reliability and the inbox/outbox through this adapter are separate stories (PT-935).
+explicitly (`UnsupportedTransportCapabilityError`); settlement, retry, dead-lettering and the PostgreSQL outbox through this adapter are covered below (PT-935).
 
 The adapter is a separate entry point with an optional peer dependency: `npm install @azure/service-bus` (and `@azure/identity` for managed identity or Microsoft Entra ID), then
 `import { AzureServiceBusTransport } from "polytransit/azure-servicebus"`. `import "polytransit"` never loads an Azure SDK, so a RabbitMQ-only application is unaffected; importing the subpath without
@@ -106,13 +106,40 @@ SQL filter  [x-target-application] IS NULL OR [x-target-application] = '<applica
   reason and diagnostics.
 * **At-least-once.** A delivery can repeat (a lost lock, a stop mid-handler, a publisher retry after an unknown outcome); use the inbox to suppress duplicates by message id. `ttlMs` becomes time-to-live; `persistent: false` is ignored (always durable).
 
+## Reliability: how settlement maps to Service Bus
+
+The mapping is the .NET one ([reliability](azure-service-bus.md#reliability-how-settlement-maps-to-service-bus)) and the [Python adapter](azure-service-bus-python.md#reliability-how-settlement-maps-to-service-bus)'s; this is what the TypeScript adapter does and what `azure-servicebus-reliability.test.ts` proves. The settlement code is shared by an event subscription and a command queue; the dispositions and the delivery limit are tested on a subscription, and retry then dead-letter on a command queue in `azure-servicebus.test.ts`.
+
+| PolyTransit result | Service Bus action | Notes |
+| --- | --- | --- |
+| `ack` | complete | |
+| `retry` (attempts left) | schedule a copy for the retry delay, then complete the original | `x-retry-count`, `x-retry-reason`, `x-retry-timestamp` (UTC) are set; the canonical `x-message-id` is unchanged, the copy has a fresh broker id |
+| `defer` | schedule a copy, then complete | `x-retry-count` is **not** advanced: no attempt is spent; `x-retry-reason` says why |
+| `fault` (attempts exhausted) | dead-letter, reason `fault` | the description holds the reason and `x-error-timestamp=...; x-error-consumer=...` |
+| `invalid` | dead-letter, reason `invalid` | the description holds the reason, `x-invalid-errors=[{path,message}]`, timestamp and consumer |
+| `discard` | complete | dropped on purpose, by the handler's decision; nothing is parked |
+| the handler's exception escapes the pipeline, the connection or lock is lost, settling fails | abandon, then a 1 second pause before the next delivery | the broker redelivers; at its max delivery count it dead-letters with reason `MaxDeliveryCountExceeded` |
+| shutdown timeout elapsed | the receiver is closed with the handler still running, so the message goes back to the broker | another worker takes it (tested: a stop mid-handler) |
+
+* **Two counters, no conflict.** `x-retry-count` governs handler failures: each retry is a new copy, so the broker's delivery count restarts. The broker's max delivery count governs infrastructure failures, ending in the dead-letter queue, never in silent loss. Tested: ten abandoned deliveries of one message, then `MaxDeliveryCountExceeded` with the original `x-message-id`.
+* **Lock expiry.** The SDK renews the lock while the handler runs (up to `maxAutoLockRenewalMs`): a 13 second handler on a 5 second lock is delivered once. A handler that outlives it loses the lock; the broker delivers the message again **with the same message id** while the first handler is still running, the first handler's completion is refused and counted in `stats.lockLost`. Use the [inbox](idempotency.md): a handler must tolerate being run twice.
+* **Settlement ambiguity.** A completion that fails after the handler succeeded leaves the message to be delivered again, and a scheduled retry copy followed by a failed completion delivers twice. Both are at-least-once with the same message id, never loss.
+* **Duplicates.** A message published twice under one id (a publisher retry after an unknown outcome) is delivered twice with that id; the inbox runs the handler once.
+* **Replay identity.** Replay a dead-lettered message with the recipe in the [.NET guide](azure-service-bus.md#operating-it): the same `x-message-id`, a fresh broker `MessageId`, without `x-retry-*`, `x-error-*` and `x-invalid-*`, with `x-target-application` set to the failing application and `x-replay-count` incremented. Tested: the replay reaches only that application, with the original canonical id and a full set of attempts (retry count 0). There is no TypeScript replay tool yet; `polytransit-admin` does not read Service Bus.
+* **Transient connection failure and unknown outcomes.** A paused broker makes a publish *unknown* (counted in `stats.publishFailed.unknown`, tested through the outbox) and the transport reports itself not ready for 10 seconds; the SDK reconnects by itself and a later publish succeeds. A row whose outcome was unknown stays pending in the outbox, and its retry reuses the message id (tested with a paused emulator).
+* **Counters.** `transport.stats` (`TransportStats`): `published`, `publishFailed` by neutral outcome (`not-sent`, `rejected`, `unknown`), `settled` by disposition, `abandoned`, `lockLost`. The .NET adapter's OpenTelemetry meter has no TypeScript counterpart; export the counters yourself.
+
+### Outbox
+
+The [TypeScript outbox](outbox-typescript.md) dispatches events and commands through this transport like any other (it creates the event route on demand and calls `publish` with the stored bytes and id). Tested against the emulator and PostgreSQL: a row is delivered with its stored message id; an unknown outcome leaves the row pending and the retry reuses the id; a dispatcher that dies after the broker accepted a row (before recording "sent") publishes it again after its lease expires, with the same id, so the consumer sees it twice and the inbox once, and the row is never lost. A missing topic is *not sent* but, by design, is charged against `maxAttempts` (a configuration problem), unlike an unreachable broker (`TransportUnavailableError`); no outbox test covers a missing topic. The .NET standalone outbox dispatcher writes the same messages (the same wire format) to the same entities; a live run of the .NET dispatcher against a TypeScript consumer is not part of CI.
+
 ## Tests
 
 `typescript/test/azure-servicebus.test.ts`: unit tests (names, options, outcome mapping) need no broker; the rest run against the Service Bus **emulator** (`docker compose -f docker-compose.servicebus.yml up -d --wait`,
 `POLYTRANSIT_ASB_CONNECTION_STRING`; entities from `conformance/servicebus/emulator-config.json`; restart it between local runs): fan-out to independent applications, work sharing, the wire format both ways (a message written the way
-.NET writes one is consumed), validation and dead-lettering, `verify-existing` against missing resources, retry then fault, and a stop mid-handler; for commands: competing workers on one endpoint (each command once, never fanned out as an event), the .NET wire shape both ways, a missing endpoint, a missing queue at startup, a duplicate suppressed by the inbox, and retry then dead-letter on the queue. CI job `typescript-azure-servicebus`. The real-namespace test runs only with `POLYTRANSIT_ASB_REAL_CONNECTION_STRING` ([live cloud](live-cloud.md)); no real-cloud run is recorded.
+.NET writes one is consumed), validation and dead-lettering, `verify-existing` against missing resources, retry then fault, and a stop mid-handler; for commands: competing workers on one endpoint (each command once, never fanned out as an event), the .NET wire shape both ways, a missing endpoint, a missing queue at startup, a duplicate suppressed by the inbox, and retry then dead-letter on the queue. `typescript/test/azure-servicebus-reliability.test.ts` covers every disposition, lock renewal and loss, the broker's delivery limit, replay identity, duplicates, the counters and the outbox (it also needs PostgreSQL, `POLYTRANSIT_POSTGRES_URL`, and for the unknown-outcome test `POLYTRANSIT_ASB_PAUSE_CMD`/`POLYTRANSIT_ASB_UNPAUSE_CMD`, for example `docker pause polytransit-servicebus-servicebus-1`). CI job `typescript-azure-servicebus`. The real-namespace test runs only with `POLYTRANSIT_ASB_REAL_CONNECTION_STRING` ([live cloud](live-cloud.md)); no real-cloud run is recorded.
 
 ## Limitations
 
-* Events and commands only: the inbox and outbox through this adapter and the failure and recovery tests (PT-935) are separate stories; request/response, notifications and native scheduling are not supported.
+* Events and commands only; request/response, notifications and native scheduling are not supported. No real-cloud run of the reliability tests is recorded, there is no TypeScript replay tool or OpenTelemetry meter, and the .NET standalone outbox dispatcher is not run against the TypeScript adapter in CI.
 * The emulator has no management API, so `create-if-missing` is tested only by the gated real-namespace test.

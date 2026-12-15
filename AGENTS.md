@@ -56,7 +56,7 @@ Guide: `docs/aws-sns-sqs-python.md`. Code: `python/src/polytransit/aws_sns_sqs.p
 
 ## Azure Service Bus in TypeScript (events and commands)
 
-Guide: `docs/azure-service-bus-typescript.md`. Code: `typescript/src/azure-servicebus.ts` (entry point `polytransit/azure-servicebus`, optional peer `@azure/service-bus`); tests: `typescript/test/azure-servicebus.test.ts` (emulator: `docker-compose.servicebus.yml`, entities in `conformance/servicebus/emulator-config.json`).
+Guide: `docs/azure-service-bus-typescript.md`. Code: `typescript/src/azure-servicebus.ts` (entry point `polytransit/azure-servicebus`, optional peer `@azure/service-bus`); tests: `typescript/test/azure-servicebus.test.ts` and `azure-servicebus-reliability.test.ts` (also PostgreSQL for the outbox; run the files one at a time, the unknown-outcome test pauses the emulator; emulator: `docker-compose.servicebus.yml`, entities in `conformance/servicebus/emulator-config.json`).
 
 - **Isolation.** Nothing in `typescript/src/index.ts` or the core may import `@azure/*` or `./azure-servicebus.js`; `packaging/verify-typescript.sh` checks that the package loads no Azure SDK and the subpath works with the peer installed.
 - **Same wire as .NET and Python.** Topic = contract name, subscription = application name, broker `MessageId` = `x-message-id`, headers = application properties, retry copies carry `x-target-application`; dead-letter diagnostics are properties. Change names or properties in `docs/azure-service-bus.md` and the .NET adapter first.

@@ -490,9 +490,10 @@
         "docs/adr/016-azure-service-bus-events.md"
       ],
       "tests": [
-        "typescript/test/azure-servicebus.test.ts"
+        "typescript/test/azure-servicebus.test.ts",
+        "typescript/test/azure-servicebus-reliability.test.ts"
       ],
-      "note": "Optional peer dependency @azure/service-bus, separate entry point polytransit/azure-servicebus: contract-governed events over Service Bus topics and subscriptions with the .NET entity names and wire format, one copy per subscribed application, competing workers per application, schema validation, verify-existing and create-if-missing, publish-outcome classification, health, basic settlement (retry, dead-letter with diagnostics as properties). Tested against the Service Bus emulator in CI; the real-namespace create-if-missing test is gated and no real-cloud run is recorded. Point-to-point commands over queues `<endpoint>/<contract>._command` (PT-934): competing workers, EndpointNotFoundError for a missing queue, never created by a sender. Request/reply, notifications and native scheduling raise UnsupportedTransportCapabilityError; the inbox, outbox and failure/recovery on Azure are separate stories."
+      "note": "Optional peer dependency @azure/service-bus, separate entry point polytransit/azure-servicebus: contract-governed events over Service Bus topics and subscriptions with the .NET entity names and wire format, one copy per subscribed application, competing workers per application, schema validation, verify-existing and create-if-missing, publish-outcome classification, health, basic settlement (retry, dead-letter with diagnostics as properties). Tested against the Service Bus emulator in CI; the real-namespace create-if-missing test is gated and no real-cloud run is recorded. Point-to-point commands over queues `<endpoint>/<contract>._command` (PT-934): competing workers, EndpointNotFoundError for a missing queue, never created by a sender. Request/reply, notifications and native scheduling raise UnsupportedTransportCapabilityError; settlement, lock renewal and loss, the broker's delivery limit, dead-lettering, replay identity and the TypeScript outbox dispatching through the adapter are tested against the emulator and PostgreSQL (PT-935); the core inbox suppresses a duplicate delivery; the .NET standalone outbox dispatcher is not run against it."
     }
   },
   "rows": [
@@ -1063,15 +1064,16 @@
           ]
         },
         "inbox": {
-          "implementation": "unsupported",
+          "implementation": "native",
           "evidence": [
-            "cloud-gaps"
+            "typescript-azure-servicebus"
           ]
         },
         "outbox": {
-          "implementation": "unsupported",
+          "implementation": "native",
           "evidence": [
-            "cloud-gaps"
+            "typescript-azure-servicebus",
+            "typescript-outbox"
           ]
         },
         "scheduling": {
