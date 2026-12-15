@@ -18,6 +18,10 @@ Contract Registry ──(contracts fetched once, at startup)──┐
 Core ideas: JSON Schema is the source of truth (C# types *implement* contracts); validation is always local (no registry
 call per message); invalid messages are never published and never reach handlers; nothing .NET-specific is on the wire.
 
+## Documentation
+
+There are two documentation sets. The **developer documentation** (`website/`, published with GitHub Pages) is for people who use PolyTransit: concepts, task-based guides with .NET, Python, TypeScript and Go examples, transports, operations and tooling. The documents in [`docs/`](docs) are the **implementation documentation**: the wire protocol, delivery semantics, per-transport mappings, ADRs and conformance. Build the site locally with `cd website && npm ci && npm run dev`.
+
 ## Quickstart: define, publish, consume
 
 Short, copy-pasteable examples of defining a message, publishing it and consuming it, in each language (the same contract,

@@ -1,0 +1,130 @@
+# Versioning and compatibility
+
+After this page you can change a contract without breaking running services: add a new version, let the registry check it, roll producers and consumers out in a safe order, and consume more than one version in a single handler.
+
+## Versions are immutable
+
+Once `orders.order-submitted:1.0` is registered, its content never changes. Registering the same content again does nothing; registering different content under the same version is refused with a conflict. To change a message you add a new file next to the old one:
+
+```text
+contracts/orders/order-submitted/1.0.json
+contracts/orders/order-submitted/1.1.json
+```
+
+`1.1.json` carries `"$id": "orders.order-submitted:1.1"`. A new version does not change what a running service accepts. A consumer of `1.0` keeps accepting `1.0` and nothing else, until you deploy a version that says otherwise.
+
+Spelling matters: `1.0` and `1.0.0` are numerically equal and the registry rejects the second, so there is one chain of predecessors.
+
+## Check the change before you merge it
+
+The registry can judge whether a candidate version is safe for services using the previous one. In your pull request, run:
+
+```bash
+polytransit-contracts lint                                   # offline: path, identity, valid JSON Schema
+polytransit-contracts compatibility --registry-url $URL      # against the published predecessor (read-only)
+polytransit-contracts publish --dry-run --registry-url $URL  # every check publication makes; stores nothing
+```
+
+When the registry enforces a compatibility mode, an incompatible version is refused at registration with a `409` and a report naming each finding. See [Contract CI](/tooling/contract-ci) and [Contract lifecycle](/tooling/contract-lifecycle).
+
+## What counts as compatible
+
+The registry compares the old schema (*previous*) with the new one (*candidate*) in one of four modes. The mode decides which services must be deployed first.
+
+| Mode | Rule | Deploy in this order |
+| --- | --- | --- |
+| `backward` | The candidate accepts everything the previous version accepted | Consumers first, then producers |
+| `forward` | The previous version accepts everything the candidate produces | Producers first, then consumers |
+| `full` | Both | Any order |
+| `none` | Nothing is checked | Your problem |
+
+The default is `none`, so nothing is enforced until you set a mode on the registry. See [Contract registry](/operations/registry).
+
+In practice:
+
+| Change | Backward | Forward |
+| --- | --- | --- |
+| Add an optional property to a closed object (`additionalProperties: false` on the old version) | compatible | not compatible: old consumers reject the new property |
+| Add a property to `required` | not compatible: old messages lack it | compatible |
+| Remove a property | reported as `property-removed` | reported as `property-removed` |
+| Raise `minimum`, lower `maximum`, add `enum` or `pattern` | not compatible: the candidate accepts less | compatible |
+| Loosen a constraint (lower `minimum`, widen `type`) | compatible | not compatible |
+
+Open objects have a trap. If the previous schema allows additional properties, adding a typed optional property is **not** backward compatible (finding `type-narrowed`): an old message could already carry that property with another type. Close the object with `additionalProperties: false`, as `orders.order-submitted:1.0` does, or accept the finding.
+
+### Three verdicts
+
+The checker understands a documented subset of JSON Schema and is deliberately conservative. Each comparison ends in one of:
+
+- `compatible`: proven within the supported subset.
+- `incompatible`: a concrete message valid under one version is invalid under the other.
+- `indeterminate`: the checker cannot decide (for example a changed `pattern` or `format`, or keywords such as `$ref`, `oneOf` and `allOf`). This is not a claim that the change is safe. When enforcement is on, `indeterminate` blocks publication like `incompatible` does, so a person reviews it.
+
+A finding has a stable `code` such as `required-added`, `type-narrowed`, `property-removed`, `enum-narrowed` or `minimum-raised`, and a JSON Pointer `path` into the schema, so a pipeline can react to specific cases.
+
+## Consuming more than one version
+
+A consumer is declared for one version. While a newer, compatible version rolls out you can list extra versions it also accepts. This is you asserting that your handler can read those payloads. Each message is validated against the schema of the version it declares, and the context tells you which one arrived.
+
+::: code-group
+
+```csharp [.NET]
+options.AddConsumer<OrderSubmitted, OrderSubmittedConsumer>()
+       .AcceptContractVersions<OrderSubmitted>("1.1");
+
+// in the consumer: context.Contract.Version is "1.0" or "1.1"
+```
+
+```python [Python]
+m.consumes("orders.order-submitted:1.0", on_order, accept_versions=["1.1"])
+
+async def on_order(ctx):
+    print(ctx.contract.version)   # "1.0" or "1.1"
+```
+
+```ts [TypeScript]
+m.consumes("orders.order-submitted:1.0", onOrder, { acceptVersions: ["1.1"] });
+
+async function onOrder(ctx) {
+  console.log(ctx.contract.version); // "1.0" or "1.1"
+}
+```
+
+```go [Go]
+// Accepted versions are not implemented in the Go SDK: a Go consumer of
+// orders.order-submitted:1.0 accepts only 1.0. Deploy the Go consumer on the new
+// version once producers move to it.
+_ = m.Consumes("orders.order-submitted:1.0", onOrder)
+```
+
+:::
+
+An accepted version that exists is loaded at startup. One that does not exist yet does not stop startup: it is picked up when it appears, through the refresh options below. A message for an accepted version that is configured but not loaded yet is retried rather than dropped as invalid, and ends in the error queue only if the contract never arrives. A version that is neither declared nor accepted is rejected as invalid.
+
+For .NET, Python and TypeScript you can also have a running service pick up new versions without a restart: a registry notification (`refreshOnNotification`, `refresh_on_notification`, `RefreshContractsOnNotification()`), a periodic reconcile timer, or a forced refresh. See [Contract registry](/operations/registry).
+
+::: warning Support
+Go has the refresh rules, a manual `RefreshContract` / `ReconcileContracts` API and registry notifications, but not accepted versions or the periodic timer. See the [feature matrix](/reference/feature-matrix).
+:::
+
+## A typical rollout
+
+To add an optional `currency` property to `orders.order-submitted` with backward compatibility:
+
+1. Add `1.1.json`, with `currency` optional. CI checks it is backward compatible with `1.0` and registers it.
+2. Deploy consumers that accept `1.1` (`AcceptContractVersions`, `accept_versions`, `acceptVersions`). They still read `1.0`.
+3. Deploy producers that publish `1.1`. In .NET that is a new message type with `[MessageContract("orders.order-submitted", Version = "1.1")]`; in the other SDKs it is `m.publishes("orders.order-submitted:1.1")`.
+4. Retire `1.0` producers. Keep `1.0` registered: published versions stay.
+
+In Python and TypeScript an application publishes one version of a contract at a time: declaring a second version of the same contract with `publishes` is refused.
+
+## Next
+
+- [Publishing events](/guide/publishing)
+- [Consuming events](/guide/consuming)
+- [Contract CI](/tooling/contract-ci)
+
+## Going deeper
+
+- [Compatibility rules and API](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/compatibility.md): the supported schema subset, every finding code, enforcement configuration.
+- [Contract refresh](https://github.com/tomlazelle/PolyTransitProject/wiki/Contract-Refresh)
