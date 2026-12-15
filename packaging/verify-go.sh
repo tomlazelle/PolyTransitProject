@@ -66,3 +66,6 @@ if [ -n "$hits" ]; then
   exit 1
 fi
 cd "$root/go/awssnssqs" && go mod tidy -diff && go vet ./...
+
+# PT-956: the adapters can be released: rewritten against a published core they build with no replace directive.
+"$root/packaging/verify-go-adapter-release.sh"

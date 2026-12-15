@@ -10,7 +10,7 @@ All SDKs ship from one tag and share one version: `0.1.0-alpha.1` (Python writes
 ::: warning Alpha
 While the version is `0.x` and `alpha`, any release may change an API, an option or a default. Read the changelog before you upgrade.
 The wire protocol (version 1) and contract versions are separate dimensions and are governed by their own compatibility rules
-([Versioning and compatibility](/guide/versioning)). The optional Go cloud-adapter modules are not tagged yet.
+([Versioning and compatibility](/guide/versioning)). The optional Go cloud-adapter modules are tagged together with the core at each release; none has been released yet.
 :::
 
 ## Where to read changes

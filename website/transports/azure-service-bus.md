@@ -26,7 +26,7 @@ go get github.com/tomlazelle/PolyTransitProject/go/azureservicebus
 :::
 
 ::: warning Support
-The Go adapter is its own module and is not published for `go get` yet: the release workflow does not create its tag (`docs/azure-service-bus-go.md`). Until then, depend on a checkout of the repository.
+The Go adapter is its own module, released with the core under the same version. No release has been cut yet, so `go get` resolves only from the first release on; see [Installation](/getting-started/installation). Until then, depend on a checkout of the repository.
 :::
 
 Importing the adapter without its SDK fails with an error that names the missing package. `import polytransit`, or the core package in any SDK, never loads the Azure SDK.

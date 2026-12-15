@@ -76,7 +76,7 @@ Be careful how you read it. Each cell describes the shipped SDK path for that tr
 - **Outbox.** All four SDKs have a transactional outbox over PostgreSQL that shares one table and dispatches events and commands through any transport that supports them. .NET also has SQL Server, MongoDB and RavenDB stores. The Python, TypeScript and Go outboxes are PostgreSQL only, write no ordering keys and have no automatic poison replay. The TypeScript and Go outboxes have not yet been run against the .NET writer and worker samples; Python's has. The standalone .NET outbox dispatcher has not been run against the Python, TypeScript or Go cloud adapters. See [Transactional outbox](/guide/outbox).
 - **Inbox.** It is opt-in, with in-memory and PostgreSQL stores. Duplicate suppression does not mean exactly-once external side effects. See [Idempotent consumers](/guide/idempotency).
 - **AWS** supports Standard topics and queues, not FIFO.
-- **Go cloud adapters** are separate modules that are not yet published for `go get`.
+- **Go cloud adapters** are separate modules, tagged with the core at each release; no release has been cut yet, so `go get` does not resolve them until the first one.
 
 ## Next
 

@@ -26,7 +26,7 @@ go get github.com/tomlazelle/PolyTransitProject/go/awssnssqs
 :::
 
 ::: warning Support
-The Go adapter is its own module and is not published for `go get` yet: the release workflow does not create its tag (`docs/aws-sns-sqs-go.md`). Until then, depend on a checkout of the repository.
+The Go adapter is its own module, released with the core under the same version. No release has been cut yet, so `go get` resolves only from the first release on; see [Installation](/getting-started/installation). Until then, depend on a checkout of the repository.
 :::
 
 ## Configure

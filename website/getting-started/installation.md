@@ -93,8 +93,15 @@ go get github.com/tomlazelle/PolyTransitProject/go
 
 The core module lists no cloud SDK. The Azure Service Bus and AWS SNS/SQS adapters are **separate Go modules**,
 `github.com/tomlazelle/PolyTransitProject/go/azureservicebus` and `.../go/awssnssqs`, so the cloud SDKs stay out of your build unless you
-import them. They are **not tagged yet**, so `go get` on them does not work until nested modules are tagged; while developing in the
-repository they use a `replace` directive to `../`.
+import them. A release tags the core and both adapters with the same version, so you install an adapter at the version of the core:
+
+```bash
+go get github.com/tomlazelle/PolyTransitProject/go/azureservicebus@<version>
+go get github.com/tomlazelle/PolyTransitProject/go/awssnssqs@<version>
+```
+
+No release has been cut yet, so these commands do not resolve until the first one is published; until then depend on a checkout of the
+repository (the adapters use a `replace` directive to `../` there).
 
 ::: warning Support
 Cloud adapters exist for Python, TypeScript and Go (events and commands), but only .NET supports every transport feature. Check the
