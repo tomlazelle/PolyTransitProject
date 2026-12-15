@@ -10,7 +10,7 @@ happens and how to run the checks yourself.
 | NuGet | 19 library packages, one per `IsPackable` project under `dotnet/src` (core, three transports, four outbox providers, inbox, scheduling providers and body stores, `PolyTransit.Admin`, `PolyTransit.ContractCli`) | `<Version>` in `dotnet/Directory.Build.props` |
 | PyPI | `polytransit` (wheel and sdist) | `version` in `python/pyproject.toml` (PEP 440: `0.1.0a1` for `0.1.0-alpha.1`) |
 | npm | `polytransit` (published with provenance, tag `next`) | `typescript/package.json` |
-| Go | the module `github.com/tomlazelle/PolyTransitProject/go`, released by the tag `go/vX.Y.Z` | the git tag |
+| Go | the core module `github.com/tomlazelle/PolyTransitProject/go` (tag `go/vX.Y.Z`) and the adapter modules `.../go/azureservicebus` and `.../go/awssnssqs` (tags `go/azureservicebus/vX.Y.Z` and `go/awssnssqs/vX.Y.Z`) | the git tags, one version for all three |
 
 The registry API and the scheduling gateway are services, not packages. A package that ships a broker or database SDK is its own package: `PolyTransit.RabbitMQ`, `PolyTransit.AzureServiceBus` and
 `PolyTransit.AwsSnsSqs` never depend on one another, and `PolyTransit.Client` depends on none of them, so an application pulls in only what it uses.
@@ -39,6 +39,19 @@ dependency or a wrong export fails here instead of in a user's project.
 
 `SKIP_PACK=1 packaging/verify-dotnet.sh` reuses an existing `artifacts/` folder; `SCENARIOS="azure aws"` selects scenarios; `VERIFY_WORK=/tmp/x` moves the Python, TypeScript and Go work folders (use it on a file
 system without symlinks).
+
+## Go modules
+
+The cloud adapters are nested modules (`go/azureservicebus`, `go/awssnssqs`), each with its own `go.mod`, so the cloud SDKs stay out of the core. They are versioned **in lockstep** with the core: a release `v0.1.0-alpha.1` tags `go/v0.1.0-alpha.1`, `go/azureservicebus/v0.1.0-alpha.1` and `go/awssnssqs/v0.1.0-alpha.1`, and an adapter is installed at the version of the core it was released with. (Independent adapter versions would need an ADR and a compatibility table; nothing needs them yet.)
+
+In the repository an adapter's `go.mod` has `replace github.com/tomlazelle/PolyTransitProject/go => ../`, so it always builds against the checkout. A published tag cannot use that: the `go` job in `release.yml` therefore, in this order:
+
+1. runs vet and the tests of the core and both adapters against the checkout;
+2. tags and pushes the core (`go/vX.Y.Z`) and waits until the module proxy serves it;
+3. for each adapter, runs `packaging/go-adapter-rewrite.sh`: drops the `replace`, requires the published core version, tidies, and builds and vets against the **published** core. The result is committed on a detached commit (it is on no branch, and `main` keeps the `replace`) and tagged `go/<adapter>/vX.Y.Z`;
+4. pushes the adapter tags, then runs `packaging/verify-go-published.sh`: a module outside the repository `go get`s the core and both adapters at that version through the public proxy and builds a program importing them.
+
+`packaging/verify-go-adapter-release.sh` (run by `verify-go.sh`, so by CI's `packages` job on every pull request) rehearses step 3 offline against a fake module proxy serving the current core, so a change that would break an adapter release fails before a release is cut. The Go proxy cannot forget a tag: if a release fails after the tags are pushed, fix forward with the next version.
 
 ## Adding a package or provider
 

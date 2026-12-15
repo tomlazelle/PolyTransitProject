@@ -18,19 +18,18 @@ Contract Registry ──(contracts fetched once, at startup)──┐
 Core ideas: JSON Schema is the source of truth (C# types *implement* contracts); validation is always local (no registry
 call per message); invalid messages are never published and never reach handlers; nothing .NET-specific is on the wire.
 
+## Documentation
+
+There are two documentation sets. The **[developer documentation](https://tomlazelle.github.io/PolyTransitProject/)** (`website/`, published with GitHub Pages) is for people who use PolyTransit: concepts, task-based guides with .NET, Python, TypeScript and Go examples, transports, operations and tooling. The documents in [`docs/`](docs) are the **implementation documentation**: the wire protocol, delivery semantics, per-transport mappings, ADRs and conformance. Build the site locally with `cd website && npm ci && npm run dev`.
+
 ## Quickstart: define, publish, consume
 
 Short, copy-pasteable examples of defining a message, publishing it and consuming it, in each language (the same contract,
 so they interoperate):
 
-* [.NET](https://github.com/tomlazelle/PolyTransitProject/wiki/Quickstart-DotNet): a C# record implements the contract; `AddPublisher<T>()`, `IMessageConsumer<T>`
-* [Python](https://github.com/tomlazelle/PolyTransitProject/wiki/Quickstart-Python): `Messaging(...)`, `publishes(...)`, `consumes(...)`
-* [TypeScript / Node](https://github.com/tomlazelle/PolyTransitProject/wiki/Quickstart-TypeScript): the same shape as Python, with `await m.start()`
-* [Go](https://github.com/tomlazelle/PolyTransitProject/wiki/Quickstart-Go): `polytransit.New(...)`, `Publishes`, `Consumes`, `Start(ctx)`
+The [quickstart](https://tomlazelle.github.io/PolyTransitProject/getting-started/quickstart) shows the same three steps in a tab per language: a C# record with `AddPublisher<T>()` and `IMessageConsumer<T>`; `Messaging(...)`, `publishes(...)` and `consumes(...)` in Python and TypeScript; `polytransit.New(...)`, `Publishes`, `Consumes` and `Start(ctx)` in Go. The [local environment](https://tomlazelle.github.io/PolyTransitProject/getting-started/local-environment) page covers the contract file and a local broker; or jump to the Compose demo below.
 
-Start with the [overview](https://github.com/tomlazelle/PolyTransitProject/wiki/Quickstart) (the contract file and a local broker), or jump to the Compose demo below.
-
-The quickstarts use RabbitMQ. In .NET, choosing another broker is one line in the same registration (each is its own package; nothing you do not use is pulled in):
+The quickstart uses RabbitMQ. In .NET, choosing another broker is one line in the same registration (each is its own package; nothing you do not use is pulled in):
 
 ```csharp
 options.UseRabbitMq();                          // PolyTransit.RabbitMQ
@@ -124,7 +123,7 @@ All four pass the same conformance suite and are tested against each other ([ADR
 
 The [SDK feature matrix](docs/feature-matrix.md) lists every SDK × transport × feature combination, limitations, source/test references and separate real-cloud evidence.
 Its [JSON source](docs/feature-matrix.json) is validated in CI and generates the documentation, so capability claims have one maintained inventory.
-All four SDKs have pluggable transport abstractions and RabbitMQ adapters; Azure Service Bus and AWS SNS/SQS adapters are .NET-only except that Go has an optional Azure Service Bus **events and commands** adapter ([guide](docs/azure-service-bus-go.md)) and an optional AWS SNS/SQS **events** adapter ([guide](docs/aws-sns-sqs-go.md)), each in its own module, and TypeScript has an optional Azure Service Bus **events and commands** adapter ([guide](docs/azure-service-bus-typescript.md)) and an optional AWS SNS/SQS **events and commands** adapter ([guide](docs/aws-sns-sqs-typescript.md)) and Python has an optional Azure Service Bus **events and commands** adapter ([guide](docs/azure-service-bus-python.md)) and an optional AWS SNS/SQS **events and commands** adapter ([guide](docs/aws-sns-sqs-python.md)), and transactional PostgreSQL outboxes exist in all four SDKs (.NET also has SQL Server, MongoDB and RavenDB).
+All four SDKs have pluggable transport abstractions and RabbitMQ adapters; Azure Service Bus and AWS SNS/SQS adapters are .NET-only except that Go has an optional Azure Service Bus **events and commands** adapter ([guide](docs/azure-service-bus-go.md)) and an optional AWS SNS/SQS **events and commands** adapter ([guide](docs/aws-sns-sqs-go.md)), each in its own module, and TypeScript has an optional Azure Service Bus **events and commands** adapter ([guide](docs/azure-service-bus-typescript.md)) and an optional AWS SNS/SQS **events and commands** adapter ([guide](docs/aws-sns-sqs-typescript.md)) and Python has an optional Azure Service Bus **events and commands** adapter ([guide](docs/azure-service-bus-python.md)) and an optional AWS SNS/SQS **events and commands** adapter ([guide](docs/aws-sns-sqs-python.md)), and transactional PostgreSQL outboxes exist in all four SDKs (.NET also has SQL Server, MongoDB and RavenDB).
 Python, TypeScript and Go scheduling uses the HTTP gateway, whose shipped host selects RabbitMQ. Contract model generation uses the shared .NET CLI.
 
 Parity work is tracked in the [open issues](https://github.com/tomlazelle/PolyTransitProject/issues).
@@ -221,7 +220,7 @@ One repository, one language-neutral core, one folder per language SDK. `contrac
 | Path | Purpose |
 | --- | --- |
 | `contracts/` | Canonical JSON Schemas (`<domain>/<name>/<version>.json`), the source of truth for every language |
-| [Quickstart (wiki)](https://github.com/tomlazelle/PolyTransitProject/wiki/Quickstart) | Short define / publish / consume examples for .NET, Python, TypeScript and Go |
+| [Quickstart (site)](https://tomlazelle.github.io/PolyTransitProject/getting-started/quickstart) | Short define / publish / consume examples for .NET, Python, TypeScript and Go |
 | `docs/protocol.md` | The language-neutral wire protocol |
 | [Code Generation (wiki)](https://github.com/tomlazelle/PolyTransitProject/wiki/Code-Generation) | Generating C#, Python, TypeScript and Go model types from the contracts: supported constructs, refusals, determinism |
 | [Contract Lifecycle (wiki)](https://github.com/tomlazelle/PolyTransitProject/wiki/Contract-Lifecycle) | Schema-first registration: author, review, CI publication, verify, deploy; the registration API's responses; credentials and namespaces; seeding vs publishing |
@@ -300,7 +299,7 @@ One repository, one language-neutral core, one folder per language SDK. `contrac
 
 ## Current limitations
 
-* **Cloud transports are mostly .NET-only.** Go speaks RabbitMQ, plus an optional Azure Service Bus adapter for events and commands ([guide](docs/azure-service-bus-go.md)) and an AWS SNS/SQS adapter for events ([guide](docs/aws-sns-sqs-go.md)), each in its own module that is not published for `go get` yet; TypeScript also has an optional Azure Service Bus adapter for events and commands (`npm install @azure/service-bus`, [guide](docs/azure-service-bus-typescript.md)) and an AWS SNS/SQS adapter for events and commands (`npm install @aws-sdk/client-sns @aws-sdk/client-sqs @aws-sdk/client-sts`, [guide](docs/aws-sns-sqs-typescript.md)); Python also has an optional Azure Service Bus adapter for events and commands (`pip install "polytransit[azure]"`, [guide](docs/azure-service-bus-python.md)) and an AWS SNS/SQS adapter for events and commands (`pip install "polytransit[aws]"`, [guide](docs/aws-sns-sqs-python.md)). In .NET, Azure Service Bus and AWS SNS/SQS support events and commands; request/response, native scheduling and FIFO are refused explicitly ([transport capabilities](docs/transports.md)), never emulated.
+* **Cloud transports are mostly .NET-only.** Go speaks RabbitMQ, plus an optional Azure Service Bus adapter for events and commands ([guide](docs/azure-service-bus-go.md)) and an AWS SNS/SQS adapter for events and commands ([guide](docs/aws-sns-sqs-go.md)), each in its own module, released with the core under the same version (no release has been cut yet); TypeScript also has an optional Azure Service Bus adapter for events and commands (`npm install @azure/service-bus`, [guide](docs/azure-service-bus-typescript.md)) and an AWS SNS/SQS adapter for events and commands (`npm install @aws-sdk/client-sns @aws-sdk/client-sqs @aws-sdk/client-sts`, [guide](docs/aws-sns-sqs-typescript.md)); Python also has an optional Azure Service Bus adapter for events and commands (`pip install "polytransit[azure]"`, [guide](docs/azure-service-bus-python.md)) and an AWS SNS/SQS adapter for events and commands (`pip install "polytransit[aws]"`, [guide](docs/aws-sns-sqs-python.md)). In .NET, Azure Service Bus and AWS SNS/SQS support events and commands; request/response, native scheduling and FIFO are refused explicitly ([transport capabilities](docs/transports.md)), never emulated.
 * **Cloud adapters are emulator-verified.** They pass the shared conformance suite against the Azure Service Bus emulator and LocalStack; the opt-in live-cloud tests exist but have not been run against real accounts ([docs/live-cloud.md](docs/live-cloud.md)).
 * **Replay tooling is RabbitMQ-only.** Azure and AWS parked messages are replayed with documented operator recipes ([message identity and replay](docs/transports.md#message-identity-and-replay)).
 * **The outbox is PostgreSQL only.** Python, TypeScript and Go support it on RabbitMQ, sharing the .NET outbox table and stored functions, separated by scope ([Python](docs/outbox-python.md), [TypeScript](docs/outbox-typescript.md), [Go](docs/outbox-go.md)); only .NET also has SQL Server, MongoDB and RavenDB stores (see the [feature matrix](docs/feature-matrix.md)).
