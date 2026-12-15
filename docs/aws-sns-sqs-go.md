@@ -1,10 +1,9 @@
 # AWS SNS/SQS transport (Go)
 
-Contract-governed **events** over AWS SNS topics fanned out to SQS Standard queues (PT-946) for the Go SDK. It uses the same resource names, queue attributes and message layout as the
+Contract-governed **events** over AWS SNS topics fanned out to SQS Standard queues (PT-946) and point-to-point **commands** over direct SQS queues (PT-947) for the Go SDK. It uses the same resource names, queue attributes and message layout as the
 .NET adapter ([AWS SNS/SQS (.NET)](aws-sns-sqs.md)) and the [Python](aws-sns-sqs-python.md) and [TypeScript](aws-sns-sqs-typescript.md) adapters, so a Go producer and a .NET, Python or
-TypeScript consumer (or the reverse) exchange real SNS/SQS messages. **Commands, request/response, registry notifications, native scheduling and FIFO are not supported yet.** Commands are refused with
-`*polytransit.UnsupportedCapabilityError` until PT-947; request/response, notifications and scheduling are never supported here. Retry, parking and the outbox through this adapter are PT-948; this
-page describes what PT-946 ships: publish, subscribe, provisioning, outcome classification and health. A basic settlement (ack, retry, defer, park) is already in place because a consumer needs it.
+TypeScript consumer (or the reverse) exchange real SNS/SQS messages. **Request/response, registry notifications, native scheduling and FIFO are not supported** and fail explicitly with
+`*polytransit.UnsupportedCapabilityError`; a command is never degraded to an event. page covers PT-946 events and PT-947 commands: publish, subscribe, provisioning, outcome classification and health. A basic settlement (ack, retry, defer, park) is in place because a consumer needs it; hardening it (redrive, replay identity, recovery tests) and the outbox are PT-948.
 
 The adapter is **its own Go module**, `github.com/tomlazelle/PolyTransitProject/go/awssnssqs` (directory `go/awssnssqs`), so a RabbitMQ-only application's `go.mod` never lists an AWS SDK:
 
@@ -51,6 +50,7 @@ The account that owns the topics is the caller's (STS `GetCallerIdentity`, calle
 | Canonical envelope | message body, raw message delivery on the subscription |
 | Message id | `x-message-id` in the headers (SNS's own id is not the PolyTransit one) |
 | Retry / defer | a copy sent to the same queue with `DelaySeconds` (at most 900), then the original deleted; retry advances `x-retry-count`, defer does not |
+| Command to endpoint `billing` | SQS queue `pt-billing__orders_pcharge-card__cmd` (+ `__dlq`), no SNS, same headers attribute |
 | Fault / invalid | the message is sent to the parking queue with `polytransit-parked-reason` (`fault`, `invalid`, `unrecognized`) and `polytransit-parked-detail`, then deleted |
 
 Names escape `_` as `_u`, `.` as `_p` and `/` as `_s`, so two different logical names never collide; a name must then fit SNS and SQS limits (topic 256, queue 75 characters plus `__dlq`) or the call is refused naming the
@@ -67,6 +67,19 @@ offender. `Options.NamePrefix` (default `pt-`) scopes an environment and lets an
   queue that already exists is **never altered**: its own settings and policy are used as they are (the policy must allow the topic to send to it). It needs `sns:CreateTopic`, `sqs:CreateQueue`, `sns:Subscribe` and `sqs:SetQueueAttributes`/`sqs:GetQueueAttributes`.
 
 A publisher never creates a topic in `VerifyExisting` mode: a missing topic is *not sent* (`ResourceMissingError`).
+
+## Commands (point-to-point)
+
+`m.Sends("orders.charge-card:1.0")` and `m.Send(ctx, "orders.charge-card", "billing", payload)` on the sender, `m.Handles("orders.charge-card:1.0", handler)` on the endpoint (the application named `billing`). A command goes **straight to one SQS queue**,
+`<prefix><endpoint>__<contract>__cmd` (the .NET name), never through SNS, so it cannot reach event subscribers. Workers of the same application share that queue and compete; each command goes to exactly one of them.
+
+* **Accepted is not handled.** `Send` returns when SQS has accepted the message; the handler runs later, possibly never if it keeps failing (then the message is parked). Delivery is **at-least-once**: a duplicate (a sender that retried after an unknown outcome, a visibility timeout that ended while the handler still ran) is suppressed by the core inbox when one is configured.
+* **A missing endpoint is explicit.** The sender looks the queue up (`sqs:GetQueueUrl`, cached) and **never creates it**; a queue that does not exist is `*polytransit.EndpointNotFoundError` (outcome *unroutable*, `ErrEndpointNotFound`), so a typo creates nothing. The receiving application creates (`CreateIfMissing`: the queue and its parking queue, with the redrive policy; no topic, no subscription, no SNS policy) or verifies (`VerifyExisting`: a missing queue fails its start naming it) the queue.
+* **Permissions.** Sender: `sqs:GetQueueUrl` and `sqs:SendMessage` on the endpoint's command queue. A denied lookup is `ErrPublishRejected`, never "not found". For a queue in another account set `Options.CommandQueueOwnerAccountID` (the queue's policy must allow the sender).
+* **Failures** map as for events: a throttled or unreachable lookup is *not sent*, a refused request *rejected*, a timeout while sending *unknown*.
+* The queue settings, settlement (retry and fault, parking with `polytransit-parked-reason`) and visibility extension are the same as for event queues. Request/response and broker-native scheduling are outside this adapter.
+
+A `Stop` cancels the long poll in progress, but SQS may still answer it: a message it received then stays invisible until the visibility timeout ends, after which it is delivered again.
 
 ## Outcomes and health
 
@@ -91,5 +104,5 @@ Duplicates (at-least-once) are suppressed by the core inbox.
 ## Tests
 
 `go/awssnssqs/transport_test.go`: naming, option validation, capabilities, refusals and outcome classification without AWS; against LocalStack 4.4 (`POLYTRANSIT_AWS_ENDPOINT_URL`): fan-out to three applications, competing workers, verify-existing after create-if-missing, the .NET wire format both ways,
-the inbox, invalid and unrecognized parking, a missing queue, subscription and topic, retry, fault parking, graceful and interrupted stops, visibility extension. A real-account round trip runs only with `POLYTRANSIT_AWS_REAL=1` (a disposable account; [live cloud](live-cloud.md)); no real-cloud run is recorded.
+the inbox, commands (competing workers, accepted before handled, a missing endpoint is unroutable and creates nothing, the .NET wire format both ways, a duplicate, retry then parking), invalid and unrecognized parking, a missing queue, subscription and topic, retry, fault parking, graceful and interrupted stops, visibility extension. A real-account round trip runs only with `POLYTRANSIT_AWS_REAL=1` (a disposable account; [live cloud](live-cloud.md)); no real-cloud run is recorded.
 LocalStack does not enforce IAM, so the authorization paths are unit-tested from error codes.

@@ -96,6 +96,11 @@ func QueueFor(prefix, applicationName, contractName string) (string, error) {
 	return check(prefix+Escape(applicationName)+Separator+Escape(contractName), MaxQueueLength-len(ParkingSuffix), applicationName+" / "+contractName, "an SQS queue (and its parking queue)")
 }
 
+// CommandQueueFor is the SQS queue of the commands of a contract for an endpoint: <prefix><endpoint>__<contract>__cmd (the .NET name; SNS is not involved).
+func CommandQueueFor(prefix, endpoint, contractName string) (string, error) {
+	return check(prefix+Escape(endpoint)+Separator+Escape(contractName)+CommandSuffix, MaxQueueLength-len(ParkingSuffix), endpoint+" / "+contractName, "an SQS command queue (and its parking queue)")
+}
+
 // ParkingQueueFor is the parking queue of a queue.
 func ParkingQueueFor(queue string) string { return queue + ParkingSuffix }
 
@@ -108,6 +113,9 @@ type Options struct {
 	Credentials aws.CredentialsProvider
 	// AccountID is the account that owns the topics; empty means the caller's (STS GetCallerIdentity, once).
 	AccountID string
+	// CommandQueueOwnerAccountID is the account that owns the command queues this application sends to, when it is not the caller's (that
+	// queue's policy must allow sqs:GetQueueUrl and sqs:SendMessage to this identity).
+	CommandQueueOwnerAccountID string
 	// NamePrefix scopes every topic and queue to one environment and lets an IAM policy name arn:aws:sns:*:*:pt-*. Default "pt-"; NoPrefix for none.
 	NamePrefix string
 	NoPrefix   bool
@@ -152,7 +160,7 @@ type Stats struct {
 	VisibilityExtended int64            // visibility timeouts pushed forward while a handler ran
 }
 
-// Transport carries events over AWS SNS and SQS: one topic per event contract, one queue per consuming application and contract,
+// Transport carries events (and, over direct SQS queues, commands) over AWS SNS and SQS: one topic per event contract, one queue per consuming application and contract,
 // the .NET adapter's names and wire format. Pass it as polytransit.Config.Transport; it serves one application.
 type Transport struct {
 	app string
@@ -168,6 +176,7 @@ type Transport struct {
 	sts       *sts.Client
 	caller    string
 	topicARNs map[string]string
+	cmdURLs   map[string]string // command queue name -> URL, cached after the first lookup
 	loops     []*loop
 	inflight  map[*delivery]struct{}
 	started   bool
@@ -241,6 +250,8 @@ func New(applicationName string, o Options) (*Transport, error) {
 	switch {
 	case o.AccountID != "" && !regexp.MustCompile(`^\d{12}$`).MatchString(o.AccountID):
 		return nil, errors.New("awssnssqs: AccountID must be a 12-digit AWS account id")
+	case o.CommandQueueOwnerAccountID != "" && !regexp.MustCompile(`^\d{12}$`).MatchString(o.CommandQueueOwnerAccountID):
+		return nil, errors.New("awssnssqs: CommandQueueOwnerAccountID must be a 12-digit AWS account id")
 	case o.MaxConcurrentCalls < 1:
 		return nil, errors.New("awssnssqs: MaxConcurrentCalls must be at least 1")
 	case o.WaitTime > 20*time.Second:
@@ -258,14 +269,14 @@ func New(applicationName string, o Options) (*Transport, error) {
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Transport{app: applicationName, o: o, log: log, topicARNs: map[string]string{}, inflight: map[*delivery]struct{}{},
+	return &Transport{app: applicationName, o: o, log: log, topicARNs: map[string]string{}, cmdURLs: map[string]string{}, inflight: map[*delivery]struct{}{},
 		stats: Stats{PublishFailed: map[string]int64{}, Settled: map[string]int64{}}}, nil
 }
 
 func (t *Transport) Provider() string { return Provider }
 
 func (t *Transport) Capabilities() polytransit.Capabilities {
-	return polytransit.CapEvents | polytransit.CapConsuming | polytransit.CapEventRouteProvisioning | polytransit.CapCreatesResources | polytransit.CapPreprovisionedResources
+	return polytransit.CapEvents | polytransit.CapConsuming | polytransit.CapCommands | polytransit.CapEventRouteProvisioning | polytransit.CapCreatesResources | polytransit.CapPreprovisionedResources
 }
 
 // ApplicationName is the application this transport serves.
@@ -456,10 +467,11 @@ func (t *Transport) start(ctx context.Context) error {
 	}
 	var ps []prepared
 	for _, ep := range endpoints { // phase one verifies or creates every queue, so a missing one fails startup before any handler runs
+		ensure := t.ensureQueues
 		if ep.Command {
-			return &polytransit.UnsupportedCapabilityError{Provider: Provider, Capability: polytransit.CapCommands, Detail: "Commands over AWS SNS/SQS are a separate story (PT-947)."}
+			ensure = t.ensureCommandQueues
 		}
-		queue, url, park, err := t.ensureQueues(ctx, ep.Contract)
+		queue, url, park, err := ensure(ctx, ep.Contract)
 		if err != nil {
 			return err
 		}
@@ -485,6 +497,7 @@ func (t *Transport) teardown() {
 	cancel, loops := t.runCancel, t.loops
 	t.loops, t.sns, t.sqs, t.sts, t.caller = nil, nil, nil, nil, ""
 	t.topicARNs = map[string]string{}
+	t.cmdURLs = map[string]string{}
 	t.mu.Unlock()
 	if cancel != nil {
 		cancel()
@@ -775,7 +788,7 @@ func (t *Transport) createQueue(ctx context.Context, c *sqs.Client, name string,
 		return "", err
 	}
 	// Never altered afterwards: an existing queue with other settings is used as it is.
-	t.log.Info("Queue already exists with other settings; using it as it is (its policy must allow the topic to send to it, docs/aws-sns-sqs-go.md)", "queue", name)
+	t.log.Info("Queue already exists with other settings; using it as it is (its policy must allow the topic, or for a command queue the sending identity, to send to it; docs/aws-sns-sqs-go.md)", "queue", name)
 	got, err := c.GetQueueUrl(oc, &sqs.GetQueueUrlInput{QueueName: aws.String(name)})
 	if err != nil {
 		return "", err
@@ -845,6 +858,127 @@ func queuePolicy(queueARN, topicARN string) string {
 	return string(p)
 }
 
+// ensureCommandQueues prepares the command queue of this application for a contract and its parking queue: no topic, no subscription,
+// no SNS policy (a command never goes through SNS).
+func (t *Transport) ensureCommandQueues(ctx context.Context, contract polytransit.ContractIdentity) (queue, url, parkURL string, err error) {
+	o := t.o
+	if queue, err = CommandQueueFor(o.NamePrefix, t.app, contract.Name); err != nil {
+		return "", "", "", err
+	}
+	_, sqsc := t.clients()
+	if sqsc == nil {
+		return "", "", "", fmt.Errorf("%w: the transport is not started", polytransit.ErrTransportUnavailable)
+	}
+	parking := ParkingQueueFor(queue)
+	fail := func(err error) (string, string, string, error) {
+		var missing *polytransit.ResourceMissingError
+		if errors.As(err, &missing) || errors.Is(err, polytransit.ErrPublishRejected) {
+			return "", "", "", err
+		}
+		return "", "", "", wrapUnreachable(err, "the command queue of '"+contract.Name+"'")
+	}
+	if o.ProvisioningMode == polytransit.CreateIfMissing {
+		if parkURL, err = t.createQueue(ctx, sqsc, parking, map[string]string{"MessageRetentionPeriod": "1209600"}); err != nil {
+			return fail(t.deny(err, queue, "create"))
+		}
+		parkARN, err := t.queueARN(ctx, sqsc, parkURL)
+		if err != nil {
+			return fail(t.deny(err, queue, "create"))
+		}
+		redrive, _ := json.Marshal(map[string]any{"deadLetterTargetArn": parkARN, "maxReceiveCount": o.MaxReceiveCount})
+		if url, err = t.createQueue(ctx, sqsc, queue, map[string]string{
+			"VisibilityTimeout": strconv.Itoa(int(o.VisibilityTimeout.Seconds())), "MessageRetentionPeriod": strconv.Itoa(int(o.MessageRetention.Seconds())),
+			"RedrivePolicy": string(redrive),
+		}); err != nil {
+			return fail(t.deny(err, queue, "create"))
+		}
+		t.log.Info("Topology ensured", "command-queue", queue)
+		return queue, url, parkURL, nil
+	}
+	if url, err = t.queueURL(ctx, sqsc, queue, "command queue"); err != nil {
+		return fail(t.deny(err, queue, "check"))
+	}
+	if parkURL, err = t.queueURL(ctx, sqsc, parking, "parking queue"); err != nil {
+		return fail(t.deny(err, queue, "check"))
+	}
+	return queue, url, parkURL, nil
+}
+
+// sendCommand puts a command straight on its endpoint's SQS queue, never through SNS and never creating the queue: a queue that does not exist
+// is *polytransit.EndpointNotFoundError (unroutable). Accepted by SQS is not handled by the consumer; delivery is at-least-once.
+func (t *Transport) sendCommand(ctx context.Context, msg polytransit.OutboundMessage) error {
+	endpoint := msg.Endpoint
+	queue, err := CommandQueueFor(t.o.NamePrefix, endpoint, msg.Contract.Name)
+	if err != nil { // no queue of that name can exist, so no such endpoint does
+		return &polytransit.EndpointNotFoundError{Endpoint: endpoint, Message: err.Error()}
+	}
+	_, sqsc := t.clients()
+	t.mu.Lock()
+	started := t.started
+	url, cached := t.cmdURLs[queue]
+	t.mu.Unlock()
+	if sqsc == nil || !started {
+		return fmt.Errorf("%w: cannot publish: the transport is not started (or was stopped)", polytransit.ErrTransportUnavailable)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	notFound := func(cause error) error {
+		t.mu.Lock()
+		delete(t.cmdURLs, queue) // a queue created later is found
+		t.mu.Unlock()
+		return &polytransit.EndpointNotFoundError{Endpoint: endpoint, Message: fmt.Sprintf("SQS has no queue '%s': the endpoint '%s' does not exist for this contract (no worker of it has provisioned it, or this identity may not see it), so the command was not sent. (%v)", queue, endpoint, cause)}
+	}
+	if !cached { // a failed lookup sent nothing: not "unknown"
+		c, cancel := t.opCtx(ctx)
+		in := &sqs.GetQueueUrlInput{QueueName: aws.String(queue)}
+		if owner := t.o.CommandQueueOwnerAccountID; owner != "" {
+			in.QueueOwnerAWSAccountId = aws.String(owner)
+		}
+		out, err := sqsc.GetQueueUrl(c, in)
+		cancel()
+		if err != nil {
+			code, status := codeOf(err), statusOf(err)
+			switch {
+			case ctx.Err() != nil:
+				return ctx.Err()
+			case noQueueCodes[code]:
+				return notFound(err)
+			case isDenied(err):
+				return fmt.Errorf("%w: not authorized to look up the command queue '%s': %v", polytransit.ErrPublishRejected, queue, err)
+			case isAPIError(err) && status >= 400 && status < 500 && !throttledCodes[code] && !expiredCodes[code] && status != 408: // a definite answer, such as a malformed owner account
+				return fmt.Errorf("%w: SQS refused the lookup of the command queue '%s': %v", polytransit.ErrPublishRejected, queue, err)
+			}
+			if isUnreachable(err) {
+				t.problem()
+			}
+			return fmt.Errorf("%w: AWS could not look up the command queue '%s' (%v); nothing was sent", polytransit.ErrTransportUnavailable, queue, err)
+		}
+		url = aws.ToString(out.QueueUrl)
+		t.mu.Lock()
+		if t.started && t.sqs == sqsc { // not after a Stop and a new Start: that session may use other credentials or another account
+			t.cmdURLs[queue] = url
+		}
+		t.mu.Unlock()
+	}
+	headers, _ := json.Marshal(msg.Headers)
+	c, cancel := t.opCtx(ctx)
+	defer cancel()
+	if _, err := sqsc.SendMessage(c, &sqs.SendMessageInput{QueueUrl: aws.String(url), MessageBody: aws.String(string(msg.Body)),
+		MessageAttributes: map[string]sqstypes.MessageAttributeValue{HeadersAttribute: sqsStringAttr(string(headers))}}); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if noQueueCodes[codeOf(err)] {
+			return notFound(err)
+		}
+		return t.translate(queue, err, "SQS", "queue")
+	}
+	t.sendProblem.Store(0)
+	t.count(func(s *Stats) { s.Published++ })
+	return nil
+}
+
 // ---- publishing -------------------------------------------------------------------------------------------------------------
 
 func stringAttr(v string) snstypes.MessageAttributeValue {
@@ -870,7 +1004,7 @@ func (t *Transport) Publish(ctx context.Context, msg polytransit.OutboundMessage
 
 func (t *Transport) publish(ctx context.Context, msg polytransit.OutboundMessage) error {
 	if msg.Endpoint != "" {
-		return &polytransit.UnsupportedCapabilityError{Provider: Provider, Capability: polytransit.CapCommands, Detail: "Commands over AWS SNS/SQS are a separate story (PT-947)."}
+		return t.sendCommand(ctx, msg)
 	}
 	snsc, _ := t.clients()
 	t.mu.Lock()
