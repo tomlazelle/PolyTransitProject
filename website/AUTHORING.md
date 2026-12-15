@@ -49,6 +49,15 @@ Do not copy them here; link to them from the pages' "Going deeper" lists using t
 - Snippets should be complete enough to paste: include imports and the `using` lines. Keep each under about 40 lines.
 - Timestamps in examples are UTC.
 
+## Diagrams
+
+Draw diagrams in draw.io, not as ASCII art. Keep the editable source `website/public/diagrams/<name>.drawio` in the repository and
+generate the SVG next to it with `python3 website/scripts/drawio-to-svg.py website/public/diagrams/<name>.drawio` (a small
+exporter that needs no draw.io app; it handles rounded boxes, cylinders, text and orthogonal edges between shapes; give an edge explicit waypoints and
+exit/entry points when its path is not a straight line, and it stops with a message if an edge cannot be drawn; it needs Python 3.8+). Never edit the SVG by hand. The SVG carries its own white card background so it reads in the light and the dark theme.
+Embed it as `![meaningful alt text describing the flow](/diagrams/<name>.svg)`; the alt text is the text alternative, so say what
+the diagram shows. Without the site's `base`, the path starts at `/diagrams/`; VitePress adds the base for you.
+
 ## Verify what you can
 
 Compile or run what you can cheaply, and at minimum check with `grep` that each identifier exists in the SDK source. Python and

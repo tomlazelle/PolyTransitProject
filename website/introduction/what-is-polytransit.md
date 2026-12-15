@@ -7,12 +7,9 @@ PolyTransit is a messaging framework for services written in different languages
 experience is modelled on MassTransit (declare what you publish and consume, get retries and error queues for free), but nothing on the
 wire is tied to .NET.
 
-```text
-Contract Registry ──(contracts fetched once, at startup)──┐
-       ▲                                                  ▼
-       │ canonical JSON Schema            Producer ──validate locally──▶ broker ──▶ Consumer ──validate locally──▶ handler
-       │ (contracts/ folder)               (publish)     fanout exchange   queue per app   (invalid ──▶ <queue>._invalid)
-```
+![PolyTransit data flow. The canonical JSON Schema files in the contracts folder are registered in the Contract Registry. At startup the producer and the consumer each fetch their contracts from the registry once. The producer validates a message locally and publishes it to a fan-out exchange, which routes a copy to each application's queue. The consumer takes it from the queue, validates it locally again, and hands only valid messages to your handler; an invalid one is parked in the queue's _invalid queue with its body kept and the reason attached.](/diagrams/what-is-polytransit.svg)
+
+The diagram is drawn in draw.io: the editable source is [`what-is-polytransit.drawio`](https://github.com/tomlazelle/PolyTransitProject/blob/main/website/public/diagrams/what-is-polytransit.drawio).
 
 ## Why it exists
 
