@@ -100,7 +100,7 @@ public sealed class AzureBlobBodyStore : IScheduledBodyStore
 
     public async IAsyncEnumerable<StoredBodyInfo> ListAsync([System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
     {
-        var pages = _container.GetBlobsAsync(BlobTraits.None, BlobStates.None, cancellationToken: cancellationToken).AsPages().GetAsyncEnumerator(cancellationToken);
+        var pages = _container.GetBlobsAsync(BlobTraits.None, BlobStates.None, prefix: null, cancellationToken: cancellationToken).AsPages().GetAsyncEnumerator(cancellationToken);
         try
         {
             while (true)
