@@ -70,7 +70,7 @@ static async Task<int> WriteAsync(string connection, string scope, string contra
 
     await using var conn = await data.OpenConnectionAsync();
     await using var tx = await conn.BeginTransactionAsync();
-    await writer.WriteAsync(tx, new NewOutboxEntry(id, contract, null, $"interop-{id}", headers, body)   // keyed like the real .NET writer, so the other SDKs claim a keyed row, CancellationToken.None);
+    await writer.WriteAsync(tx, new NewOutboxEntry(id, contract, null, $"interop-{id}", headers, body), CancellationToken.None);   // keyed like the real .NET writer, so the other SDKs claim a keyed row
     await tx.CommitAsync();
     Console.WriteLine($"WROTE {id}");
     return 0;
