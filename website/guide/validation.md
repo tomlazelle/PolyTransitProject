@@ -4,6 +4,14 @@ After this page you know exactly when PolyTransit validates a message, what you 
 
 Validation is always local. At startup each SDK downloads the exact contract versions it declares and compiles their schemas. After that no message causes a registry request, and the registry being down does not stop a running service.
 
+## At a glance
+
+- **Always local:** schemas are compiled at startup, and no message causes a registry request afterwards.
+- **Checked both ways:** payloads are validated on publish and again before your handler runs.
+- **Invalid messages parked:** they are copied to `<application>.<contract-name>._invalid` with `x-invalid-*` diagnostics and are not retried.
+- **Strict start:** a declared contract missing from the registry stops startup and names the contract.
+- **Per-contract opt-out:** prototypes can skip validation for one contract; Go on Azure Service Bus and AWS SNS/SQS is listed as unsupported.
+
 ## On publish: the payload is checked before anything is sent
 
 A payload that breaks the contract never reaches the broker. The call fails with a typed error that lists each problem with a JSON path:

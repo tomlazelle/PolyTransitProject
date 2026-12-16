@@ -13,6 +13,14 @@ caller ◀─ response (orders.total) ── <caller>._reply.<id> ◀───�
 Request/response is native on RabbitMQ in all four SDKs. It is `unsupported` on Azure Service Bus and AWS SNS/SQS in every language: `requests`, `responds` and `request` fail explicitly with an unsupported-capability error there, and nothing degrades to a command. See `docs/feature-matrix.json` and the [feature matrix](/reference/feature-matrix).
 :::
 
+## At a glance
+
+- **Typed answers:** a request is a command whose handler returns a value, validated against a second contract on both sides.
+- **Reject on purpose:** a handler can fail a request with your own code and message, without retries.
+- **Defined outcomes:** timeout, endpoint not found, cancelled, handler-failed and invalid responses each have their own result.
+- **Default timeout of 30 s:** it can be set above zero up to one hour and also limits the request's life on the broker.
+- **Gap:** native on RabbitMQ in all four SDKs, but unsupported on Azure Service Bus and AWS SNS/SQS.
+
 ## The contracts
 
 The example uses two contracts you register like any other (they are not part of the repository's `contracts/` folder). The request, `orders.get-total:1.0`:

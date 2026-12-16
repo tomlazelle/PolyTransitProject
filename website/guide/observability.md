@@ -2,6 +2,14 @@
 
 After this page you can follow one business workflow across services and languages with correlation ids, continue a distributed trace through the broker, and send PolyTransit's spans and metrics to OpenTelemetry.
 
+## At a glance
+
+- **Two kinds of linking:** W3C trace context for distributed traces, and correlation and causation ids for business workflows.
+- **Automatic ids:** a publish inside a handler inherits `correlationId` and sets `causationId` to the id of the message being handled.
+- **Spans for every step:** publish, receive and handler, using each platform's standard tracing API, and none if no tracer is configured.
+- **Safe by design:** spans never contain payloads, exception messages or credentials.
+- **Gap:** only .NET exposes metrics; Python, TypeScript and Go emit traces and correlation ids only.
+
 ## Two ways messages are linked
 
 PolyTransit keeps them apart on purpose.

@@ -2,6 +2,15 @@
 
 You can run events and commands over AWS SNS topics and SQS Standard queues from .NET, Python, TypeScript and Go, and choose between creating the resources or verifying existing ones.
 
+## At a glance
+
+- **Events and commands:** events fan out through SNS topics to per-application SQS queues, and commands go straight to the receiving endpoint's SQS queue.
+- **Create or verify:** `VerifyExisting` is the default and creates nothing; `CreateIfMissing` creates the topic, queues and subscription and never alters existing ones.
+- **Same wire everywhere:** the same names and the single `polytransit-headers` attribute in .NET, Python, TypeScript and Go.
+- **Built-in parking queue:** failed messages land in a `__dlq` queue with a `polytransit-parked-reason` attribute.
+- **Long handlers are covered:** the transport extends the SQS visibility timeout while a handler runs, up to a maximum you set.
+- **Honest limits:** no request and response, registry notifications, native scheduling or FIFO, and delivery is at-least-once.
+
 ## Install
 
 ::: code-group

@@ -22,6 +22,7 @@ export default defineConfig({
       "/introduction/": [
         { text: "Introduction", items: [
           { text: "What is PolyTransit?", link: "/introduction/what-is-polytransit" },
+          { text: "Features at a glance", link: "/introduction/features" },
           { text: "Core concepts", link: "/introduction/concepts" },
           { text: "How it compares", link: "/introduction/comparison" },
         ] },

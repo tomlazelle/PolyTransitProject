@@ -2,6 +2,14 @@
 
 After this page you can configure an application's name, contract registry, broker connection, retry policy and shutdown behaviour in each SDK, and know which settings belong to the transport rather than to messaging.
 
+## At a glance
+
+- **One table of settings:** application name, registry, broker, retry, shutdown and more, with the name for each SDK.
+- **Sensible defaults:** 5 attempts, retries from 1 s up to 60 s with backoff factor 2 and jitter, 30 s shutdown wait.
+- **Code wins in .NET:** the callback passed to `AddMessaging` runs after the `Messaging` section is read.
+- **Secrets stay out of logs:** the SDKs never log broker credentials or the registry token, and the registry token can be a function.
+- **Honest gaps:** RabbitMQ-only settings are an error with another transport, and TLS to RabbitMQ is not a documented, tested option in any SDK.
+
 ## A complete example
 
 The same application in four languages: it is called `orders`, reads contracts from the registry, connects to RabbitMQ and retries failing messages up to five times.

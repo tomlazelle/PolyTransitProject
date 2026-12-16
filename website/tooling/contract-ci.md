@@ -2,6 +2,15 @@
 
 You can make a pull request fail when a contract is malformed or incompatible, and publish contracts from CI after the merge, with the `polytransit-contracts` command-line tool. The registry stays authoritative: it decides validity, immutability and compatibility, and the tool only reads your files and reports.
 
+## At a glance
+
+- **One tool:** `polytransit-contracts` lints, validates, diffs, checks compatibility, publishes and verifies.
+- **Pull requests fail early:** a malformed or incompatible contract fails the check before merge.
+- **Publish after merge:** register versions from CI, then `verify` that each file is published with identical content.
+- **Token stays out of logs:** there is no `--token` option; use `--token-file` or an environment variable.
+- **Scriptable:** `--json` output and distinct exit codes (0 to 3) for failed checks, usage errors and an unavailable registry.
+- **Needs .NET:** it is a .NET tool, so CI needs the .NET SDK even for Python, TypeScript or Go services.
+
 ## Install and run
 
 ```bash

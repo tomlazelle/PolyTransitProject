@@ -4,6 +4,14 @@ After this page you can write a contract, register it, and declare it in a .NET,
 
 A contract is a JSON Schema file in version control. It is the source of truth: not a C# class, not a Python dict, not a Go struct. The SDKs load the schema from the contract registry at startup and validate with it locally.
 
+## At a glance
+
+- **Schema first:** a contract is a JSON Schema file in version control, the source of truth for every language.
+- **Fixed identity:** the path `contracts/<domain>/<message-name>/<version>.json` defines `<name>:<version>`, and `$id` must match it.
+- **Immutable versions:** a published version never changes; you add a new file instead.
+- **Declared roles:** each application declares what it publishes, consumes, sends, handles, requests or answers.
+- **Generated types:** `polytransit-contracts generate` writes model types for C#, Python, TypeScript and Go, and `--check` fails CI when they are stale.
+
 ## The file
 
 The path is `contracts/<domain>/<message-name>/<version>.json`. This is the running example, `contracts/orders/order-submitted/1.0.json`:

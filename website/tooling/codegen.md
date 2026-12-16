@@ -2,6 +2,14 @@
 
 You can generate message types for C#, Python, TypeScript and Go from your contract files, so a type cannot drift from the contract it is published under. The JSON Schema stays canonical: generated code is never read back or compared with the registry.
 
+## At a glance
+
+- **Four languages:** generate C#, Python, TypeScript and Go types from contract files.
+- **Deterministic output:** the same schemas give the same bytes, with no timestamps.
+- **Stale files fail CI:** `--check` writes nothing and exits 1 when a generated file is missing or differs.
+- **All or nothing:** if any contract is unsupported, no file is written and every problem is listed.
+- **Small by design:** only a deliberately small part of JSON Schema is supported; runtime validation still enforces the rest.
+
 ## Generate
 
 ```bash

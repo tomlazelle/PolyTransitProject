@@ -4,6 +4,14 @@ After this page you can switch on the inbox so a consumer skips a message id it 
 
 Delivery is at-least-once. A message can arrive twice: a consumer crashed after its handler ran but before the acknowledgement, a publisher retried after an unknown outcome, or an operator replayed it from the error queue. The inbox lets a consumer skip an id it has already handled. It is opt-in; without it nothing changes.
 
+## At a glance
+
+- **Opt-in inbox:** a consumer skips a message id it has already processed; without it nothing changes.
+- **Claim before the handler:** each (consumer, message id) pair is claimed with a lease, and concurrent duplicates run the handler once.
+- **PostgreSQL store shared across SDKs:** all four use the same table, so a .NET and a Python instance share one inbox.
+- **Commit with your own writes:** the done mark can go in the same PostgreSQL transaction as your business data.
+- **Honest limits:** this is not exactly-once, and two publishes of the same business event still get different message ids.
+
 ## Turn it on
 
 ::: code-group
