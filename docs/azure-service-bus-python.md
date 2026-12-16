@@ -90,6 +90,8 @@ renews it), max delivery count 10, dead-lettering on.
   | the transport is not started, stopped, or in the health window below | `TransportUnavailableError` | not sent |
   | the namespace is busy or the quota is exceeded | `TransportUnavailableError` | not sent |
   | not authorized, message too large, entity disabled | `PublishRejectedError` | rejected |
+
+  A real namespace reports a send to a missing queue or topic as an authentication error. With the management API enabled (and rights to read the entity), the transport asks whether it exists and raises `EndpointNotFoundError` (command) or `TransportResourceMissingError` (event) instead; with `use_management_api=False`, without those rights, or if the question is not answered within `operation_timeout`, the error stays `PublishRejectedError`.
   | a timeout or communication failure | `PublishOutcomeUnknownError` | unknown: the message may exist; retry with the same message id and consumers deduplicate |
 
   An unreachable namespace does not fail a publisher's start without the management API (the SDK connects on first use); its first publish says what happened.

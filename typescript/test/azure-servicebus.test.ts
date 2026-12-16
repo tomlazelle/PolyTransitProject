@@ -632,7 +632,14 @@ real("the Azure Service Bus transport against a real namespace (gated; docs/live
       await sender.start();
       await expect(sender.send(contract, app, { text: "too early" })).rejects.toBeInstanceOf(EndpointNotFoundError);   // not created by the sender
       await worker.start();                                                                                            // the receiving application creates it
-      await sender.send(contract, app, { text: "real-command" });
+      const t0 = Date.now();
+      for (;;) {   // a real namespace needs a moment before a just-created queue is found by a sender
+        try { await sender.send(contract, app, { text: "real-command" }); break; } catch (ex) {
+          if (!(ex instanceof EndpointNotFoundError) || Date.now() - t0 > 60_000) throw ex;
+          await new Promise((r) => setTimeout(r, 1000));
+        }
+      }
+      console.log(`command accepted ${((Date.now() - t0) / 1000).toFixed(1)}s after the receiver started`);
       await until(() => got[0] === "real-command", 60_000);
     } finally {
       await sender.stop().catch(() => {});

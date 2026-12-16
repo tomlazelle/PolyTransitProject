@@ -77,7 +77,13 @@ public class AzureServiceBusRealNamespaceTests
             await consumer.StartAsync(CancellationToken.None);
             await consumer.StartConsumingAsync([new ConsumerEndpoint(new PolyTransit.Contracts.ContractIdentity(contract, "1.0"), new ScriptedHandler(recorder, (_, _, _) => Task.FromResult(new InboundResult(InboundDisposition.Fault, "smoke fault"))), IsCommand: true)], CancellationToken.None);
             var id = Guid.NewGuid();
-            await sender.PublishAsync(Command(app, id), CancellationToken.None);
+            var started = DateTime.UtcNow;
+            while (true)   // a real namespace needs a moment before a just-created queue is found by a sender
+            {
+                try { await sender.PublishAsync(Command(app, id), CancellationToken.None); break; }
+                catch (EndpointNotFoundException) when (DateTime.UtcNow - started < TimeSpan.FromSeconds(60)) { await Task.Delay(1000); }
+            }
+            Console.WriteLine($"command accepted {(DateTime.UtcNow - started).TotalSeconds:F1}s after the receiver started");
             Assert.True(await recorder.WaitForAsync(r => r.Count >= 1, TimeSpan.FromSeconds(60)));
 
             await using var client = new ServiceBusClient(connectionString);

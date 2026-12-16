@@ -31,6 +31,15 @@ Each of these SDKs has gated real-cloud tests for both clouds, run by its own jo
 
 Not in these tests: the outbox redelivery message-id identity (the .NET set has it; the other SDKs' outbox tests need PostgreSQL, which these jobs do not provide, and are covered against the emulators), the AWS queue-policy check, and retry/redrive timing. The AWS tests were run against LocalStack (`AWS_ENDPOINT_URL`) and left nothing behind; the Azure tests need the management API the emulator lacks, so they were only compiled and type-checked. **No run against a real account is recorded for any SDK.**
 
+### What the first real Azure run found (PT-957, 2026-12-16)
+
+The first run against a real Service Bus namespace (not an emulator) exposed two things the emulator could not:
+
+* **A missing queue or topic is not always reported as "not found".** On a real namespace the Python SDK reports a send to a missing command queue as an authentication error (`amqp:client-error`). The Python adapter therefore reported `PublishRejectedError` instead of `EndpointNotFoundError`. It now asks the management API whether the entity exists before calling the error a refusal (`_entity_missing`); without the management API or without rights to ask, the classification stays as before. The .NET, TypeScript and Go adapters already classified it correctly.
+* **A just-created queue is not immediately sendable.** After the receiving application creates its command queue, a sender that had already been refused for that queue can keep getting "not found" for a while: 9 s in Go and 13 s in .NET were measured from a developer machine (Python and TypeScript were quicker). This is the service, not the SDKs. The live tests retry the first command for up to 60 s and print the delay; an application sees it as `EndpointNotFound` for that long after a worker first provisions its queue, which is the documented meaning of the error.
+
+Local runs against a disposable namespace passed all three real tests in each SDK (not a workflow run, so not recorded as evidence).
+
 Not covered live, by decision: retry/redrive timing (minutes of real waiting for little extra proof) and the broker-pause scenarios (a cloud cannot be paused). Those stay in the emulator suites.
 
 ## Opting in
