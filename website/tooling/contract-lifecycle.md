@@ -8,6 +8,14 @@ You can take a contract from a schema file to the first message in production: w
  first message <-- deploy services <-- verify (same content, hash) <-- publish (CI, scoped token)
 ```
 
+## At a glance
+
+- **Schema file is the source of truth:** not a class in any language.
+- **Immutable versions:** same content again is a no-op; changing a contract means a new version.
+- **Review is the pull request:** merging is the approval, with `CODEOWNERS` naming the owner.
+- **Publish before deploy:** the pipeline registers contracts and `verify` checks them, so no service starts without its contracts.
+- **Services only read:** they fetch their declared versions at startup and validate locally.
+
 ## The rules
 
 - The file `contracts/<domain>/<message-name>/<version>.json` is the source of truth, not a class in any language.

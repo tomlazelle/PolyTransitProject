@@ -2,6 +2,14 @@
 
 After this page you can unit-test code that publishes and consumes without a broker, and know when to switch to a real RabbitMQ for integration tests.
 
+## At a glance
+
+- **No broker for unit tests:** Python, TypeScript and Go ship an `InMemoryTransport` for events and commands.
+- **No registry needed:** declare contracts as unvalidated to run without one (outbox tests are the exception: the outbox refuses unvalidated contracts).
+- **Fake scheduling in every SDK:** `FakeScheduleProvider` follows the same rules as the real engines.
+- **One outbox round:** `run_once()`, `runOnce()` or `RunOnce` runs a single dispatcher round from a test.
+- **Gaps:** .NET ships no in-memory transport, and the in-memory transport does not support request/response.
+
 ## What you get in each language
 
 | | .NET | Python | TypeScript | Go |

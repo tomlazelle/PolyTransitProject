@@ -2,6 +2,14 @@
 
 After this page you can expose readiness and liveness endpoints for a messaging service, and you know which conditions make it report not ready.
 
+## At a glance
+
+- **Readiness from the SDK:** `is_ready`, `isReady`, `IsReady()` or the .NET messaging health check tells you when to take traffic.
+- **Clear not-ready conditions:** starting, a failed startup, a dropped broker connection and shutting down.
+- **Self-healing:** after a connection drop the SDK restores connection, topology and consumers, and the service becomes ready again.
+- **Liveness stays separate:** keep it independent of the broker so a broker outage does not restart a process that would recover.
+- **Gap:** ready-made health check classes, including the outbox dispatcher check, exist only in .NET; elsewhere you build the endpoint yourself.
+
 ## Expose readiness
 
 ::: code-group

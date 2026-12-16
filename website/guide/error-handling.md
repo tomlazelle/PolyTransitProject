@@ -2,6 +2,14 @@
 
 After this page you know what happens when a handler fails, how to tune the retry delay and the number of attempts, how to send a hopeless message straight to the invalid queue, and where poison messages end up.
 
+## At a glance
+
+- **Automatic retries:** a failed handler is retried with exponential backoff, 5 attempts in total by default.
+- **Waiting in the broker:** a retrying message holds no worker and survives a restart.
+- **Poison messages kept:** after the last attempt a message moves to `<queue>._error` instead of blocking the ones behind it.
+- **Skip the retries:** signal an invalid message and it goes straight to `<queue>._invalid`.
+- **One settlement model on the cloud adapters:** six intents (`Ack`, `Retry`, `Defer`, `Fault`, `Invalid`, `Discard`) map onto Azure Service Bus and AWS SNS/SQS.
+
 ## What a handler should do
 
 | You want | .NET | Python | TypeScript | Go |

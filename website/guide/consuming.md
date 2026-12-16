@@ -2,6 +2,14 @@
 
 After this page you can write an event consumer in .NET, Python, TypeScript or Go, run several workers that share the load, tune how many messages are handled at once, and shut down without losing work.
 
+## At a glance
+
+- **Validated first:** a handler sees a message only after it passed validation; return to acknowledge, throw to retry.
+- **Fan-out by application name:** every consuming application gets its own durable queue per contract and a copy of each event.
+- **Competing workers:** copies of one application share a queue, so each message goes to exactly one worker.
+- **Bounded parallelism:** prefetch defaults to 16; only .NET has a separate `ConsumerConcurrency` (default 1).
+- **Graceful stop:** in-flight handlers finish within a 30 s default timeout, and the SDK reconnects by itself after a broker drop.
+
 ## A consumer
 
 A handler receives a message only after it has passed validation. Return normally to acknowledge it. Throw (or, in Go, return an error) to have it retried, then moved to the error queue. See [Retries and error queues](/guide/error-handling).

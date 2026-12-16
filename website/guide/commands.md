@@ -4,6 +4,14 @@ After this page you can send a command to one named endpoint and handle it in .N
 
 An event is published to whoever subscribed. A command is sent to one logical endpoint, the name of the receiving application, and exactly one worker of that application handles it. Both use the same contracts, envelope, validation, retry, error queues and tracing.
 
+## At a glance
+
+- **One named receiver:** a command goes to one endpoint, the name of the receiving application, and exactly one worker of it handles it.
+- **Same machinery as events:** contracts, envelope, validation, retry, error queues and tracing are shared.
+- **No silent loss:** a command to an endpoint nobody has started always raises an endpoint-not-found error.
+- **Confirmed send:** `send` validates locally and returns once the broker has the command, not when it is handled.
+- **Native on every transport:** RabbitMQ, Azure Service Bus and AWS SNS/SQS in .NET, Python, TypeScript and Go.
+
 ## Send a command
 
 The example uses `orders.cancel-order:1.0` (`orderId` uuid, `reason` string of 1 to 200 characters). The sender targets the endpoint `order-service`.

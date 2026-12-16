@@ -2,6 +2,15 @@
 
 You can run events and commands over Azure Service Bus from .NET, Python, TypeScript and Go, choose between creating the entities or verifying existing ones, and give each application only the permissions it needs.
 
+## At a glance
+
+- **Events and commands:** events use a topic per contract and a subscription per application; commands go to the receiving endpoint's queue.
+- **Create or verify:** `VerifyExisting` is the default and creates nothing; `CreateIfMissing` creates missing entities and needs the management API.
+- **Least privilege:** give each application only Send and Listen on its own entities, preferably through a managed identity.
+- **Same wire everywhere:** the same entity names and headers (as application properties) in .NET, Python, TypeScript and Go.
+- **Lock renewal built in:** the transport renews the message lock while a handler runs, up to a limit you set.
+- **Honest limits:** no request and response, registry notifications or native scheduling, and delivery is at-least-once.
+
 ## Install
 
 ::: code-group

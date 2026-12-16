@@ -2,6 +2,14 @@
 
 You can predict every exchange and queue PolyTransit creates on RabbitMQ, find the queue a failed message sits in, choose the queue type, and change it safely later. For Azure Service Bus and AWS SNS/SQS names see the [transport pages](/transports/overview).
 
+## At a glance
+
+- **Predictable names:** exchange `message.<contract>`, queue `<application>.<contract>` and `._error`, `._invalid` and retry wait queues.
+- **Durable and never deleted:** the SDK never deletes, purges or alters a queue.
+- **Queue type is configurable:** `classic` (default) or `quorum`, globally or per contract; retry wait queues are always quorum.
+- **Conflicts fail fast:** a configured type that differs from an existing queue stops startup and modifies nothing.
+- **Checked before connecting:** prefetch and concurrency settings are validated at startup, before any broker connection.
+
 ## Names
 
 For the contract `orders.order-submitted` consumed by the application `billing`:

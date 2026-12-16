@@ -4,6 +4,14 @@ You can look at the messages in a RabbitMQ `._error` or `._invalid` queue, and s
 
 A message lands in `<queue>._error` when its handler kept failing, and in `<queue>._invalid` when it broke the contract. See [Retries and error queues](/guide/error-handling).
 
+## At a glance
+
+- **Inspect without the broker UI:** list messages in `._error` and `._invalid` queues with their reason, retry count and failing paths.
+- **Payloads hidden by default:** add `--show-payload` only when you need to see the data.
+- **Safe replay:** a message returns to its original queue and the original is removed only after the broker confirms the copy.
+- **Same four SDKs:** the same commands in all four, and also available as a library.
+- **RabbitMQ only:** on Azure Service Bus and AWS SNS/SQS replay is an operator recipe, not an SDK tool.
+
 ## Install the tool
 
 ::: code-group
