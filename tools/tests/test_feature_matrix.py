@@ -77,7 +77,7 @@ class FeatureMatrixTests(unittest.TestCase):
         self.assertError('shared-tooling is reserved for contract generation')
 
     def test_cloud_pass_requires_execution_evidence(self):
-        self.data['rows'][1]['real_cloud']['status'] = 'passed'
+        self.data['rows'][2]['real_cloud'].update(status='passed', runs=[])   # a row with no recorded run (the .NET AWS row)
         self.assertError('requires scoped successful run evidence')
 
     def test_cloud_run_requires_date_commit_url_and_feature_scope(self):
@@ -96,7 +96,7 @@ class FeatureMatrixTests(unittest.TestCase):
     def test_noncloud_and_unrecorded_statuses_cannot_claim_runs(self):
         self.data['rows'][0]['real_cloud']['status'] = 'passed'
         self.assertError('real_cloud.status must be')
-        self.data['rows'][1]['real_cloud']['runs'] = [{}]
+        self.data['rows'][2]['real_cloud'].update(status='not-recorded', runs=[{}])
         self.assertError('only passed real-cloud status')
 
     def test_malformed_shapes_return_diagnostics(self):
