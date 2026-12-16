@@ -1024,8 +1024,17 @@ func TestRealNamespaceCommandToAnEndpointBeforeAndAfterItStarts(t *testing.T) {
 		t.Fatal("a sender created the command queue")
 	}
 	start(t, receiver)
-	id, err := sender.Send(context.Background(), contract, rcv, map[string]string{"text": "live command"})
+	t0 := time.Now()
+	var id string
+	for { // a real namespace needs a moment before a just-created queue is found by a sender
+		id, err = sender.Send(context.Background(), contract, rcv, map[string]string{"text": "live command"})
+		if err == nil || !errors.Is(err, polytransit.ErrEndpointNotFound) || time.Since(t0) > 60*time.Second {
+			break
+		}
+		time.Sleep(time.Second)
+	}
 	must(t, err)
+	t.Logf("command accepted %.1fs after the receiver started", time.Since(t0).Seconds())
 	until(t, "the live command", 90*time.Second, func() bool { return cmd.len() >= 1 })
 	if cmd.all()[0].MessageID != id {
 		t.Errorf("command id %s != %s", cmd.all()[0].MessageID, id)

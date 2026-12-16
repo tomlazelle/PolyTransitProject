@@ -24,7 +24,7 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import Any, NoReturn
 
 try:
     from azure.core.exceptions import ClientAuthenticationError, HttpResponseError, ResourceExistsError, ResourceNotFoundError
@@ -397,6 +397,27 @@ class AzureServiceBusTransport(MessageTransport):
             sender = self._senders[key] = self._client.get_queue_sender(entity) if queue else self._client.get_topic_sender(entity)
         return sender
 
+    async def _raise_missing(self, endpoint: str | None, topic: str, cause: BaseException) -> NoReturn:
+        """A send went to a queue or topic that does not exist: a command is unroutable (never created by a sender), an event is not sent. The cached sender is discarded so an entity created later is found."""
+        if endpoint is not None:
+            await self._drop_sender("q:" + topic)
+            raise EndpointNotFoundError(endpoint, f"Service Bus has no queue '{topic}': the endpoint '{endpoint}' does not exist for this contract (no worker of it "
+                                                  "has provisioned it), so the command was not sent.") from cause
+        await self._drop_sender("t:" + topic)
+        raise TransportResourceMissingError(topic, f"The Service Bus topic '{topic}' does not exist. Create it, or set provisioning_mode to CREATE_IF_MISSING.") from cause
+
+    async def _entity_missing(self, name: str, *, queue: bool) -> bool:
+        """True only when the management API confirms the queue or topic does not exist; False when it exists, cannot be asked in time, or the answer is unclear."""
+        if self._admin is None:
+            return False
+        try:
+            await asyncio.wait_for(self._admin.get_queue(name) if queue else self._admin.get_topic(name), timeout=self._options.operation_timeout)
+        except ResourceNotFoundError:
+            return True
+        except Exception:   # no rights to ask, a timeout, a network problem: keep the original classification
+            return False
+        return False
+
     async def _drop_sender(self, key: str) -> None:
         """Forget a sender whose entity was not found (so one created later is found) and close its link."""
         sender = self._senders.pop(key, None)
@@ -434,15 +455,12 @@ class AzureServiceBusTransport(MessageTransport):
             self._last_problem = 0.0
             self.stats.published += 1
         except _sb.MessagingEntityNotFoundError as ex:
-            if endpoint is not None:
-                # A command to a queue that does not exist: reported, never dropped, never sent as an event, and never created (a typo is an error). The cached sender is
-                # discarded so a queue created later is found.
-                await self._drop_sender("q:" + topic)
-                raise EndpointNotFoundError(endpoint, f"Service Bus has no queue '{topic}': the endpoint '{endpoint}' does not exist for this contract (no worker of it "
-                                                      "has provisioned it), so the command was not sent.") from ex
-            await self._drop_sender("t:" + topic)
-            raise TransportResourceMissingError(topic, f"The Service Bus topic '{topic}' does not exist. Create it, or set provisioning_mode to CREATE_IF_MISSING.") from ex
+            await self._raise_missing(endpoint, topic, ex)
         except (_sb.ServiceBusAuthorizationError, _sb.ServiceBusAuthenticationError) as ex:
+            # A real namespace reports a send to an entity that does not exist as an authentication error (amqp:client-error), where the emulator says "not found".
+            # With the management API, ask whether the entity exists before calling the error a refusal.
+            if await self._entity_missing(topic, queue=endpoint is not None):
+                await self._raise_missing(endpoint, topic, ex)
             raise PublishRejectedError(f"Not authorized to send to '{topic}': {ex}") from ex
         except (_sb.MessageSizeExceededError, _sb.MessagingEntityDisabledError) as ex:
             raise PublishRejectedError(f"Service Bus refused the message for '{topic}': {ex}") from ex

@@ -13,6 +13,7 @@ import itertools
 import json
 import os
 import subprocess
+import time
 import uuid
 
 import pytest
@@ -208,6 +209,64 @@ async def test_a_send_only_publisher_is_not_stopped_by_the_topic_check():
     t = AzureServiceBusTransport("app", AzureServiceBusOptions(connection_string="x"))
     t._client, t._admin = object(), _FakeAdmin()
     await t.ensure_event_route(ContractIdentity.parse("a.b:1.0"))          # cannot verify: carries on, the first publish names a missing topic
+
+
+class _AuthRefusingSender:
+    """A sender whose link the service refuses the way a real namespace refuses a missing entity: as an authentication error."""
+
+    async def send_messages(self, *a, **kw):
+        from azure.servicebus.exceptions import ServiceBusAuthenticationError
+        raise ServiceBusAuthenticationError(message="Error condition: amqp:client-error")
+
+    async def close(self):
+        return None
+
+
+class _ExistenceAdmin:
+    """Answers the existence check: missing (ResourceNotFoundError), present, or failing."""
+
+    def __init__(self, answer):
+        self.answer = answer
+
+    async def _ask(self, name):
+        from azure.core.exceptions import ResourceNotFoundError
+        if self.answer == "missing":
+            raise ResourceNotFoundError("gone")
+        if self.answer == "hang":
+            await asyncio.sleep(60)
+        if self.answer == "error":
+            raise RuntimeError("management is down")
+        return object()
+
+    get_queue = _ask
+    get_topic = _ask
+
+
+async def _auth_refused_publish(answer, *, command: bool, admin: bool = True):
+    t = AzureServiceBusTransport("app", AzureServiceBusOptions(connection_string="x", operation_timeout=0.2))
+    t._client, t._started = object(), True
+    t._admin = _ExistenceAdmin(answer) if admin else None
+    key = ("q:" if command else "t:") + ("app/a.b._command" if command else "a.b")
+    t._senders[key] = _AuthRefusingSender()
+    message = OutboundTransportMessage(ContractIdentity.parse("a.b:1.0"), b"{}", {"x-message-id": str(uuid.uuid4())}, "app" if command else None)
+    await t.publish(message)
+
+
+async def test_an_auth_error_for_a_missing_command_queue_is_endpoint_not_found_when_the_management_api_confirms():
+    with pytest.raises(EndpointNotFoundError):
+        await _auth_refused_publish("missing", command=True)
+
+
+async def test_an_auth_error_for_a_missing_topic_is_resource_missing_when_the_management_api_confirms():
+    with pytest.raises(TransportResourceMissingError):
+        await _auth_refused_publish("missing", command=False)
+
+
+@pytest.mark.parametrize("answer,admin", [("present", True), ("error", True), ("hang", True), ("present", False)])
+async def test_an_auth_error_stays_a_refusal_when_the_entity_exists_or_cannot_be_checked(answer, admin):
+    for command in (True, False):
+        with pytest.raises(PublishRejectedError):
+            await _auth_refused_publish(answer, command=command, admin=admin)
 
 
 async def test_create_if_missing_without_manage_rights_names_the_problem():
@@ -738,7 +797,8 @@ async def test_a_broker_outage_is_an_unknown_publish_outcome_and_health_recovers
 # sweep removes leftovers by those prefixes. Whatever a test creates it deletes in ``finally``.
 def _real_names(stem: str) -> tuple[str, str]:
     run = uuid.uuid4().hex[:8]
-    return f"smoke.{stem}.{run}", f"smoke-{stem}-{run}"
+    letters = "".join(chr(ord("a") + int(c, 16)) for c in run)   # a contract segment may not start with a digit
+    return f"smoke.{stem}.{letters}", f"smoke-{stem}-{run}"
 
 
 def _real_opts(**kw) -> AzureServiceBusOptions:
@@ -819,7 +879,15 @@ async def test_real_namespace_a_command_is_unroutable_before_the_receiver_starts
             await sender.send(contract, app, {"text": "early"})
         assert classify_publish_outcome(ex.value) is PublishOutcome.UNROUTABLE and ex.value.endpoint == app
         await receiver.start()
-        await sender.send(contract, app, {"text": "real"})
+        t0 = time.monotonic()
+        while True:   # a real namespace needs a moment before a just-created queue is found by a sender
+            try:
+                await sender.send(contract, app, {"text": "real"})
+                break
+            except EndpointNotFoundError:
+                assert time.monotonic() - t0 < 60, "the queue the receiver created was not found by the sender within 60 s"
+                await asyncio.sleep(1)
+        print(f"command accepted {time.monotonic() - t0:.1f}s after the receiver started")
         await _until(lambda: got == ["real"], 60)
     finally:
         for m in (sender, receiver):
