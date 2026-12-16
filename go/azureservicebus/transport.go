@@ -1121,12 +1121,7 @@ func (l *loop) redeliver(orig *azservicebus.ReceivedMessage, headers, extra map[
 	_, _ = rand.Read(raw[:])
 	fresh := hex.EncodeToString(raw[:])
 	cp := &azservicebus.Message{Body: orig.Body, ContentType: orig.ContentType, CorrelationID: orig.CorrelationID, MessageID: &fresh, ApplicationProperties: props}
-	// A message sent without a TTL reports TimeToLive 0 and ExpiresAt equal to its enqueue time on a real namespace: only an explicit TTL is carried over,
-	// otherwise the copy would expire at once and the retry would be silently lost.
-	if orig.ExpiresAt != nil && orig.TimeToLive != nil && *orig.TimeToLive > 0 { // the copy expires when the original would have, not later
-		ttl := max(time.Until(*orig.ExpiresAt), time.Millisecond)
-		cp.TimeToLive = &ttl
-	}
+	cp.TimeToLive = copyTTL(orig, time.Now())
 	s, err := l.t.sender(l.topic, !l.isEvent())
 	if err != nil {
 		return err
@@ -1141,3 +1136,14 @@ func (l *loop) redeliver(orig *azservicebus.ReceivedMessage, headers, extra map[
 }
 
 func randFloat() float64 { return mrand.Float64() }
+
+// copyTTL is the time to live of a retry copy: the copy expires when the original would have, not later. A message sent without a TTL reports TimeToLive 0 and
+// ExpiresAt equal to its enqueue time on a real namespace, so only an explicit, positive TTL is carried over; otherwise the copy would expire at once and the
+// retry would be silently lost (PT-957). Nil means "no TTL".
+func copyTTL(orig *azservicebus.ReceivedMessage, now time.Time) *time.Duration {
+	if orig.ExpiresAt == nil || orig.TimeToLive == nil || *orig.TimeToLive <= 0 {
+		return nil
+	}
+	ttl := max(orig.ExpiresAt.Sub(now), time.Millisecond)
+	return &ttl
+}

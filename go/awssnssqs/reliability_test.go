@@ -472,6 +472,7 @@ func newOutboxRigWith(t *testing.T, contract string, o Options) *outboxRig {
 	scope := "aw-" + uuid.NewString()[:10]
 	store, err := polytransit.NewPostgresOutboxStore(scope, db)
 	must(t, err)
+	t.Cleanup(func() { _, _ = db.Exec("DELETE FROM polytransit_outbox WHERE owner = $1", scope) }) // leave the shared table as found
 	tr, err := New("awoutbox", o)
 	must(t, err)
 	must(t, tr.Start(ctx))

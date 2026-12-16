@@ -1069,3 +1069,20 @@ func TestRealNamespaceAFailingCommandIsDeadLetteredWithItsMessageID(t *testing.T
 		t.Errorf("dead-lettered id %q, sent %q", parked[0].MessageID, id)
 	}
 }
+
+func TestRetryCopyCarriesOnlyAnExplicitTTL(t *testing.T) {
+	now := time.Now()
+	zero, minute := time.Duration(0), time.Minute
+	enq := now.Add(-time.Second)
+	exp := now.Add(time.Minute)
+	if got := copyTTL(&azservicebus.ReceivedMessage{}, now); got != nil {
+		t.Errorf("no expiry: %v", got)
+	}
+	if got := copyTTL(&azservicebus.ReceivedMessage{TimeToLive: &zero, ExpiresAt: &enq}, now); got != nil { // what a real namespace reports for a message sent without a TTL
+		t.Errorf("zero TTL with ExpiresAt == enqueue time: %v", got)
+	}
+	got := copyTTL(&azservicebus.ReceivedMessage{TimeToLive: &minute, ExpiresAt: &exp}, now)
+	if got == nil || *got != time.Minute {
+		t.Errorf("explicit TTL: %v", got)
+	}
+}

@@ -573,8 +573,9 @@ export class AzureServiceBusTransport implements MessageTransport, ConsumerTrans
     const copy: ServiceBusMessage = {
       body: bodyOf(original), contentType: original.contentType, messageId: crypto.randomUUID().replaceAll("-", ""), correlationId: original.correlationId,
       applicationProperties: { ...headers, ...extra, ...(isEvent ? { [TARGET_APPLICATION_PROPERTY]: this.applicationName } : {}) },
-      // The copy expires when the original would have, not later.
-      ...(original.expiresAtUtc ? { timeToLive: Math.max(1, original.expiresAtUtc.getTime() - Date.now()) } : {}),
+      // The copy expires when the original would have, not later. A message sent without a TTL must not be given one: a real namespace has been seen to report an expiry equal
+      // to the enqueue time for it (see the Go adapter, PT-957), which would make the copy expire at once.
+      ...(original.expiresAtUtc && original.enqueuedTimeUtc && original.expiresAtUtc.getTime() > original.enqueuedTimeUtc.getTime() ? { timeToLive: Math.max(1, original.expiresAtUtc.getTime() - Date.now()) } : {}),
     };
     const sender = this.sender(topic, !isEvent);
     if (delayMs <= 0) await sender.sendMessages(copy);
