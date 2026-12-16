@@ -8,6 +8,7 @@ with the target rule), so the adapter runs ``VERIFY_EXISTING`` without the manag
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import itertools
 import json
 import os
@@ -498,8 +499,8 @@ def _cmd_bus(app: str, contract: str, handler=None, *, sender: bool = True, atte
     return m
 
 
-async def _raw_queue(queue: str, *, dead_letter: bool = False, wait: float = 10.0) -> list:
-    async with ServiceBusClient.from_connection_string(EMULATOR) as client:
+async def _raw_queue(queue: str, *, dead_letter: bool = False, wait: float = 10.0, connection_string: str | None = None) -> list:
+    async with ServiceBusClient.from_connection_string(connection_string or EMULATOR) as client:
         async with client.get_queue_receiver(queue, sub_queue="deadletter" if dead_letter else None, max_wait_time=wait) as receiver:
             messages = await receiver.receive_messages(max_message_count=10, max_wait_time=wait)
             for message in messages:
@@ -733,25 +734,51 @@ async def test_a_broker_outage_is_an_unknown_publish_outcome_and_health_recovers
 
 
 # -- a real namespace (gated; docs/live-cloud.md) ----------------------------------------------------------------------
+# Contract names start ``smoke.`` (a topic is named after its contract) and application names ``smoke-`` (a command queue is ``<app>/<contract>._command``): the workflow's
+# sweep removes leftovers by those prefixes. Whatever a test creates it deletes in ``finally``.
+def _real_names(stem: str) -> tuple[str, str]:
+    run = uuid.uuid4().hex[:8]
+    return f"smoke.{stem}.{run}", f"smoke-{stem}-{run}"
+
+
+def _real_opts(**kw) -> AzureServiceBusOptions:
+    base = dict(connection_string=REAL, provisioning_mode=TransportProvisioningMode.CREATE_IF_MISSING, use_management_api=True, receive_wait=2.0)
+    base.update(kw)
+    return AzureServiceBusOptions(**base)
+
+
+def _real_bus(app: str, *, attempts: int = 5) -> Messaging:
+    return Messaging(app, transport=AzureServiceBusTransport(app, _real_opts()), retry_initial_delay=0.0, retry_jitter=False, max_consumer_attempts=attempts, shutdown_timeout=10.0)
+
+
+async def _real_cleanup(topics: list[str], queues: list[str]) -> None:
+    """Delete the named topics (and with them their subscriptions) and queues; a missing entity, or a failure, never hides the test's own result or stops the rest."""
+    from azure.servicebus.aio.management import ServiceBusAdministrationClient
+    async with ServiceBusAdministrationClient.from_connection_string(REAL) as admin:
+        for topic in topics:
+            with contextlib.suppress(Exception):
+                await admin.delete_topic(topic)
+        for queue in queues:
+            with contextlib.suppress(Exception):
+                await admin.delete_queue(queue)
+
+
 @real
 async def test_real_namespace_create_if_missing_then_events_flow_and_stay_unaltered():
     """CREATE_IF_MISSING against a real namespace: the topic and the subscription (with the target rule) are created, events flow, and cleaning up is the test's job."""
     from azure.servicebus.aio.management import ServiceBusAdministrationClient
-    run = uuid.uuid4().hex[:8]
-    topic, app = f"polytransit.py.{run}", f"pyapp{run}"
+    topic, app = _real_names("events")
     got = []
 
     async def handler(ctx):
         got.append(ctx.payload["text"])
 
-    opts = dict(connection_string=REAL, provisioning_mode=TransportProvisioningMode.CREATE_IF_MISSING, use_management_api=True, receive_wait=2.0)
-    consumer = Messaging(app, transport=AzureServiceBusTransport(app, AzureServiceBusOptions(**opts)))
+    consumer = Messaging(app, transport=AzureServiceBusTransport(app, _real_opts()))
     consumer.consumes(f"{topic}:1.0", handler, validate=False)
     consumer.handles(f"{topic}.cmd:1.0", handler, validate=False)
-    producer = Messaging("pyproducer", transport=AzureServiceBusTransport("pyproducer", AzureServiceBusOptions(**opts)))
+    producer = Messaging("smoke-producer", transport=AzureServiceBusTransport("smoke-producer", _real_opts()))
     producer.publishes(f"{topic}:1.0", validate=False)
     producer.sends(f"{topic}.cmd:1.0", validate=False)
-    admin = ServiceBusAdministrationClient.from_connection_string(REAL)
     try:
         await consumer.start()
         await producer.start()
@@ -759,16 +786,73 @@ async def test_real_namespace_create_if_missing_then_events_flow_and_stay_unalte
         await _until(lambda: got == ["real"], 60)
         await producer.send(f"{topic}.cmd", app, {"text": "real-command"})
         await _until(lambda: got == ["real", "real-command"], 60)
-        rules = [r.name async for r in admin.list_rules(topic, app)]
+        async with ServiceBusAdministrationClient.from_connection_string(REAL) as admin:
+            rules = [r.name async for r in admin.list_rules(topic, app)]
         assert rules == ["polytransit-target"]                        # the default match-everything rule was replaced
         await producer.stop()
         await consumer.stop()
         await consumer.start()                                        # a second start finds everything and alters nothing
     finally:
-        await producer.stop()
-        await consumer.stop()
-        with __import__("contextlib").suppress(Exception):
-            await admin.delete_topic(topic)
-        with __import__("contextlib").suppress(Exception):
-            await admin.delete_queue(f"{app}/{topic}.cmd._command")
-        await admin.close()
+        for m in (producer, consumer):
+            with contextlib.suppress(Exception):
+                await m.stop()
+        await _real_cleanup([topic], [command_queue_for(app, f"{topic}.cmd")])
+
+
+@real
+async def test_real_namespace_a_command_is_unroutable_before_the_receiver_starts_and_handled_after():
+    """The receiving application creates its command queue; a sender never does. Before it starts the send is ``EndpointNotFoundError``, afterwards the command is handled."""
+    contract, app = _real_names("cmd")
+    queue = command_queue_for(app, contract)
+    got = []
+
+    async def handler(ctx):
+        got.append(ctx.payload["text"])
+
+    sender = _real_bus("smoke-sender")
+    sender.sends(f"{contract}:1.0", validate=False)
+    receiver = _real_bus(app)
+    receiver.handles(f"{contract}:1.0", handler, validate=False)
+    try:
+        await sender.start()
+        with pytest.raises(EndpointNotFoundError) as ex:
+            await sender.send(contract, app, {"text": "early"})
+        assert classify_publish_outcome(ex.value) is PublishOutcome.UNROUTABLE and ex.value.endpoint == app
+        await receiver.start()
+        await sender.send(contract, app, {"text": "real"})
+        await _until(lambda: got == ["real"], 60)
+    finally:
+        for m in (sender, receiver):
+            with contextlib.suppress(Exception):
+                await m.stop()
+        await _real_cleanup([], [queue])
+
+
+@real
+async def test_real_namespace_a_command_that_always_fails_is_dead_lettered_with_its_original_message_id():
+    """A handler that always raises, with one attempt allowed, ends in the command queue's dead-letter queue under the message id the sender used."""
+    contract, app = _real_names("park")
+    queue = command_queue_for(app, contract)
+    tries: list[int] = []
+
+    async def handler(ctx):
+        tries.append(1)
+        raise RuntimeError("always")
+
+    sender = _real_bus("smoke-sender")
+    sender.sends(f"{contract}:1.0", validate=False)
+    receiver = _real_bus(app, attempts=1)
+    receiver.handles(f"{contract}:1.0", handler, validate=False)
+    parked, sent_id = [], ""
+    try:
+        await receiver.start()
+        await sender.start()
+        sent_id = str(await sender.send(contract, app, {"text": "doomed"}))
+        await _until(lambda: tries and receiver.transport.stats.settled.get("fault") == 1, 60)
+        parked = await _raw_queue(queue, dead_letter=True, wait=20.0, connection_string=REAL)
+    finally:
+        for m in (sender, receiver):
+            with contextlib.suppress(Exception):
+                await m.stop()
+        await _real_cleanup([], [queue])
+    assert len(tries) == 1 and [m.dead_letter_reason for m in parked] == ["fault"] and [m.message_id for m in parked] == [sent_id]

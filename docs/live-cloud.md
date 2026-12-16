@@ -16,11 +16,20 @@ Emulator conformance (`ci.yml`) proves the adapters' behaviour. It cannot prove 
 | Access control the emulator cannot prove | (enforced by the namespace's own SAS rights) | the queue policy admits only the contract's own topic; a foreign topic subscribed to the queue is not delivered |
 | Retry and redrive, duplicates | emulator suite and reliability tests only | emulator suite and reliability tests only |
 
-The Python AWS adapter has a gated test too (`test_real_aws_create_if_missing_then_events_flow_between_independent_subscribers` in `python/tests/test_aws_sns_sqs.py`, `POLYTRANSIT_AWS_REAL=1`, the default AWS credential chain and `AWS_REGION`): `CREATE_IF_MISSING` and an event fanned out to two applications; it is not part of the workflow yet, and no real run is recorded.
+### Python, TypeScript and Go (PT-957)
 
-The Go AWS adapter has one too (`TestRealAWSCreateIfMissingRoundTrip` in `go/awssnssqs/transport_test.go`; `cd go/awssnssqs && POLYTRANSIT_AWS_REAL=1 AWS_REGION=<region> go test -run TestRealAWS ./...`, default credential chain): `CreateIfMissing`, an event between independent applications and a command to one of them. It uses the default `pt-` prefix, does **not** delete what it creates (topic `pt-conf_paw<random>`, its queues, and the command queue `pt-awreal1__conf_paw<random>__cmd` with its `__dlq`; remove them by hand), is not part of the workflow, and no real run is recorded.
+Each of these SDKs has gated real-cloud tests for both clouds, run by its own job in the workflow (`python-azure`, `python-aws`, `typescript-azure`, `typescript-aws`, `go-azure`, `go-aws`):
 
-The Python Azure adapter has one gated test of its own (`test_real_namespace_create_if_missing_then_events_flow_and_stay_unaltered` in `python/tests/test_azure_servicebus.py`, `POLYTRANSIT_ASB_REAL_CONNECTION_STRING`): `CREATE_IF_MISSING`, an event and a command end to end, the target rule, and a second start altering nothing. It is not part of the workflow yet, and no real run is recorded.
+| Coverage | Azure Service Bus | AWS SNS/SQS |
+| --- | --- | --- |
+| Gate | `POLYTRANSIT_ASB_REAL_CONNECTION_STRING` (the workflow sets it from the same secret) | `POLYTRANSIT_AWS_REAL=1`, the default credential chain and `AWS_REGION` |
+| Create-if-missing, an event between two independent applications | yes (Python and TypeScript also check the `polytransit-target` rule and that a second start alters nothing) | yes |
+| A command: `EndpointNotFound` before the receiver starts, success after | yes | yes |
+| Fault parking: an always-failing command handler (one attempt) ends in the dead-letter queue (Azure) or parking queue (AWS) with reason `fault` and the original message id | yes | yes |
+| Names the sweep removes | contracts `smoke.*`, applications `smoke-*` | name prefix `ptsmoke-` |
+| Cleanup | topics and command queues deleted in a `finally` | topics, queues, `__dlq` and `__cmd` queues deleted in a `finally` |
+
+Not in these tests: the outbox redelivery message-id identity (the .NET set has it; the other SDKs' outbox tests need PostgreSQL, which these jobs do not provide, and are covered against the emulators), the AWS queue-policy check, and retry/redrive timing. The AWS tests were run against LocalStack (`AWS_ENDPOINT_URL`) and left nothing behind; the Azure tests need the management API the emulator lacks, so they were only compiled and type-checked. **No run against a real account is recorded for any SDK.**
 
 Not covered live, by decision: retry/redrive timing (minutes of real waiting for little extra proof) and the broker-pause scenarios (a cloud cannot be paused). Those stay in the emulator suites.
 
@@ -30,7 +39,7 @@ Not covered live, by decision: retry/redrive timing (minutes of real waiting for
 2. **Azure**: a dedicated, disposable **Standard-tier** namespace (topics need Standard). Add the secret `POLYTRANSIT_ASB_CONNECTION_STRING` to the environment, using a policy with Manage rights **on that namespace only**.
 3. **AWS**: a dedicated, disposable account (or at least one with nothing else in it). Create an IAM role trusted by GitHub's OIDC provider for `repo:<owner>/<repo>:environment:live-cloud`,
    attach the policy below, and add the environment variables `POLYTRANSIT_AWS_ROLE_ARN` and `AWS_REGION`. No long-lived AWS keys are stored anywhere.
-4. Run **Actions → Live cloud smoke → Run workflow** (choose Azure, AWS or both). For a weekly run, also set the repository variable `POLYTRANSIT_LIVE_CLOUD_SCHEDULED=true`.
+4. Run **Actions → Live cloud smoke → Run workflow** (choose Azure, AWS or both, and which SDKs: `dotnet,python,typescript,go`). Every job waits for the `live-cloud` environment's reviewer; they can all be approved at once. For a weekly run, also set the repository variable `POLYTRANSIT_LIVE_CLOUD_SCHEDULED=true`.
 
 Least-privilege AWS policy (resources limited to the `ptsmoke-` prefix the tests use; `<region>` and `<account>` are yours):
 
@@ -51,15 +60,14 @@ Least-privilege AWS policy (resources limited to the `ptsmoke-` prefix the tests
 
 ## Cost, runtime and cleanup
 
-* Each job has a 20 minute timeout and the workflow's concurrency group never overlaps runs. Messages are a handful per test; the cost is in cents. Add a budget alarm to the account or namespace anyway.
-* Every test generates unique `smoke...` names and deletes what it created in a `finally`. An always-run sweep step then removes anything an interrupted run left behind (and fails if a delete is refused): Azure entities named `smoke.*` and `smoke-*` (the Azure sweep test only runs with `POLYTRANSIT_LIVE_SWEEP=1`, which the workflow sets), AWS queues and topics prefixed `ptsmoke-`. **Use accounts and namespaces where nothing else has those names.**
+* Each test job has a 25 minute timeout and each sweep 15 and the workflow's concurrency group never overlaps runs. Messages are a handful per test; the cost is in cents. Add a budget alarm to the account or namespace anyway.
+* Every test generates unique `smoke...` names and deletes what it created in a `finally`. The jobs run in parallel and share the account, so the sweep is two separate jobs (`sweep-azure`, `sweep-aws`) that run once after every test job, and remove anything an interrupted run left behind (and fails if a delete is refused): Azure entities named `smoke.*` and `smoke-*` (the Azure sweep runs the .NET sweep test, which only runs with `POLYTRANSIT_LIVE_SWEEP=1`, which the workflow sets), AWS queues and topics prefixed `ptsmoke-`. **Use accounts and namespaces where nothing else has those names.**
 * Credentials are only in the step environment (a masked secret, and an OIDC role for AWS); the tests never print a connection string or key.
 
 ## Evidence
 
-Each run writes a summary (result, finish time in UTC, commit) to the run page and uploads the TRX results as an artifact for 90 days (`live-azure-results`, `live-aws-results`).
-A final `summary` job lists each cloud's result: **`skipped` means nothing ran against that cloud, and only `success` is evidence.** (The weekly schedule without the opt-in variable, a run on a branch, or a manual run with
-both boxes cleared all skip every cloud job; the manual one is failed on purpose.) So cite a run only when its summary shows `success`, with the run URL and date.
+Each job writes a summary (result, finish time in UTC, commit) to the run page and uploads its results as an artifact for 90 days (`live-<cloud>-<sdk>-results`).
+A final `summary` job lists every job's outcome: **only `passed (evidence)` means the tests ran against that cloud and succeeded.** A job whose credentials are absent skips its tests with a warning and reports `nothing ran (not configured)`; a job that was not selected reports `not selected`. A test job also fails if any live test was skipped, because a skipped test passes silently. A manual run in which no job passed is failed on purpose (the weekly schedule without the opt-in variable, a branch run or every job unconfigured only warns). So cite a run only for the jobs that show `passed (evidence)`, with the run URL and date.
 There is deliberately no status badge: a skipped run would look green.
 
 The tests have **not yet been run against real accounts** by the project maintainers; until a run with `success` exists, treat the cloud transports as emulator-verified only.

@@ -830,33 +830,106 @@ localstack("the AWS SNS/SQS transport: commands against LocalStack", () => {
 
 // -- real AWS (gated; docs/live-cloud.md) ------------------------------------------------------------------------------
 real("the AWS SNS/SQS transport against a real account (gated; docs/live-cloud.md)", () => {
-  it("create-if-missing, then events flow between independent subscribers", async () => {
+  // Everything a real run creates carries the prefix "ptsmoke-" (the IAM policy and the workflow's sweep cover only that) and is deleted in `finally`, also after a failure.
+  const PREFIX = "ptsmoke-";
+  const region = process.env.AWS_REGION ?? process.env.AWS_DEFAULT_REGION ?? "us-east-1";
+  const letters = (hex: string) => [...hex].map((c) => String.fromCharCode(97 + Number.parseInt(c, 16))).join("");
+  const names = () => {
     const run = randomUUID().replaceAll("-", "").slice(0, 8);
-    const topic = `polytransit.ts.${[...run].map((c) => String.fromCharCode(97 + Number.parseInt(c, 16))).join("")}`;
-    const apps = [`tsapp${run}a`, `tsapp${run}b`];
+    return { run, contract: `smoke.${letters(run)}`, app: (n: string) => `smoke-${run}-${n}` };
+  };
+  const opts = (extra: Partial<AwsSnsSqsOptions> = {}): AwsSnsSqsOptions => ({ region, namePrefix: PREFIX, provisioningMode: TransportProvisioningMode.CreateIfMissing, waitTimeSeconds: 5, ...extra });
+
+  /** Deletes the named queues and topics; a missing one is ignored. */
+  async function cleanup(queues: string[], topics: string[]): Promise<void> {
+    const sqs = new SQSClient({ region }), sns = new SNSClient({ region });
+    try {
+      for (const name of queues) {
+        try { await sqs.send(new DeleteQueueCommand({ QueueUrl: (await sqs.send(new GetQueueUrlCommand({ QueueName: name }))).QueueUrl! })); } catch { /* not found */ }
+      }
+      for (const name of topics) {
+        try { await sns.send(new DeleteTopicCommand({ TopicArn: (await sns.send(new CreateTopicCommand({ Name: name }))).TopicArn! })); } catch { /* not found */ }
+      }
+    } finally { sqs.destroy(); sns.destroy(); }
+  }
+
+  /** Receives from a queue (and deletes what it took), for the parking-queue check. */
+  async function takeFrom(queue: string, timeoutMs: number): Promise<Message[]> {
+    const sqs = new SQSClient({ region });
+    try {
+      const url = (await sqs.send(new GetQueueUrlCommand({ QueueName: queue }))).QueueUrl!;
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        const out = (await sqs.send(new ReceiveMessageCommand({ QueueUrl: url, MaxNumberOfMessages: 10, WaitTimeSeconds: 5, MessageAttributeNames: ["All"] }))).Messages ?? [];
+        for (const m of out) await sqs.send(new DeleteMessageCommand({ QueueUrl: url, ReceiptHandle: m.ReceiptHandle! }));
+        if (out.length > 0) return out;
+      }
+      return [];
+    } finally { sqs.destroy(); }
+  }
+
+  it("create-if-missing, then events flow between independent subscribers", async () => {
+    const { contract, app } = names();
+    const apps = [app("a"), app("b")];
     const got: Record<string, string[]> = { [apps[0]!]: [], [apps[1]!]: [] };
-    const region = process.env.AWS_REGION ?? process.env.AWS_DEFAULT_REGION ?? "us-east-1";
-    const opts: AwsSnsSqsOptions = { region, provisioningMode: TransportProvisioningMode.CreateIfMissing, waitTimeSeconds: 5 };
-    const consumers = apps.map((app) => {
-      const m = new Messaging({ applicationName: app, transport: new AwsSnsSqsTransport(app, opts) });
-      m.consumes(`${topic}:1.0`, (ctx) => void got[app]!.push(ctx.payload.text), { validate: false });
+    const consumers = apps.map((a) => {
+      const m = new Messaging({ applicationName: a, transport: new AwsSnsSqsTransport(a, opts()) });
+      m.consumes(`${contract}:1.0`, (ctx) => void got[a]!.push(ctx.payload.text), { validate: false });
       return m;
     });
-    const producer = new Messaging({ applicationName: "tsproducer", transport: new AwsSnsSqsTransport("tsproducer", opts) });
-    producer.publishes(`${topic}:1.0`, { validate: false });
+    const producer = new Messaging({ applicationName: app("p"), transport: new AwsSnsSqsTransport(app("p"), opts()) });
+    producer.publishes(`${contract}:1.0`, { validate: false });
     try {
       for (const m of [...consumers, producer]) await m.start();
-      await producer.publish(topic, { text: "real" });
+      await producer.publish(contract, { text: "real" });
       await until(() => Object.values(got).every((v) => v[0] === "real"), 90_000);
     } finally {
-      for (const m of [producer, ...consumers]) await m.stop();
-      const sqs = new SQSClient({ region }), sns = new SNSClient({ region });
-      try {
-        for (const app of apps) for (const name of [queueFor("pt-", app, topic), parkingQueueFor(queueFor("pt-", app, topic))])
-          await sqs.send(new DeleteQueueCommand({ QueueUrl: (await sqs.send(new GetQueueUrlCommand({ QueueName: name }))).QueueUrl! })).catch(() => {});
-        const arn = (await sns.send(new CreateTopicCommand({ Name: topicFor("pt-", topic) }))).TopicArn!;
-        await sns.send(new DeleteTopicCommand({ TopicArn: arn })).catch(() => {});
-      } finally { sqs.destroy(); sns.destroy(); }
+      for (const m of [producer, ...consumers]) await m.stop().catch(() => {});
+      await cleanup(apps.flatMap((a) => [queueFor(PREFIX, a, contract), parkingQueueFor(queueFor(PREFIX, a, contract))]), [topicFor(PREFIX, contract)]);
+    }
+  }, 180_000);
+
+  it("a command to an endpoint is unroutable before the receiving application started, and delivered after", async () => {
+    const { contract, app } = names();
+    const endpoint = app("w"), got: string[] = [];
+    const worker = new Messaging({ applicationName: endpoint, transport: new AwsSnsSqsTransport(endpoint, opts()) });
+    worker.handles(`${contract}:1.0`, (ctx) => void got.push(ctx.payload.text), { validate: false });
+    const sender = new Messaging({ applicationName: app("s"), transport: new AwsSnsSqsTransport(app("s"), opts()) });
+    sender.sends(`${contract}:1.0`, { validate: false });
+    const cmd = commandQueueFor(PREFIX, endpoint, contract);
+    try {
+      await sender.start();
+      await expect(sender.send(contract, endpoint, { text: "too early" })).rejects.toBeInstanceOf(EndpointNotFoundError);   // a sender never creates the queue
+      await worker.start();                                                                                                    // the receiving application creates it
+      await sender.send(contract, endpoint, { text: "real-command" });
+      await until(() => got[0] === "real-command", 90_000);
+    } finally {
+      for (const m of [sender, worker]) await m.stop().catch(() => {});
+      await cleanup([cmd, parkingQueueFor(cmd)], []);
+    }
+  }, 180_000);
+
+  it("a command whose handler always faults is parked with its original message id", async () => {
+    const { contract, app } = names();
+    const endpoint = app("w"), ids: string[] = [];
+    const worker = new Messaging({ applicationName: endpoint, transport: new AwsSnsSqsTransport(endpoint, opts()), maxConsumerAttempts: 1, retryInitialDelayMs: 0, retryJitter: false } as any);
+    worker.handles(`${contract}:1.0`, (ctx) => { ids.push(ctx.messageId); throw new Error("always"); }, { validate: false });
+    const sender = new Messaging({ applicationName: app("s"), transport: new AwsSnsSqsTransport(app("s"), opts()) });
+    sender.sends(`${contract}:1.0`, { validate: false });
+    const cmd = commandQueueFor(PREFIX, endpoint, contract);
+    try {
+      await worker.start();
+      await sender.start();
+      await sender.send(contract, endpoint, { text: "poison" });
+      await until(() => ids.length >= 1, 90_000);
+      const [parked] = await takeFrom(parkingQueueFor(cmd), 90_000);
+      expect(parked).toBeDefined();
+      expect(parked!.MessageAttributes![PARKED_REASON_ATTRIBUTE]!.StringValue).toBe("fault");
+      expect(JSON.parse(parked!.MessageAttributes![HEADERS_ATTRIBUTE]!.StringValue!)["x-message-id"]).toBe(ids[0]);
+      expect(JSON.parse(parked!.Body!).messageId).toBe(ids[0]);
+    } finally {
+      for (const m of [sender, worker]) await m.stop().catch(() => {});
+      await cleanup([cmd, parkingQueueFor(cmd)], []);
     }
   }, 180_000);
 });

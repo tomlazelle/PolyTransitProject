@@ -1,13 +1,19 @@
 name: Live cloud smoke
 
-# Optional, opt-in smoke tests against REAL Azure Service Bus and AWS SNS/SQS (PT-903). Emulator conformance in ci.yml proves the adapters'
+# Optional, opt-in smoke tests against REAL Azure Service Bus and AWS SNS/SQS (PT-903, PT-957). Emulator conformance in ci.yml proves the adapters'
 # behaviour; this proves the parts an emulator cannot (IAM, queue policy, real latency). It never runs on pull requests, so ordinary CI needs
 # no credentials. See docs/live-cloud.md for setup, least-privilege policies and cost limits.
 #
-# Opt in by creating the GitHub environment "live-cloud" (add required reviewers: every run then waits for approval) with:
+# One job per SDK and cloud (.NET, Python, TypeScript, Go x Azure, AWS). Each job skips its tests, with a warning, when its credentials are absent.
+# The "summary" job says which jobs actually ran and fails a manual run in which nothing did.
+#
+# Opt in by creating the GitHub environment "live-cloud" (add required reviewers: every job then waits for approval, which can be given for all at once) with:
 #   Azure: secret POLYTRANSIT_ASB_CONNECTION_STRING   (a dedicated Standard-tier namespace, disposable)
 #   AWS:   variable POLYTRANSIT_AWS_ROLE_ARN and AWS_REGION   (an OIDC-assumable role limited to the ptsmoke- prefix; no long-lived keys)
 # Set the repository variable POLYTRANSIT_LIVE_CLOUD_SCHEDULED=true only if you also want the weekly protected schedule.
+#
+# Test entities are named so the sweep jobs can remove leftovers: Azure topics "smoke.*" and queues "smoke-*", AWS queues and topics "ptsmoke-*".
+# The sweeps run once, after every test job (jobs run in parallel and share the account, so a sweep inside a job would delete another job's entities).
 
 on:
   workflow_dispatch:
@@ -20,6 +26,10 @@ on:
         description: Run the AWS SNS/SQS tests
         type: boolean
         default: true
+      sdks:
+        description: "SDKs to run (any of: dotnet, python, typescript, go)"
+        type: string
+        default: "dotnet,python,typescript,go"
   schedule:
     - cron: "17 4 * * 1"   # Mondays 04:17 UTC
 
@@ -31,84 +41,537 @@ concurrency:
   cancel-in-progress: false   # never abandon a run half way: it would leave cloud resources behind
 
 jobs:
-  azure:
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' && inputs.azure || github.event_name == 'schedule' && vars.POLYTRANSIT_LIVE_CLOUD_SCHEDULED == 'true')
+  dotnet-azure:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' && inputs.azure && contains(inputs.sdks, 'dotnet') || github.event_name == 'schedule' && vars.POLYTRANSIT_LIVE_CLOUD_SCHEDULED == 'true')
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     environment: live-cloud
+    outputs:
+      ran: ${{ steps.result.outputs.ran }}
     env:
       POLYTRANSIT_ASB_CONNECTION_STRING: ${{ secrets.POLYTRANSIT_ASB_CONNECTION_STRING }}
     steps:
-      - name: Require the connection string
+      - name: Check the connection string
+        id: gate
         run: |
           if [ -z "$POLYTRANSIT_ASB_CONNECTION_STRING" ]; then
-            echo "::error title=Azure not configured::Add the secret POLYTRANSIT_ASB_CONNECTION_STRING to the live-cloud environment (docs/live-cloud.md)."
-            exit 1
+            echo "::warning title=Azure not configured::Add the secret POLYTRANSIT_ASB_CONNECTION_STRING to the live-cloud environment (docs/live-cloud.md). Nothing ran."
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=true" >> "$GITHUB_OUTPUT"
           fi
       - uses: actions/checkout@v7
+        if: steps.gate.outputs.configured == 'true'
       - uses: actions/setup-dotnet@v6
+        if: steps.gate.outputs.configured == 'true'
         with:
           dotnet-version: 10.0.x
       - name: Build
+        if: steps.gate.outputs.configured == 'true'
         run: dotnet build dotnet/tests/PolyTransit.IntegrationTests --configuration Release
       - name: Live Azure Service Bus tests
-        run: dotnet test dotnet/tests/PolyTransit.IntegrationTests --configuration Release --no-build --filter "FullyQualifiedName~AzureServiceBusRealNamespaceTests&Category!=LiveSweep" --logger "trx;LogFileName=azure-live.trx"
-      - name: Remove anything an interrupted run left behind (fails if a delete is refused)
-        if: always()
-        env:
-          POLYTRANSIT_LIVE_SWEEP: "1"
-        run: dotnet test dotnet/tests/PolyTransit.IntegrationTests --configuration Release --no-build --filter "Category=LiveSweep"
+        id: test
+        if: steps.gate.outputs.configured == 'true'
+        run: |
+          dotnet test dotnet/tests/PolyTransit.IntegrationTests --configuration Release --no-build --filter "FullyQualifiedName~AzureServiceBusRealNamespaceTests&Category!=LiveSweep" --logger "trx;LogFileName=azure-live.trx"
+          # Skipped tests pass silently: a run counts only if tests really executed and none was skipped.
+          ls dotnet/tests/PolyTransit.IntegrationTests/TestResults/*.trx > /dev/null
+          grep -q 'outcome="Passed"' dotnet/tests/PolyTransit.IntegrationTests/TestResults/*.trx
+          if grep -q 'outcome="NotExecuted"' dotnet/tests/PolyTransit.IntegrationTests/TestResults/*.trx; then echo "::error::a live test was skipped"; exit 1; fi
       - name: Record evidence
+        id: result
         if: always()
         run: |
+          if [ "${{ steps.test.outcome }}" = "success" ]; then echo "ran=true" >> "$GITHUB_OUTPUT"; else echo "ran=false" >> "$GITHUB_OUTPUT"; fi
           {
-            echo "### Live Azure Service Bus run"
-            echo "- Result: ${{ job.status }}"
+            echo "### Live Azure Service Bus run (dotnet)"
+            echo "- Tests: ${{ steps.test.outcome || 'not run' }} (configured: ${{ steps.gate.outputs.configured }})"
             echo "- Finished (UTC): $(date -u +%Y-%m-%dT%H:%M:%SZ)"
             echo "- Commit: ${{ github.sha }}"
           } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
-        if: always()
+        if: always() && steps.gate.outputs.configured == 'true'
         with:
-          name: live-azure-results
+          name: live-azure-dotnet-results
           path: dotnet/**/TestResults/*.trx
           if-no-files-found: ignore
           retention-days: 90
 
-  aws:
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' && inputs.aws || github.event_name == 'schedule' && vars.POLYTRANSIT_LIVE_CLOUD_SCHEDULED == 'true')
+  python-azure:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' && inputs.azure && contains(inputs.sdks, 'python') || github.event_name == 'schedule' && vars.POLYTRANSIT_LIVE_CLOUD_SCHEDULED == 'true')
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     environment: live-cloud
+    outputs:
+      ran: ${{ steps.result.outputs.ran }}
+    env:
+      POLYTRANSIT_ASB_REAL_CONNECTION_STRING: ${{ secrets.POLYTRANSIT_ASB_CONNECTION_STRING }}
+    steps:
+      - name: Check the connection string
+        id: gate
+        run: |
+          if [ -z "$POLYTRANSIT_ASB_REAL_CONNECTION_STRING" ]; then
+            echo "::warning title=Azure not configured::Add the secret POLYTRANSIT_ASB_CONNECTION_STRING to the live-cloud environment (docs/live-cloud.md). Nothing ran."
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v7
+        if: steps.gate.outputs.configured == 'true'
+      - uses: actions/setup-python@v7
+        if: steps.gate.outputs.configured == 'true'
+        with:
+          python-version: "3.12"
+      - name: Live Python Azure Service Bus tests
+        id: test
+        if: steps.gate.outputs.configured == 'true'
+        working-directory: python
+        run: |
+          pip install -e ".[test]"
+          pytest tests/test_azure_servicebus.py -k test_real_namespace -v -rs --junitxml=live-python-azure.xml
+          python3 ../packaging/check-live-junit.py live-python-azure.xml test_real
+      - name: Record evidence
+        id: result
+        if: always()
+        run: |
+          if [ "${{ steps.test.outcome }}" = "success" ]; then echo "ran=true" >> "$GITHUB_OUTPUT"; else echo "ran=false" >> "$GITHUB_OUTPUT"; fi
+          {
+            echo "### Live Azure Service Bus run (python)"
+            echo "- Tests: ${{ steps.test.outcome || 'not run' }} (configured: ${{ steps.gate.outputs.configured }})"
+            echo "- Finished (UTC): $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo "- Commit: ${{ github.sha }}"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: always() && steps.gate.outputs.configured == 'true'
+        with:
+          name: live-azure-python-results
+          path: python/live-python-azure.xml
+          if-no-files-found: ignore
+          retention-days: 90
+
+  typescript-azure:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' && inputs.azure && contains(inputs.sdks, 'typescript') || github.event_name == 'schedule' && vars.POLYTRANSIT_LIVE_CLOUD_SCHEDULED == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    environment: live-cloud
+    outputs:
+      ran: ${{ steps.result.outputs.ran }}
+    env:
+      POLYTRANSIT_ASB_REAL_CONNECTION_STRING: ${{ secrets.POLYTRANSIT_ASB_CONNECTION_STRING }}
+    steps:
+      - name: Check the connection string
+        id: gate
+        run: |
+          if [ -z "$POLYTRANSIT_ASB_REAL_CONNECTION_STRING" ]; then
+            echo "::warning title=Azure not configured::Add the secret POLYTRANSIT_ASB_CONNECTION_STRING to the live-cloud environment (docs/live-cloud.md). Nothing ran."
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v7
+        if: steps.gate.outputs.configured == 'true'
+      - uses: actions/setup-node@v7
+        if: steps.gate.outputs.configured == 'true'
+        with:
+          node-version: 22
+      - name: Live TypeScript Azure Service Bus tests
+        id: test
+        if: steps.gate.outputs.configured == 'true'
+        working-directory: typescript
+        run: |
+          npm ci
+          npx vitest run --no-file-parallelism test/azure-servicebus.test.ts -t "real namespace" --reporter=default --reporter=junit --outputFile.junit=live-typescript-azure.xml
+          python3 ../packaging/check-live-junit.py live-typescript-azure.xml 'real namespace'
+      - name: Record evidence
+        id: result
+        if: always()
+        run: |
+          if [ "${{ steps.test.outcome }}" = "success" ]; then echo "ran=true" >> "$GITHUB_OUTPUT"; else echo "ran=false" >> "$GITHUB_OUTPUT"; fi
+          {
+            echo "### Live Azure Service Bus run (typescript)"
+            echo "- Tests: ${{ steps.test.outcome || 'not run' }} (configured: ${{ steps.gate.outputs.configured }})"
+            echo "- Finished (UTC): $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo "- Commit: ${{ github.sha }}"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: always() && steps.gate.outputs.configured == 'true'
+        with:
+          name: live-azure-typescript-results
+          path: typescript/live-typescript-azure.xml
+          if-no-files-found: ignore
+          retention-days: 90
+
+  go-azure:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' && inputs.azure && contains(inputs.sdks, 'go') || github.event_name == 'schedule' && vars.POLYTRANSIT_LIVE_CLOUD_SCHEDULED == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    environment: live-cloud
+    outputs:
+      ran: ${{ steps.result.outputs.ran }}
+    env:
+      POLYTRANSIT_ASB_REAL_CONNECTION_STRING: ${{ secrets.POLYTRANSIT_ASB_CONNECTION_STRING }}
+    steps:
+      - name: Check the connection string
+        id: gate
+        run: |
+          if [ -z "$POLYTRANSIT_ASB_REAL_CONNECTION_STRING" ]; then
+            echo "::warning title=Azure not configured::Add the secret POLYTRANSIT_ASB_CONNECTION_STRING to the live-cloud environment (docs/live-cloud.md). Nothing ran."
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v7
+        if: steps.gate.outputs.configured == 'true'
+      - uses: actions/setup-go@v7
+        if: steps.gate.outputs.configured == 'true'
+        with:
+          go-version-file: go/go.mod
+          cache-dependency-path: go/azureservicebus/go.sum
+      - name: Live Go Azure Service Bus tests
+        id: test
+        if: steps.gate.outputs.configured == 'true'
+        working-directory: go/azureservicebus
+        run: |
+          set -o pipefail
+          go test -count=1 -v -run 'TestReal' ./... 2>&1 | tee ../../live-go-azure.log
+          # Skipped tests pass silently: a run counts only if tests really executed and none was skipped.
+          grep -q -e '--- PASS' ../../live-go-azure.log
+          if grep -q -e '--- SKIP' ../../live-go-azure.log; then echo "::error::a live test was skipped"; exit 1; fi
+      - name: Record evidence
+        id: result
+        if: always()
+        run: |
+          if [ "${{ steps.test.outcome }}" = "success" ]; then echo "ran=true" >> "$GITHUB_OUTPUT"; else echo "ran=false" >> "$GITHUB_OUTPUT"; fi
+          {
+            echo "### Live Azure Service Bus run (go)"
+            echo "- Tests: ${{ steps.test.outcome || 'not run' }} (configured: ${{ steps.gate.outputs.configured }})"
+            echo "- Finished (UTC): $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo "- Commit: ${{ github.sha }}"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: always() && steps.gate.outputs.configured == 'true'
+        with:
+          name: live-azure-go-results
+          path: live-go-azure.log
+          if-no-files-found: ignore
+          retention-days: 90
+
+  dotnet-aws:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' && inputs.aws && contains(inputs.sdks, 'dotnet') || github.event_name == 'schedule' && vars.POLYTRANSIT_LIVE_CLOUD_SCHEDULED == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    environment: live-cloud
+    outputs:
+      ran: ${{ steps.result.outputs.ran }}
     permissions:
       contents: read
       id-token: write   # OIDC: the role is assumed for this job only, no stored AWS keys
     env:
       POLYTRANSIT_AWS_SMOKE: "1"
+      POLYTRANSIT_AWS_REAL: "1"
+      AWS_REGION: ${{ vars.AWS_REGION }}
     steps:
-      - name: Require the role
-        env:
-          ROLE: ${{ vars.POLYTRANSIT_AWS_ROLE_ARN }}
+      - name: Check the connection string
+        id: gate
         run: |
-          if [ -z "$ROLE" ]; then
-            echo "::error title=AWS not configured::Add the variable POLYTRANSIT_AWS_ROLE_ARN (and AWS_REGION) to the live-cloud environment (docs/live-cloud.md)."
-            exit 1
+          if [ -z "$POLYTRANSIT_ASB_CONNECTION_STRING" ]; then
+            echo "::warning title=Azure not configured::Add the secret POLYTRANSIT_ASB_CONNECTION_STRING to the live-cloud environment (docs/live-cloud.md). Nothing ran."
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=true" >> "$GITHUB_OUTPUT"
           fi
       - uses: actions/checkout@v7
+        if: steps.gate.outputs.configured == 'true'
       - uses: aws-actions/configure-aws-credentials@v6
+        if: steps.gate.outputs.configured == 'true'
         with:
           role-to-assume: ${{ vars.POLYTRANSIT_AWS_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION }}
           role-duration-seconds: 3600
       - uses: actions/setup-dotnet@v6
+        if: steps.gate.outputs.configured == 'true'
         with:
           dotnet-version: 10.0.x
       - name: Build
+        if: steps.gate.outputs.configured == 'true'
         run: dotnet build dotnet/tests/PolyTransit.IntegrationTests --configuration Release
       - name: Live AWS SNS/SQS tests
-        run: dotnet test dotnet/tests/PolyTransit.IntegrationTests --configuration Release --no-build --filter "FullyQualifiedName~AwsSnsSqsRealAwsTests" --logger "trx;LogFileName=aws-live.trx"
-      - name: Remove anything an interrupted run left behind
+        id: test
+        if: steps.gate.outputs.configured == 'true'
+        run: |
+          dotnet test dotnet/tests/PolyTransit.IntegrationTests --configuration Release --no-build --filter "FullyQualifiedName~AwsSnsSqsRealAwsTests" --logger "trx;LogFileName=aws-live.trx"
+          # Skipped tests pass silently: a run counts only if tests really executed and none was skipped.
+          ls dotnet/tests/PolyTransit.IntegrationTests/TestResults/*.trx > /dev/null
+          grep -q 'outcome="Passed"' dotnet/tests/PolyTransit.IntegrationTests/TestResults/*.trx
+          if grep -q 'outcome="NotExecuted"' dotnet/tests/PolyTransit.IntegrationTests/TestResults/*.trx; then echo "::error::a live test was skipped"; exit 1; fi
+      - name: Record evidence
+        id: result
         if: always()
+        run: |
+          if [ "${{ steps.test.outcome }}" = "success" ]; then echo "ran=true" >> "$GITHUB_OUTPUT"; else echo "ran=false" >> "$GITHUB_OUTPUT"; fi
+          {
+            echo "### Live AWS SNS/SQS run (dotnet)"
+            echo "- Tests: ${{ steps.test.outcome || 'not run' }} (configured: ${{ steps.gate.outputs.configured }})"
+            echo "- Finished (UTC): $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo "- Commit: ${{ github.sha }}"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: always() && steps.gate.outputs.configured == 'true'
+        with:
+          name: live-aws-dotnet-results
+          path: dotnet/**/TestResults/*.trx
+          if-no-files-found: ignore
+          retention-days: 90
+
+  python-aws:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' && inputs.aws && contains(inputs.sdks, 'python') || github.event_name == 'schedule' && vars.POLYTRANSIT_LIVE_CLOUD_SCHEDULED == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    environment: live-cloud
+    outputs:
+      ran: ${{ steps.result.outputs.ran }}
+    permissions:
+      contents: read
+      id-token: write   # OIDC: the role is assumed for this job only, no stored AWS keys
+    env:
+      POLYTRANSIT_AWS_SMOKE: "1"
+      POLYTRANSIT_AWS_REAL: "1"
+      AWS_REGION: ${{ vars.AWS_REGION }}
+    steps:
+      - name: Check the connection string
+        id: gate
+        run: |
+          if [ -z "$POLYTRANSIT_ASB_CONNECTION_STRING" ]; then
+            echo "::warning title=Azure not configured::Add the secret POLYTRANSIT_ASB_CONNECTION_STRING to the live-cloud environment (docs/live-cloud.md). Nothing ran."
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v7
+        if: steps.gate.outputs.configured == 'true'
+      - uses: aws-actions/configure-aws-credentials@v6
+        if: steps.gate.outputs.configured == 'true'
+        with:
+          role-to-assume: ${{ vars.POLYTRANSIT_AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-duration-seconds: 3600
+      - uses: actions/setup-python@v7
+        if: steps.gate.outputs.configured == 'true'
+        with:
+          python-version: "3.12"
+      - name: Live Python AWS SNS/SQS tests
+        id: test
+        if: steps.gate.outputs.configured == 'true'
+        working-directory: python
+        run: |
+          pip install -e ".[test]"
+          pytest tests/test_aws_sns_sqs.py -k test_real_aws -v -rs --junitxml=live-python-aws.xml
+          python3 ../packaging/check-live-junit.py live-python-aws.xml test_real
+      - name: Record evidence
+        id: result
+        if: always()
+        run: |
+          if [ "${{ steps.test.outcome }}" = "success" ]; then echo "ran=true" >> "$GITHUB_OUTPUT"; else echo "ran=false" >> "$GITHUB_OUTPUT"; fi
+          {
+            echo "### Live AWS SNS/SQS run (python)"
+            echo "- Tests: ${{ steps.test.outcome || 'not run' }} (configured: ${{ steps.gate.outputs.configured }})"
+            echo "- Finished (UTC): $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo "- Commit: ${{ github.sha }}"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: always() && steps.gate.outputs.configured == 'true'
+        with:
+          name: live-aws-python-results
+          path: python/live-python-aws.xml
+          if-no-files-found: ignore
+          retention-days: 90
+
+  typescript-aws:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' && inputs.aws && contains(inputs.sdks, 'typescript') || github.event_name == 'schedule' && vars.POLYTRANSIT_LIVE_CLOUD_SCHEDULED == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    environment: live-cloud
+    outputs:
+      ran: ${{ steps.result.outputs.ran }}
+    permissions:
+      contents: read
+      id-token: write   # OIDC: the role is assumed for this job only, no stored AWS keys
+    env:
+      POLYTRANSIT_AWS_SMOKE: "1"
+      POLYTRANSIT_AWS_REAL: "1"
+      AWS_REGION: ${{ vars.AWS_REGION }}
+    steps:
+      - name: Check the connection string
+        id: gate
+        run: |
+          if [ -z "$POLYTRANSIT_ASB_CONNECTION_STRING" ]; then
+            echo "::warning title=Azure not configured::Add the secret POLYTRANSIT_ASB_CONNECTION_STRING to the live-cloud environment (docs/live-cloud.md). Nothing ran."
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v7
+        if: steps.gate.outputs.configured == 'true'
+      - uses: aws-actions/configure-aws-credentials@v6
+        if: steps.gate.outputs.configured == 'true'
+        with:
+          role-to-assume: ${{ vars.POLYTRANSIT_AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-duration-seconds: 3600
+      - uses: actions/setup-node@v7
+        if: steps.gate.outputs.configured == 'true'
+        with:
+          node-version: 22
+      - name: Live TypeScript AWS SNS/SQS tests
+        id: test
+        if: steps.gate.outputs.configured == 'true'
+        working-directory: typescript
+        run: |
+          npm ci
+          npx vitest run --no-file-parallelism test/aws-sns-sqs.test.ts -t "real account" --reporter=default --reporter=junit --outputFile.junit=live-typescript-aws.xml
+          python3 ../packaging/check-live-junit.py live-typescript-aws.xml 'real account'
+      - name: Record evidence
+        id: result
+        if: always()
+        run: |
+          if [ "${{ steps.test.outcome }}" = "success" ]; then echo "ran=true" >> "$GITHUB_OUTPUT"; else echo "ran=false" >> "$GITHUB_OUTPUT"; fi
+          {
+            echo "### Live AWS SNS/SQS run (typescript)"
+            echo "- Tests: ${{ steps.test.outcome || 'not run' }} (configured: ${{ steps.gate.outputs.configured }})"
+            echo "- Finished (UTC): $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo "- Commit: ${{ github.sha }}"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: always() && steps.gate.outputs.configured == 'true'
+        with:
+          name: live-aws-typescript-results
+          path: typescript/live-typescript-aws.xml
+          if-no-files-found: ignore
+          retention-days: 90
+
+  go-aws:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' && inputs.aws && contains(inputs.sdks, 'go') || github.event_name == 'schedule' && vars.POLYTRANSIT_LIVE_CLOUD_SCHEDULED == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    environment: live-cloud
+    outputs:
+      ran: ${{ steps.result.outputs.ran }}
+    permissions:
+      contents: read
+      id-token: write   # OIDC: the role is assumed for this job only, no stored AWS keys
+    env:
+      POLYTRANSIT_AWS_SMOKE: "1"
+      POLYTRANSIT_AWS_REAL: "1"
+      AWS_REGION: ${{ vars.AWS_REGION }}
+    steps:
+      - name: Check the connection string
+        id: gate
+        run: |
+          if [ -z "$POLYTRANSIT_ASB_CONNECTION_STRING" ]; then
+            echo "::warning title=Azure not configured::Add the secret POLYTRANSIT_ASB_CONNECTION_STRING to the live-cloud environment (docs/live-cloud.md). Nothing ran."
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v7
+        if: steps.gate.outputs.configured == 'true'
+      - uses: aws-actions/configure-aws-credentials@v6
+        if: steps.gate.outputs.configured == 'true'
+        with:
+          role-to-assume: ${{ vars.POLYTRANSIT_AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-duration-seconds: 3600
+      - uses: actions/setup-go@v7
+        if: steps.gate.outputs.configured == 'true'
+        with:
+          go-version-file: go/go.mod
+          cache-dependency-path: go/awssnssqs/go.sum
+      - name: Live Go AWS SNS/SQS tests
+        id: test
+        if: steps.gate.outputs.configured == 'true'
+        working-directory: go/awssnssqs
+        run: |
+          set -o pipefail
+          go test -count=1 -v -run 'TestReal' ./... 2>&1 | tee ../../live-go-aws.log
+          # Skipped tests pass silently: a run counts only if tests really executed and none was skipped.
+          grep -q -e '--- PASS' ../../live-go-aws.log
+          if grep -q -e '--- SKIP' ../../live-go-aws.log; then echo "::error::a live test was skipped"; exit 1; fi
+      - name: Record evidence
+        id: result
+        if: always()
+        run: |
+          if [ "${{ steps.test.outcome }}" = "success" ]; then echo "ran=true" >> "$GITHUB_OUTPUT"; else echo "ran=false" >> "$GITHUB_OUTPUT"; fi
+          {
+            echo "### Live AWS SNS/SQS run (go)"
+            echo "- Tests: ${{ steps.test.outcome || 'not run' }} (configured: ${{ steps.gate.outputs.configured }})"
+            echo "- Finished (UTC): $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo "- Commit: ${{ github.sha }}"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: always() && steps.gate.outputs.configured == 'true'
+        with:
+          name: live-aws-go-results
+          path: live-go-aws.log
+          if-no-files-found: ignore
+          retention-days: 90
+
+  # Runs once, after every Azure job: jobs share the namespace, so a sweep inside one of them would delete another job's entities.
+  sweep-azure:
+    needs: [dotnet-azure, python-azure, typescript-azure, go-azure]
+    if: always() && (needs.dotnet-azure.result != 'skipped' || needs.python-azure.result != 'skipped' || needs.typescript-azure.result != 'skipped' || needs.go-azure.result != 'skipped')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: live-cloud
+    outputs:
+      swept: ${{ steps.sweep.outputs.swept }}
+    env:
+      POLYTRANSIT_ASB_CONNECTION_STRING: ${{ secrets.POLYTRANSIT_ASB_CONNECTION_STRING }}
+      POLYTRANSIT_LIVE_SWEEP: "1"
+    steps:
+      - name: Check the connection string
+        id: gate
+        run: |
+          if [ -z "$POLYTRANSIT_ASB_CONNECTION_STRING" ]; then echo "configured=false" >> "$GITHUB_OUTPUT"; else echo "configured=true" >> "$GITHUB_OUTPUT"; fi
+      - uses: actions/checkout@v7
+        if: steps.gate.outputs.configured == 'true'
+      - uses: actions/setup-dotnet@v6
+        if: steps.gate.outputs.configured == 'true'
+        with:
+          dotnet-version: 10.0.x
+      - name: Remove anything an interrupted run left behind (fails if a delete is refused)
+        id: sweep
+        if: steps.gate.outputs.configured == 'true'
+        run: |
+          dotnet test dotnet/tests/PolyTransit.IntegrationTests --configuration Release --filter "Category=LiveSweep"
+          echo "swept=true" >> "$GITHUB_OUTPUT"
+
+  sweep-aws:
+    needs: [dotnet-aws, python-aws, typescript-aws, go-aws]
+    if: always() && (needs.dotnet-aws.result != 'skipped' || needs.python-aws.result != 'skipped' || needs.typescript-aws.result != 'skipped' || needs.go-aws.result != 'skipped')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: live-cloud
+    outputs:
+      swept: ${{ steps.sweep.outputs.swept }}
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Check the role
+        id: gate
+        env:
+          ROLE: ${{ vars.POLYTRANSIT_AWS_ROLE_ARN }}
+        run: |
+          if [ -z "$ROLE" ]; then echo "configured=false" >> "$GITHUB_OUTPUT"; else echo "configured=true" >> "$GITHUB_OUTPUT"; fi
+      - uses: aws-actions/configure-aws-credentials@v6
+        if: steps.gate.outputs.configured == 'true'
+        with:
+          role-to-assume: ${{ vars.POLYTRANSIT_AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-duration-seconds: 3600
+      - name: Remove anything an interrupted run left behind (fails if a delete is refused)
+        id: sweep
+        if: steps.gate.outputs.configured == 'true'
         run: |
           failed=0
           for url in $(aws sqs list-queues --queue-name-prefix ptsmoke- --query 'QueueUrls[]' --output text); do
@@ -117,41 +580,46 @@ jobs:
           for arn in $(aws sns list-topics --query "Topics[?contains(TopicArn, ':ptsmoke-')].TopicArn" --output text); do
             [ "$arn" = "None" ] || aws sns delete-topic --topic-arn "$arn" || { echo "::warning::could not delete $arn"; failed=1; }
           done
+          [ "$failed" = 0 ] && echo "swept=true" >> "$GITHUB_OUTPUT"
           exit $failed
-      - name: Record evidence
-        if: always()
-        run: |
-          {
-            echo "### Live AWS SNS/SQS run"
-            echo "- Result: ${{ job.status }}"
-            echo "- Finished (UTC): $(date -u +%Y-%m-%dT%H:%M:%SZ)"
-            echo "- Commit: ${{ github.sha }}"
-          } >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: live-aws-results
-          path: dotnet/**/TestResults/*.trx
-          if-no-files-found: ignore
-          retention-days: 90
 
-  # A run in which no cloud job ran is not evidence of anything (the weekly schedule without the opt-in variable, a branch, both inputs off).
-  # This job says so on the run page, and fails a manual run that did nothing.
+  # A run in which no cloud job ran is not evidence of anything (the weekly schedule without the opt-in variable, a branch, both inputs off,
+  # or every job unconfigured). Only a job whose output "ran" is true executed its tests to success.
   summary:
-    needs: [azure, aws]
+    needs: [dotnet-azure, python-azure, typescript-azure, go-azure, dotnet-aws, python-aws, typescript-aws, go-aws, sweep-azure, sweep-aws]
     if: always()
     runs-on: ubuntu-latest
     steps:
       - name: What this run proves
+        env:
+          NEEDS: ${{ toJson(needs) }}
         run: |
-          echo "azure=${{ needs.azure.result }} aws=${{ needs.aws.result }}"
-          {
-            echo "### Live cloud evidence"
-            echo "- Azure Service Bus: ${{ needs.azure.result }}"
-            echo "- AWS SNS/SQS: ${{ needs.aws.result }}"
-            echo "- A result of \`skipped\` means nothing ran against that cloud. Only \`success\` is evidence."
-          } >> "$GITHUB_STEP_SUMMARY"
-          if [ "${{ needs.azure.result }}" = "skipped" ] && [ "${{ needs.aws.result }}" = "skipped" ]; then
-            echo "::warning title=No live test ran::Both cloud jobs were skipped. This run is not evidence of anything."
-            if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then exit 1; fi
-          fi
+          python3 - <<'PY'
+          import json, os, sys
+          needs = json.loads(os.environ["NEEDS"])
+          rows, ran, failed = [], 0, 0
+          for name in sorted(needs):
+              if name.startswith("sweep-"):
+                  result = needs[name]["result"]
+                  if result == "success" and needs[name]["outputs"].get("swept") == "true": state = "swept"
+                  elif result == "success": state = "nothing swept (not configured)"
+                  elif result == "skipped": state = "not needed"
+                  else: state, failed = "FAILED (entities may remain)", failed + 1
+              elif needs[name]["result"] == "success" and needs[name]["outputs"].get("ran") == "true":
+                  state, ran = "passed (evidence)", ran + 1
+              elif needs[name]["result"] == "success":
+                  state = "nothing ran (not configured)"
+              elif needs[name]["result"] == "skipped":
+                  state = "not selected"
+              else:
+                  state, failed = needs[name]["result"].upper(), failed + 1
+              rows.append(f"| {name} | {state} |")
+          lines = ["### Live cloud evidence", "", "| Job | Outcome |", "| --- | --- |", *rows, "",
+                   "Only `passed (evidence)` means the tests ran against that cloud and succeeded; every other outcome is not evidence."]
+          open(os.environ["GITHUB_STEP_SUMMARY"], "a").write("\n".join(lines) + "\n")
+          print("\n".join(lines))
+          if ran == 0:
+              print("::warning title=No live test ran::No cloud job ran its tests. This run is not evidence of anything.")
+              if os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch": sys.exit(1)
+          if failed: sys.exit(1)
+          PY

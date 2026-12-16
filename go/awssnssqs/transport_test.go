@@ -771,43 +771,165 @@ func TestARunningHandlerKeepsItsMessageBeyondTheVisibilityTimeout(t *testing.T) 
 	}
 }
 
-func TestRealAWSCreateIfMissingRoundTrip(t *testing.T) {
+// The real-account tests share one rig. Every name carries the "ptsmoke-" prefix (the IAM policy and the workflow's sweep cover only ptsmoke-*), and the cleanup,
+// registered before anything starts, deletes every topic, queue, parking queue and command queue by name even when the test fails.
+const realPrefix = "ptsmoke-"
+
+type realRig struct {
+	t      *testing.T
+	queues []string
+	topics []string
+}
+
+func newRealRig(t *testing.T) *realRig {
+	t.Helper()
 	if !realAWS {
 		t.Skip("POLYTRANSIT_AWS_REAL is not 1 (a disposable AWS account, docs/live-cloud.md)")
 	}
+	r := &realRig{t: t}
+	t.Cleanup(r.sweep)
+	return r
+}
+
+// bus builds an application on the default AWS credential chain, and records which resources it can create so the cleanup deletes them.
+func (r *realRig) bus(app, contract string, handler polytransit.Handler, publish, handles, send bool, maxAttempts int) *polytransit.Messaging {
+	r.t.Helper()
+	tr, err := New(app, Options{Region: os.Getenv("AWS_REGION"), NamePrefix: realPrefix, ProvisioningMode: polytransit.CreateIfMissing})
+	must(r.t, err)
+	m, err := polytransit.New(polytransit.Config{ApplicationName: app, Transport: tr, MaxConsumerAttempts: maxAttempts, Retry: &polytransit.RetryConfig{BackoffFactor: 1}})
+	must(r.t, err)
+	topic, err := TopicFor(realPrefix, contract)
+	must(r.t, err)
+	r.topics = append(r.topics, topic)
+	var queue string
+	if handler != nil && !handles {
+		must(r.t, m.Consumes(contract+":1.0", handler, polytransit.Unvalidated()))
+		queue, err = QueueFor(realPrefix, app, contract)
+	}
+	if handler != nil && handles {
+		must(r.t, m.Handles(contract+":1.0", handler, polytransit.Unvalidated()))
+		queue, err = CommandQueueFor(realPrefix, app, contract)
+	}
+	must(r.t, err)
+	if queue != "" {
+		r.queues = append(r.queues, queue, ParkingQueueFor(queue))
+	}
+	if publish {
+		must(r.t, m.Publishes(contract+":1.0", polytransit.Unvalidated()))
+	}
+	if send {
+		must(r.t, m.Sends(contract+":1.0", polytransit.Unvalidated()))
+	}
+	return m
+}
+
+func (r *realRig) clients() (*sns.Client, *sqs.Client) {
+	cfg, err := config.LoadDefaultConfig(context.Background(), config.WithRegion(os.Getenv("AWS_REGION")))
+	must(r.t, err)
+	return sns.NewFromConfig(cfg), sqs.NewFromConfig(cfg)
+}
+
+// sweep deletes what the test may have created; not-found is fine, anything else is logged (the workflow's sweep is the backstop).
+func (r *realRig) sweep() {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	snsc, sqsc := r.clients()
+	for _, q := range r.queues {
+		u, err := sqsc.GetQueueUrl(ctx, &sqs.GetQueueUrlInput{QueueName: aws.String(q)})
+		if err != nil {
+			continue // never created
+		}
+		if _, err := sqsc.DeleteQueue(ctx, &sqs.DeleteQueueInput{QueueUrl: u.QueueUrl}); err != nil {
+			r.t.Logf("cleanup: deleting queue %s: %v", q, err)
+		}
+	}
+	for _, name := range r.topics {
+		// CreateTopic is idempotent and returns the ARN of an existing topic; deleting it also removes its subscriptions.
+		c, err := snsc.CreateTopic(ctx, &sns.CreateTopicInput{Name: aws.String(name)})
+		if err != nil {
+			r.t.Logf("cleanup: resolving topic %s: %v", name, err)
+			continue
+		}
+		if _, err := snsc.DeleteTopic(ctx, &sns.DeleteTopicInput{TopicArn: c.TopicArn}); err != nil {
+			r.t.Logf("cleanup: deleting topic %s: %v", name, err)
+		}
+	}
+}
+
+// parked waits for one message on the parking queue of queue.
+func (r *realRig) parked(queue string, wait time.Duration) []sqstypes.Message {
+	_, sqsc := r.clients()
+	u, err := sqsc.GetQueueUrl(context.Background(), &sqs.GetQueueUrlInput{QueueName: aws.String(ParkingQueueFor(queue))})
+	must(r.t, err)
+	var out []sqstypes.Message
+	for deadline := time.Now().Add(wait); time.Now().Before(deadline) && len(out) < 1; {
+		res, err := sqsc.ReceiveMessage(context.Background(), &sqs.ReceiveMessageInput{QueueUrl: u.QueueUrl, MaxNumberOfMessages: 10, WaitTimeSeconds: 2, MessageAttributeNames: []string{"All"}})
+		must(r.t, err)
+		out = append(out, res.Messages...)
+	}
+	return out
+}
+
+// Create-if-missing creates the topic, the queue and the subscription, and an event published by one application reaches another.
+func TestRealAWSCreateIfMissingRoundTrip(t *testing.T) {
+	r := newRealRig(t)
 	contract := contractName()
 	g := &got{}
-	mk := func(app string, h polytransit.Handler, pub bool) *polytransit.Messaging {
-		tr, err := New(app, Options{Region: os.Getenv("AWS_REGION"), ProvisioningMode: polytransit.CreateIfMissing})
-		must(t, err)
-		m, err := polytransit.New(polytransit.Config{ApplicationName: app, Transport: tr})
-		must(t, err)
-		if pub {
-			must(t, m.Publishes(contract+":1.0", polytransit.Unvalidated()))
-		}
-		if h != nil {
-			must(t, m.Consumes(contract+":1.0", h, polytransit.Unvalidated()))
-		}
-		return m
-	}
-	consumer := mk("awreal1", func(_ context.Context, msg *polytransit.Message) error { g.add(msg); return nil }, false)
-	producer := mk("awrealp", nil, true)
+	consumer := r.bus("awreal1", contract, func(_ context.Context, msg *polytransit.Message) error { g.add(msg); return nil }, false, false, false, 0)
+	producer := r.bus("awrealp", contract, nil, true, false, false, 0)
 	start(t, consumer, producer)
-	_, err := producer.Publish(context.Background(), contract, map[string]string{"text": fmt.Sprint("real ", time.Now().UTC().Format(time.RFC3339))})
+	id, err := producer.Publish(context.Background(), contract, map[string]string{"text": fmt.Sprint("real ", time.Now().UTC().Format(time.RFC3339))})
 	must(t, err)
 	until(t, "the delivery", 90*time.Second, func() bool { return g.len() == 1 })
+	if g.all()[0].MessageID != id {
+		t.Errorf("delivered id %q, published %q", g.all()[0].MessageID, id)
+	}
+}
 
-	// A command to the same application: straight to its SQS command queue.
+// A command to an endpoint that has not started is EndpointNotFound and creates nothing; once the endpoint starts the same send succeeds.
+func TestRealAWSCommandToAnEndpointBeforeAndAfterItStarts(t *testing.T) {
+	r := newRealRig(t)
+	contract := contractName()
 	cmd := &got{}
-	cc := contractName()
-	ctr, err := New("awreal1", Options{Region: os.Getenv("AWS_REGION"), ProvisioningMode: polytransit.CreateIfMissing})
+	sender := r.bus("awrealsnd", contract, nil, false, false, true, 0)
+	receiver := r.bus("awrealrcv", contract, func(_ context.Context, msg *polytransit.Message) error { cmd.add(msg); return nil }, false, true, false, 0)
+	start(t, sender)
+	_, err := sender.Send(context.Background(), contract, "awrealrcv", map[string]string{"text": "too early"})
+	var enf *polytransit.EndpointNotFoundError
+	if !errors.As(err, &enf) || !errors.Is(err, polytransit.ErrEndpointNotFound) || enf.Endpoint != "awrealrcv" {
+		t.Fatalf("send before the endpoint started: %v", err)
+	}
+	queue, _ := CommandQueueFor(realPrefix, "awrealrcv", contract)
+	_, sqsc := r.clients()
+	if _, err := sqsc.GetQueueUrl(context.Background(), &sqs.GetQueueUrlInput{QueueName: aws.String(queue)}); err == nil {
+		t.Fatal("a sender created the command queue")
+	}
+	start(t, receiver)
+	id, err := sender.Send(context.Background(), contract, "awrealrcv", map[string]string{"text": "real command"})
 	must(t, err)
-	cm, err := polytransit.New(polytransit.Config{ApplicationName: "awreal1", Transport: ctr})
+	until(t, "the command", 90*time.Second, func() bool { return cmd.len() >= 1 })
+	if cmd.all()[0].MessageID != id {
+		t.Errorf("delivered id %q, sent %q", cmd.all()[0].MessageID, id)
+	}
+}
+
+// A command handler that always fails ends in the command queue's parking queue with the fault reason and the original message id.
+func TestRealAWSAFailingCommandIsParkedWithItsMessageID(t *testing.T) {
+	r := newRealRig(t)
+	contract := contractName()
+	sender := r.bus("awrealsnd", contract, nil, false, false, true, 0)
+	receiver := r.bus("awrealrcv", contract, func(context.Context, *polytransit.Message) error { return errors.New("always") }, false, true, false, 1)
+	start(t, receiver, sender)
+	id, err := sender.Send(context.Background(), contract, "awrealrcv", map[string]string{"text": "poison"})
 	must(t, err)
-	must(t, cm.Handles(cc+":1.0", func(_ context.Context, msg *polytransit.Message) error { cmd.add(msg); return nil }, polytransit.Unvalidated()))
-	must(t, cm.Sends(cc+":1.0", polytransit.Unvalidated()))
-	start(t, cm)
-	_, err = cm.Send(context.Background(), cc, "awreal1", map[string]string{"text": "real command"})
-	must(t, err)
-	until(t, "the command", 90*time.Second, func() bool { return cmd.len() == 1 })
+	queue, _ := CommandQueueFor(realPrefix, "awrealrcv", contract)
+	parked := r.parked(queue, 90*time.Second)
+	if len(parked) != 1 || aws.ToString(parked[0].MessageAttributes[ParkedReasonAttribute].StringValue) != "fault" {
+		t.Fatalf("parked %+v", parked)
+	}
+	var h map[string]string
+	must(t, json.Unmarshal([]byte(aws.ToString(parked[0].MessageAttributes[HeadersAttribute].StringValue)), &h))
+	if h["x-message-id"] != id {
+		t.Errorf("parked id %q, sent %q", h["x-message-id"], id)
+	}
 }
