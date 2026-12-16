@@ -26,7 +26,9 @@ Source and test links show implementation and coverage, **not execution results*
 | admin | native ([net-admin](#evidence-net-admin)) | unsupported ([net-cloud-limits](#evidence-net-cloud-limits)) | unsupported ([net-cloud-limits](#evidence-net-cloud-limits)) |
 | generation | shared-tooling ([dotnet-generation](#evidence-dotnet-generation)) | shared-tooling ([dotnet-generation](#evidence-dotnet-generation)) | shared-tooling ([dotnet-generation](#evidence-dotnet-generation)) |
 
-Real-cloud evidence: rabbitmq: **not-applicable**; azure-service-bus: **not-recorded**; aws-sns-sqs: **not-recorded**.
+Real-cloud evidence: rabbitmq: **not-applicable**; azure-service-bus: **passed**; aws-sns-sqs: **not-recorded**.
+
+- azure-service-bus: [2026-12-16](https://github.com/tomlazelle/PolyTransitProject/actions/runs/49862018507), commit `b7a8ffdda96c6b798d725b2648165f82157ea9da`, exercised: pubsub, commands, outbox.
 
 ## python
 
@@ -44,7 +46,9 @@ Real-cloud evidence: rabbitmq: **not-applicable**; azure-service-bus: **not-reco
 | admin | native ([python-admin](#evidence-python-admin)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
 | generation | shared-tooling ([python-generation](#evidence-python-generation)) | shared-tooling ([python-generation](#evidence-python-generation)) | shared-tooling ([python-generation](#evidence-python-generation)) |
 
-Real-cloud evidence: rabbitmq: **not-applicable**; azure-service-bus: **not-recorded**; aws-sns-sqs: **not-recorded**.
+Real-cloud evidence: rabbitmq: **not-applicable**; azure-service-bus: **passed**; aws-sns-sqs: **not-recorded**.
+
+- azure-service-bus: [2026-12-16](https://github.com/tomlazelle/PolyTransitProject/actions/runs/49862018507), commit `b7a8ffdda96c6b798d725b2648165f82157ea9da`, exercised: pubsub, commands.
 
 ## typescript
 
@@ -62,7 +66,9 @@ Real-cloud evidence: rabbitmq: **not-applicable**; azure-service-bus: **not-reco
 | admin | native ([typescript-admin](#evidence-typescript-admin)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
 | generation | shared-tooling ([typescript-generation](#evidence-typescript-generation)) | shared-tooling ([typescript-generation](#evidence-typescript-generation)) | shared-tooling ([typescript-generation](#evidence-typescript-generation)) |
 
-Real-cloud evidence: rabbitmq: **not-applicable**; azure-service-bus: **not-recorded**; aws-sns-sqs: **not-recorded**.
+Real-cloud evidence: rabbitmq: **not-applicable**; azure-service-bus: **passed**; aws-sns-sqs: **not-recorded**.
+
+- azure-service-bus: [2026-12-16](https://github.com/tomlazelle/PolyTransitProject/actions/runs/49862018507), commit `b7a8ffdda96c6b798d725b2648165f82157ea9da`, exercised: pubsub, commands.
 
 ## go
 
@@ -80,13 +86,15 @@ Real-cloud evidence: rabbitmq: **not-applicable**; azure-service-bus: **not-reco
 | admin | native ([go-admin](#evidence-go-admin)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
 | generation | shared-tooling ([go-generation](#evidence-go-generation)) | shared-tooling ([go-generation](#evidence-go-generation)) | shared-tooling ([go-generation](#evidence-go-generation)) |
 
-Real-cloud evidence: rabbitmq: **not-applicable**; azure-service-bus: **not-recorded**; aws-sns-sqs: **not-recorded**.
+Real-cloud evidence: rabbitmq: **not-applicable**; azure-service-bus: **passed**; aws-sns-sqs: **not-recorded**.
+
+- azure-service-bus: [2026-12-16](https://github.com/tomlazelle/PolyTransitProject/actions/runs/49862018507), commit `b7a8ffdda96c6b798d725b2648165f82157ea9da`, exercised: pubsub, commands.
 
 ## Evidence and limitations
 
 ### Evidence cloud-gaps
 
-Go has an Azure Service Bus adapter for events, commands and the outbox (PT-936, PT-937, PT-938, its own module) and an AWS SNS/SQS adapter for events, commands and the outbox (PT-946, PT-947, PT-948, its own module), TypeScript has an Azure Service Bus adapter for events, commands and the outbox, and an AWS SNS/SQS adapter for events, commands and the outbox, and Python's AWS adapter carries events and commands with the outbox. Protocol interoperability and a pluggable transport interface do not provide native cloud SDK parity. No successful real-cloud runs are recorded here.
+Go has an Azure Service Bus adapter for events, commands and the outbox (PT-936, PT-937, PT-938, its own module) and an AWS SNS/SQS adapter for events, commands and the outbox (PT-946, PT-947, PT-948, its own module), TypeScript has an Azure Service Bus adapter for events, commands and the outbox, and an AWS SNS/SQS adapter for events, commands and the outbox, and Python's AWS adapter carries events and commands with the outbox. Protocol interoperability and a pluggable transport interface do not provide native cloud SDK parity. A real Azure Service Bus namespace passed the live smoke tests for all four SDKs (events and commands, plus the outbox message-id identity in .NET; run 49862018507, 2026-12-16). No real AWS run is recorded here; no real-cloud run of the other features is recorded.
 
 Sources: [docs/transports.md](../docs/transports.md), [docs/live-cloud.md](../docs/live-cloud.md).
 
