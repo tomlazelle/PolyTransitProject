@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\PolyTransit.Client\PolyTransit.Client.csproj" />
+    <ProjectReference Include="..\..\src\PolyTransit.Outbox.Postgres\PolyTransit.Outbox.Postgres.csproj" />
+    <!-- Built with this tool so `dispatch` can start the real worker; not referenced as a library. -->
+    <ProjectReference Include="..\Outbox.Worker\Outbox.Worker.csproj" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+
+</Project>

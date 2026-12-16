@@ -346,6 +346,58 @@ jobs:
         if: always()
         run: docker rm -f localstack
 
+  # Cross-SDK outbox interop: every writer x every dispatcher (16 pairs) over RabbitMQ and over AWS SNS/SQS (LocalStack); interop/outbox/README.md.
+  outbox-interop:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      POLYTRANSIT_POSTGRES_URL: postgresql://polytransit:polytransit@localhost:5432/polytransit
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/docker-login
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          token: ${{ secrets.DOCKERHUB_TOKEN }}
+      - uses: ./.github/actions/start-postgres
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go/go.mod
+          cache-dependency-path: interop/outbox/go/go.sum
+      - name: Start RabbitMQ and LocalStack
+        run: |
+          docker run -d --name rabbitmq -p 5672:5672 rabbitmq:4-management-alpine
+          docker run -d --name localstack -p 4566:4566 -e SERVICES=sns,sqs,sts localstack/localstack:4.4
+          for _ in $(seq 1 60); do
+            health="$(curl -s http://localhost:4566/_localstack/health || true)"
+            if grep -q -E '"sqs": "(available|running)"' <<<"$health" && grep -q -E '"sns": "(available|running)"' <<<"$health" && docker exec rabbitmq rabbitmq-diagnostics -q ping >/dev/null 2>&1; then exit 0; fi
+            sleep 2
+          done
+          echo "::error title=brokers::they did not become ready"; docker logs localstack; docker logs rabbitmq; exit 1
+      - name: Build the interop CLIs
+        run: bash interop/outbox/build.sh
+      - name: Every writer x every dispatcher over RabbitMQ
+        env:
+          POLYTRANSIT_AMQP_URL: amqp://guest:guest@localhost:5672/
+        run: python interop/outbox/run.py --transport rabbitmq
+      - name: Every writer x every dispatcher over AWS SNS/SQS (LocalStack)
+        env:
+          AWS_ACCESS_KEY_ID: test
+          AWS_SECRET_ACCESS_KEY: test
+          AWS_REGION: us-east-1
+          POLYTRANSIT_AWS_NAME_PREFIX: pt-
+          POLYTRANSIT_AWS_ENDPOINT_URL: http://localhost:4566
+          AWS_ENDPOINT_URL: http://localhost:4566
+        run: python interop/outbox/run.py --transport aws
+
   # PT-953: the registry image runs from documented parameters alone (fails fast without storage, healthy with it, OCI labels, non-root).
   registry-image:
     runs-on: ubuntu-latest
