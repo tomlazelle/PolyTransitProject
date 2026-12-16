@@ -1,0 +1,16 @@
+name: Start PostgreSQL for the outbox tests
+description: >-
+  Runs postgres:17-alpine on localhost:5432 (user, password and database "polytransit") and waits until it is ready.
+  Readiness is probed over TCP: during initialisation the image runs a temporary server that listens on its unix socket only.
+  A step rather than a job service so the image is pulled after the optional Docker Hub login.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        docker run -d --name postgres -p 5432:5432 -e POSTGRES_USER=polytransit -e POSTGRES_PASSWORD=polytransit -e POSTGRES_DB=polytransit postgres:17-alpine
+        for _ in $(seq 1 60); do
+          if docker exec postgres pg_isready -h 127.0.0.1 -U polytransit -d polytransit >/dev/null 2>&1; then exit 0; fi
+          sleep 2
+        done
+        echo "::error title=PostgreSQL::it did not become ready"; docker logs postgres; exit 1

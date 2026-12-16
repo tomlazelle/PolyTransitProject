@@ -35,6 +35,10 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
+      - uses: ./.github/actions/docker-login
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          token: ${{ secrets.DOCKERHUB_TOKEN }}
       - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: 10.0.x
@@ -60,6 +64,10 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
+      - uses: ./.github/actions/docker-login
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          token: ${{ secrets.DOCKERHUB_TOKEN }}
       - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: 10.0.x
@@ -96,19 +104,14 @@ jobs:
   python-azure-servicebus:
     runs-on: ubuntu-latest
     timeout-minutes: 25
-    services:
-      postgres:   # the outbox tests dispatch through the adapter (PT-932)
-        image: postgres:17-alpine
-        env:
-          POSTGRES_USER: polytransit
-          POSTGRES_PASSWORD: polytransit
-          POSTGRES_DB: polytransit
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U polytransit" --health-interval 5s --health-timeout 5s --health-retries 10
     steps:
       - uses: actions/checkout@v7
+      - uses: ./.github/actions/docker-login
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          token: ${{ secrets.DOCKERHUB_TOKEN }}
+      # the outbox tests dispatch through the adapter
+      - uses: ./.github/actions/start-postgres
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
@@ -142,19 +145,14 @@ jobs:
   python-aws-sns-sqs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    services:
-      postgres:   # the outbox tests dispatch through the adapter (PT-942)
-        image: postgres:17-alpine
-        env:
-          POSTGRES_USER: polytransit
-          POSTGRES_PASSWORD: polytransit
-          POSTGRES_DB: polytransit
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U polytransit" --health-interval 5s --health-timeout 5s --health-retries 10
     steps:
       - uses: actions/checkout@v7
+      - uses: ./.github/actions/docker-login
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          token: ${{ secrets.DOCKERHUB_TOKEN }}
+      # the outbox tests dispatch through the adapter
+      - uses: ./.github/actions/start-postgres
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
@@ -188,19 +186,14 @@ jobs:
   go-aws-sns-sqs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
-    services:
-      postgres:   # the outbox tests dispatch through the adapter (PT-948)
-        image: postgres:17-alpine
-        env:
-          POSTGRES_USER: polytransit
-          POSTGRES_PASSWORD: polytransit
-          POSTGRES_DB: polytransit
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U polytransit" --health-interval 5s --health-timeout 5s --health-retries 10
     steps:
       - uses: actions/checkout@v7
+      - uses: ./.github/actions/docker-login
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          token: ${{ secrets.DOCKERHUB_TOKEN }}
+      # the outbox tests dispatch through the adapter
+      - uses: ./.github/actions/start-postgres
       - uses: actions/setup-go@v7
         with:
           go-version-file: go/go.mod
@@ -230,19 +223,14 @@ jobs:
   go-azure-servicebus:
     runs-on: ubuntu-latest
     timeout-minutes: 25
-    services:
-      postgres:   # the outbox tests dispatch through the adapter (PT-938)
-        image: postgres:17-alpine
-        env:
-          POSTGRES_USER: polytransit
-          POSTGRES_PASSWORD: polytransit
-          POSTGRES_DB: polytransit
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U polytransit" --health-interval 5s --health-timeout 5s --health-retries 10
     steps:
       - uses: actions/checkout@v7
+      - uses: ./.github/actions/docker-login
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          token: ${{ secrets.DOCKERHUB_TOKEN }}
+      # the outbox tests dispatch through the adapter
+      - uses: ./.github/actions/start-postgres
       - uses: actions/setup-go@v7
         with:
           go-version-file: go/go.mod
@@ -278,19 +266,14 @@ jobs:
   typescript-azure-servicebus:
     runs-on: ubuntu-latest
     timeout-minutes: 25
-    services:
-      postgres:   # the outbox tests dispatch through the adapter (PT-935)
-        image: postgres:17-alpine
-        env:
-          POSTGRES_USER: polytransit
-          POSTGRES_PASSWORD: polytransit
-          POSTGRES_DB: polytransit
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U polytransit" --health-interval 5s --health-timeout 5s --health-retries 10
     steps:
       - uses: actions/checkout@v7
+      - uses: ./.github/actions/docker-login
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          token: ${{ secrets.DOCKERHUB_TOKEN }}
+      # the outbox tests dispatch through the adapter
+      - uses: ./.github/actions/start-postgres
       - uses: actions/setup-node@v7
         with:
           node-version: 22
@@ -325,19 +308,14 @@ jobs:
   typescript-aws-sns-sqs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    services:
-      postgres:   # the outbox tests dispatch through the adapter (PT-945)
-        image: postgres:17-alpine
-        env:
-          POSTGRES_USER: polytransit
-          POSTGRES_PASSWORD: polytransit
-          POSTGRES_DB: polytransit
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U polytransit" --health-interval 5s --health-timeout 5s --health-retries 10
     steps:
       - uses: actions/checkout@v7
+      - uses: ./.github/actions/docker-login
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          token: ${{ secrets.DOCKERHUB_TOKEN }}
+      # the outbox tests dispatch through the adapter
+      - uses: ./.github/actions/start-postgres
       - uses: actions/setup-node@v7
         with:
           node-version: 22
@@ -374,6 +352,10 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
+      - uses: ./.github/actions/docker-login
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          token: ${{ secrets.DOCKERHUB_TOKEN }}
       - name: Build the registry image and smoke-test it
         run: packaging/verify-registry-image.sh
 
@@ -382,6 +364,10 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
+      - uses: ./.github/actions/docker-login
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          token: ${{ secrets.DOCKERHUB_TOKEN }}
       - name: Build and start the stack
         run: docker compose --profile inbox --profile outbox up -d --build --wait
       - name: Smoke test

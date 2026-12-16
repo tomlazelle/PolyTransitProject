@@ -1,0 +1,30 @@
+name: Docker Hub login (optional)
+description: >-
+  Logs in to Docker Hub with a read-only token so image pulls are not throttled as anonymous pulls from shared runner addresses.
+  Does nothing when no token is given (pull requests from forks and anyone who has not set the secret), so those runs still work.
+inputs:
+  username:
+    description: Docker Hub user name (the repository variable DOCKERHUB_USERNAME)
+    required: false
+    default: ""
+  token:
+    description: Docker Hub read-only access token (the secret DOCKERHUB_TOKEN)
+    required: false
+    default: ""
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        DOCKERHUB_USERNAME: ${{ inputs.username }}
+        DOCKERHUB_TOKEN: ${{ inputs.token }}
+      run: |
+        if [ -n "$DOCKERHUB_USERNAME" ] && [ -n "$DOCKERHUB_TOKEN" ]; then
+          # A rejected token (revoked, expired) must not take CI down: anonymous pulls usually still work.
+          printf '%s' "$DOCKERHUB_TOKEN" | docker login --username "$DOCKERHUB_USERNAME" --password-stdin \
+            || echo "::warning title=Docker Hub::the login was refused (revoked or expired token?); pulling anonymously."
+        elif [ -n "$DOCKERHUB_USERNAME" ] || [ -n "$DOCKERHUB_TOKEN" ]; then
+          echo "::warning title=Docker Hub::only one of DOCKERHUB_USERNAME (variable) and DOCKERHUB_TOKEN (secret) is set; pulling anonymously."
+        else
+          echo "No Docker Hub credentials: pulling anonymously."
+        fi
