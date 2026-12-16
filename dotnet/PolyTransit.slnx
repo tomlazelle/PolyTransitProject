@@ -10,6 +10,7 @@
     <Project Path="samples/Sample.Producer/Sample.Producer.csproj" />
     <Project Path="samples/Sample.Scheduling/Sample.Scheduling.csproj" />
     <Project Path="samples/Scheduler.Worker/Scheduler.Worker.csproj" />
+    <Project Path="samples/Outbox.Interop/Outbox.Interop.csproj" />
     <Project Path="samples/Outbox.Worker/Outbox.Worker.csproj" />
     <Project Path="samples/Outbox.Writer/Outbox.Writer.csproj" />
     <Project Path="samples/Scheduler.HangfireWorker/Scheduler.HangfireWorker.csproj" />

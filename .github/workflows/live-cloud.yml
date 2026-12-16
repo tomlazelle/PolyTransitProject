@@ -571,10 +571,171 @@ jobs:
           if-no-files-found: ignore
           retention-days: 90
 
+  outbox-azure:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' && inputs.azure && true || github.event_name == 'schedule' && vars.POLYTRANSIT_LIVE_CLOUD_SCHEDULED == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    environment: live-cloud
+    outputs:
+      ran: ${{ steps.result.outputs.ran }}
+    env:
+      POLYTRANSIT_POSTGRES_URL: postgresql://polytransit:polytransit@localhost:5432/polytransit
+      POLYTRANSIT_ASB_CONNECTION_STRING: ${{ secrets.POLYTRANSIT_ASB_CONNECTION_STRING }}
+    steps:
+      - name: Check the connection string
+        id: gate
+        run: |
+          if [ -z "$POLYTRANSIT_ASB_CONNECTION_STRING" ]; then
+            echo "::warning title=Azure not configured::Add the secret POLYTRANSIT_ASB_CONNECTION_STRING to the live-cloud environment (docs/live-cloud.md). Nothing ran."
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v7
+        if: steps.gate.outputs.configured == 'true'
+      - uses: ./.github/actions/docker-login
+        if: steps.gate.outputs.configured == 'true'
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          token: ${{ secrets.DOCKERHUB_TOKEN }}
+      - uses: ./.github/actions/start-postgres
+        if: steps.gate.outputs.configured == 'true'
+      - uses: actions/setup-dotnet@v6
+        if: steps.gate.outputs.configured == 'true'
+        with:
+          dotnet-version: 10.0.x
+      - uses: actions/setup-node@v7
+        if: steps.gate.outputs.configured == 'true'
+        with:
+          node-version: 22
+      - uses: actions/setup-python@v7
+        if: steps.gate.outputs.configured == 'true'
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-go@v7
+        if: steps.gate.outputs.configured == 'true'
+        with:
+          go-version-file: go/go.mod
+          cache-dependency-path: interop/outbox/go/go.sum
+      - name: Build the interop CLIs
+        if: steps.gate.outputs.configured == 'true'
+        run: interop/outbox/build.sh
+      - name: Every writer x every dispatcher over Azure Service Bus
+        id: test
+        if: steps.gate.outputs.configured == 'true'
+        run: |
+          set -o pipefail
+          python interop/outbox/run.py --transport azure 2>&1 | tee outbox-azure.log
+          test "$(grep -c '^PASS' outbox-azure.log)" = 16
+      - name: Record evidence
+        id: result
+        if: always()
+        run: |
+          if [ "${{ steps.test.outcome }}" = "success" ]; then echo "ran=true" >> "$GITHUB_OUTPUT"; else echo "ran=false" >> "$GITHUB_OUTPUT"; fi
+          {
+            echo "### Live outbox interop run (Azure) (all SDKs)"
+            echo "- Tests: ${{ steps.test.outcome || 'not run' }} (configured: ${{ steps.gate.outputs.configured }})"
+            echo "- Finished (UTC): $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo "- Commit: ${{ github.sha }}"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: always() && steps.gate.outputs.configured == 'true'
+        with:
+          name: live-azure-outbox-results
+          path: outbox-azure.log
+          if-no-files-found: ignore
+          retention-days: 90
+
+  outbox-aws:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' && inputs.aws && true || github.event_name == 'schedule' && vars.POLYTRANSIT_LIVE_CLOUD_SCHEDULED == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    environment: live-cloud
+    outputs:
+      ran: ${{ steps.result.outputs.ran }}
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      POLYTRANSIT_POSTGRES_URL: postgresql://polytransit:polytransit@localhost:5432/polytransit
+      AWS_REGION: ${{ vars.AWS_REGION }}
+    steps:
+      - name: Check the role
+        id: gate
+        env:
+          ROLE: ${{ vars.POLYTRANSIT_AWS_ROLE_ARN }}
+        run: |
+          if [ -z "$ROLE" ]; then
+            echo "::warning title=AWS not configured::Add the variable POLYTRANSIT_AWS_ROLE_ARN (and AWS_REGION) to the live-cloud environment (docs/live-cloud.md). Nothing ran."
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v7
+        if: steps.gate.outputs.configured == 'true'
+      - uses: ./.github/actions/docker-login
+        if: steps.gate.outputs.configured == 'true'
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          token: ${{ secrets.DOCKERHUB_TOKEN }}
+      - uses: ./.github/actions/start-postgres
+        if: steps.gate.outputs.configured == 'true'
+      - uses: aws-actions/configure-aws-credentials@v6
+        if: steps.gate.outputs.configured == 'true'
+        with:
+          role-to-assume: ${{ vars.POLYTRANSIT_AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-duration-seconds: 3600
+      - uses: actions/setup-dotnet@v6
+        if: steps.gate.outputs.configured == 'true'
+        with:
+          dotnet-version: 10.0.x
+      - uses: actions/setup-node@v7
+        if: steps.gate.outputs.configured == 'true'
+        with:
+          node-version: 22
+      - uses: actions/setup-python@v7
+        if: steps.gate.outputs.configured == 'true'
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-go@v7
+        if: steps.gate.outputs.configured == 'true'
+        with:
+          go-version-file: go/go.mod
+          cache-dependency-path: interop/outbox/go/go.sum
+      - name: Build the interop CLIs
+        if: steps.gate.outputs.configured == 'true'
+        run: interop/outbox/build.sh
+      - name: Every writer x every dispatcher over AWS SNS/SQS
+        id: test
+        if: steps.gate.outputs.configured == 'true'
+        run: |
+          set -o pipefail
+          python interop/outbox/run.py --transport aws 2>&1 | tee outbox-aws.log
+          test "$(grep -c '^PASS' outbox-aws.log)" = 16
+      - name: Record evidence
+        id: result
+        if: always()
+        run: |
+          if [ "${{ steps.test.outcome }}" = "success" ]; then echo "ran=true" >> "$GITHUB_OUTPUT"; else echo "ran=false" >> "$GITHUB_OUTPUT"; fi
+          {
+            echo "### Live outbox interop run (AWS) (all SDKs)"
+            echo "- Tests: ${{ steps.test.outcome || 'not run' }} (configured: ${{ steps.gate.outputs.configured }})"
+            echo "- Finished (UTC): $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo "- Commit: ${{ github.sha }}"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: always() && steps.gate.outputs.configured == 'true'
+        with:
+          name: live-aws-outbox-results
+          path: outbox-aws.log
+          if-no-files-found: ignore
+          retention-days: 90
+
   # Runs once, after every Azure job: jobs share the namespace, so a sweep inside one of them would delete another job's entities.
   sweep-azure:
-    needs: [dotnet-azure, python-azure, typescript-azure, go-azure]
-    if: always() && (needs.dotnet-azure.result != 'skipped' || needs.python-azure.result != 'skipped' || needs.typescript-azure.result != 'skipped' || needs.go-azure.result != 'skipped')
+    needs: [dotnet-azure, python-azure, typescript-azure, go-azure, outbox-azure]
+    if: always() && (needs.dotnet-azure.result != 'skipped' || needs.python-azure.result != 'skipped' || needs.typescript-azure.result != 'skipped' || needs.go-azure.result != 'skipped' || needs.outbox-azure.result != 'skipped')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: live-cloud
@@ -602,8 +763,8 @@ jobs:
           echo "swept=true" >> "$GITHUB_OUTPUT"
 
   sweep-aws:
-    needs: [dotnet-aws, python-aws, typescript-aws, go-aws]
-    if: always() && (needs.dotnet-aws.result != 'skipped' || needs.python-aws.result != 'skipped' || needs.typescript-aws.result != 'skipped' || needs.go-aws.result != 'skipped')
+    needs: [dotnet-aws, python-aws, typescript-aws, go-aws, outbox-aws]
+    if: always() && (needs.dotnet-aws.result != 'skipped' || needs.python-aws.result != 'skipped' || needs.typescript-aws.result != 'skipped' || needs.go-aws.result != 'skipped' || needs.outbox-aws.result != 'skipped')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: live-cloud
@@ -642,7 +803,7 @@ jobs:
   # A run in which no cloud job ran is not evidence of anything (the weekly schedule without the opt-in variable, a branch, both inputs off,
   # or every job unconfigured). Only a job whose output "ran" is true executed its tests to success.
   summary:
-    needs: [dotnet-azure, python-azure, typescript-azure, go-azure, dotnet-aws, python-aws, typescript-aws, go-aws, sweep-azure, sweep-aws]
+    needs: [dotnet-azure, python-azure, typescript-azure, go-azure, outbox-azure, dotnet-aws, python-aws, typescript-aws, go-aws, outbox-aws, sweep-azure, sweep-aws]
     if: always()
     runs-on: ubuntu-latest
     steps:
