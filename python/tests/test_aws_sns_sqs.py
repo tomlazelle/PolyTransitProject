@@ -11,6 +11,7 @@ import asyncio
 import contextlib
 import json
 import os
+import time
 import uuid
 
 import pytest
@@ -834,7 +835,15 @@ async def test_real_aws_a_command_is_unroutable_before_the_receiver_starts_and_h
             await sender.send(contract, endpoint, {"text": "early"})
         assert classify_publish_outcome(ex.value) is PublishOutcome.UNROUTABLE and queue in str(ex.value)
         await receiver.start()
-        await sender.send(contract, endpoint, {"text": "real"})
+        t0 = time.monotonic()
+        while True:   # a just-created SQS queue is not visible to every request at once
+            try:
+                await sender.send(contract, endpoint, {"text": "real"})
+                break
+            except EndpointNotFoundError:
+                assert time.monotonic() - t0 < 60, "the queue the receiver created was not found by the sender within 60 s"
+                await asyncio.sleep(1)
+        print(f"command accepted {time.monotonic() - t0:.1f}s after the receiver started")
         await _until(lambda: got == ["real"], 90)
     finally:
         for m in (sender, receiver):

@@ -905,8 +905,17 @@ func TestRealAWSCommandToAnEndpointBeforeAndAfterItStarts(t *testing.T) {
 		t.Fatal("a sender created the command queue")
 	}
 	start(t, receiver)
-	id, err := sender.Send(context.Background(), contract, "awrealrcv", map[string]string{"text": "real command"})
+	t0 := time.Now()
+	var id string
+	for { // a just-created SQS queue is not visible to every request at once
+		id, err = sender.Send(context.Background(), contract, "awrealrcv", map[string]string{"text": "real command"})
+		if err == nil || !errors.Is(err, polytransit.ErrEndpointNotFound) || time.Since(t0) > 60*time.Second {
+			break
+		}
+		time.Sleep(time.Second)
+	}
 	must(t, err)
+	t.Logf("command accepted %.1fs after the receiver started", time.Since(t0).Seconds())
 	until(t, "the command", 90*time.Second, func() bool { return cmd.len() >= 1 })
 	if cmd.all()[0].MessageID != id {
 		t.Errorf("delivered id %q, sent %q", cmd.all()[0].MessageID, id)
