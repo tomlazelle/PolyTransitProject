@@ -32,9 +32,13 @@ Real-cloud evidence: rabbitmq: **not-applicable**; azure-service-bus: **passed**
 
 - azure-service-bus: [2026-12-16](https://github.com/tomlazelle/PolyTransitProject/actions/runs/49916154018), commit `ede557e7606dfe60905393f392f1a4401fc89da5`, exercised: pubsub, commands, inbox, outbox.
 
+- azure-service-bus: [2026-12-16](https://github.com/tomlazelle/PolyTransitProject/actions/runs/49928091889), commit `8a8777742b02113b1e1f23b5ebf11155f13fa88c`, exercised: outbox.
+
 - aws-sns-sqs: [2026-12-16](https://github.com/tomlazelle/PolyTransitProject/actions/runs/49904207601), commit `ce6558393ed2e0b714ca13b1e81528378b4870a8`, exercised: pubsub, commands, outbox.
 
 - aws-sns-sqs: [2026-12-16](https://github.com/tomlazelle/PolyTransitProject/actions/runs/49916154018), commit `ede557e7606dfe60905393f392f1a4401fc89da5`, exercised: pubsub, commands, inbox, outbox.
+
+- aws-sns-sqs: [2026-12-16](https://github.com/tomlazelle/PolyTransitProject/actions/runs/49928091889), commit `8a8777742b02113b1e1f23b5ebf11155f13fa88c`, exercised: outbox.
 
 ## python
 
@@ -58,9 +62,13 @@ Real-cloud evidence: rabbitmq: **not-applicable**; azure-service-bus: **passed**
 
 - azure-service-bus: [2026-12-16](https://github.com/tomlazelle/PolyTransitProject/actions/runs/49916154018), commit `ede557e7606dfe60905393f392f1a4401fc89da5`, exercised: pubsub, commands, inbox, outbox.
 
+- azure-service-bus: [2026-12-16](https://github.com/tomlazelle/PolyTransitProject/actions/runs/49928091889), commit `8a8777742b02113b1e1f23b5ebf11155f13fa88c`, exercised: outbox.
+
 - aws-sns-sqs: [2026-12-16](https://github.com/tomlazelle/PolyTransitProject/actions/runs/49904207601), commit `ce6558393ed2e0b714ca13b1e81528378b4870a8`, exercised: pubsub, commands.
 
 - aws-sns-sqs: [2026-12-16](https://github.com/tomlazelle/PolyTransitProject/actions/runs/49916154018), commit `ede557e7606dfe60905393f392f1a4401fc89da5`, exercised: pubsub, commands, inbox, outbox.
+
+- aws-sns-sqs: [2026-12-16](https://github.com/tomlazelle/PolyTransitProject/actions/runs/49928091889), commit `8a8777742b02113b1e1f23b5ebf11155f13fa88c`, exercised: outbox.
 
 ## typescript
 
@@ -84,9 +92,13 @@ Real-cloud evidence: rabbitmq: **not-applicable**; azure-service-bus: **passed**
 
 - azure-service-bus: [2026-12-16](https://github.com/tomlazelle/PolyTransitProject/actions/runs/49916154018), commit `ede557e7606dfe60905393f392f1a4401fc89da5`, exercised: pubsub, commands, inbox, outbox.
 
+- azure-service-bus: [2026-12-16](https://github.com/tomlazelle/PolyTransitProject/actions/runs/49928091889), commit `8a8777742b02113b1e1f23b5ebf11155f13fa88c`, exercised: outbox.
+
 - aws-sns-sqs: [2026-12-16](https://github.com/tomlazelle/PolyTransitProject/actions/runs/49904207601), commit `ce6558393ed2e0b714ca13b1e81528378b4870a8`, exercised: pubsub, commands.
 
 - aws-sns-sqs: [2026-12-16](https://github.com/tomlazelle/PolyTransitProject/actions/runs/49916154018), commit `ede557e7606dfe60905393f392f1a4401fc89da5`, exercised: pubsub, commands, inbox, outbox.
+
+- aws-sns-sqs: [2026-12-16](https://github.com/tomlazelle/PolyTransitProject/actions/runs/49928091889), commit `8a8777742b02113b1e1f23b5ebf11155f13fa88c`, exercised: outbox.
 
 ## go
 
@@ -110,9 +122,13 @@ Real-cloud evidence: rabbitmq: **not-applicable**; azure-service-bus: **passed**
 
 - azure-service-bus: [2026-12-16](https://github.com/tomlazelle/PolyTransitProject/actions/runs/49916154018), commit `ede557e7606dfe60905393f392f1a4401fc89da5`, exercised: pubsub, commands, inbox, outbox.
 
+- azure-service-bus: [2026-12-16](https://github.com/tomlazelle/PolyTransitProject/actions/runs/49928091889), commit `8a8777742b02113b1e1f23b5ebf11155f13fa88c`, exercised: outbox.
+
 - aws-sns-sqs: [2026-12-16](https://github.com/tomlazelle/PolyTransitProject/actions/runs/49904207601), commit `ce6558393ed2e0b714ca13b1e81528378b4870a8`, exercised: pubsub, commands.
 
 - aws-sns-sqs: [2026-12-16](https://github.com/tomlazelle/PolyTransitProject/actions/runs/49916154018), commit `ede557e7606dfe60905393f392f1a4401fc89da5`, exercised: pubsub, commands, inbox, outbox.
+
+- aws-sns-sqs: [2026-12-16](https://github.com/tomlazelle/PolyTransitProject/actions/runs/49928091889), commit `8a8777742b02113b1e1f23b5ebf11155f13fa88c`, exercised: outbox.
 
 ## Evidence and limitations
 
