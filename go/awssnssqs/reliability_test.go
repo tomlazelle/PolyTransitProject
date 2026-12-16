@@ -450,6 +450,18 @@ type outboxRig struct {
 // newOutboxRig enqueues one prepared event in its own scope and builds a dispatcher over a started AWS transport.
 func newOutboxRig(t *testing.T, contract string, tune func(*Options)) *outboxRig {
 	t.Helper()
+	o := localOptions()
+	o.OperationTimeout = 5 * time.Second
+	o.MaxRetries = -1
+	if tune != nil {
+		tune(&o)
+	}
+	return newOutboxRigWith(t, contract, o)
+}
+
+// newOutboxRigWith is newOutboxRig over the given transport options (the real-account tests pass their own).
+func newOutboxRigWith(t *testing.T, contract string, o Options) *outboxRig {
+	t.Helper()
 	db, err := sql.Open("pgx", postgresURL)
 	must(t, err)
 	t.Cleanup(func() { _ = db.Close() })
@@ -460,12 +472,6 @@ func newOutboxRig(t *testing.T, contract string, tune func(*Options)) *outboxRig
 	scope := "aw-" + uuid.NewString()[:10]
 	store, err := polytransit.NewPostgresOutboxStore(scope, db)
 	must(t, err)
-	o := localOptions()
-	o.OperationTimeout = 5 * time.Second
-	o.MaxRetries = -1
-	if tune != nil {
-		tune(&o)
-	}
 	tr, err := New("awoutbox", o)
 	must(t, err)
 	must(t, tr.Start(ctx))

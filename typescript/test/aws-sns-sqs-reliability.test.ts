@@ -4,7 +4,8 @@
 // POLYTRANSIT_AWS_PAUSE_CMD / POLYTRANSIT_AWS_UNPAUSE_CMD (`docker pause` / `docker unpause` of the LocalStack container).
 import { execSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { DeleteMessageCommand, GetQueueUrlCommand, ReceiveMessageCommand, SendMessageCommand, SQSClient, type Message } from "@aws-sdk/client-sqs";
+import { CreateTopicCommand, DeleteTopicCommand, SNSClient } from "@aws-sdk/client-sns";
+import { DeleteMessageCommand, DeleteQueueCommand, GetQueueUrlCommand, ReceiveMessageCommand, SendMessageCommand, SQSClient, type Message } from "@aws-sdk/client-sqs";
 import pg from "pg";
 import { describe, expect, it } from "vitest";
 import {
@@ -13,13 +14,16 @@ import {
 } from "../src/index.js";
 import { RetrySchedule } from "../src/retry.js";
 import { recordToMessage } from "../src/outbox.js";
-import { AwsSnsSqsTransport, HEADERS_ATTRIBUTE, parkingQueueFor, queueFor, type AwsSnsSqsOptions } from "../src/aws-sns-sqs.js";
+import { AwsSnsSqsTransport, HEADERS_ATTRIBUTE, PARKED_REASON_ATTRIBUTE, parkingQueueFor, queueFor, topicFor, type AwsSnsSqsOptions } from "../src/aws-sns-sqs.js";
 
 const ENDPOINT = process.env.POLYTRANSIT_AWS_ENDPOINT_URL;
 const PG = process.env.POLYTRANSIT_POSTGRES_URL;
 const PAUSE = process.env.POLYTRANSIT_AWS_PAUSE_CMD, UNPAUSE = process.env.POLYTRANSIT_AWS_UNPAUSE_CMD;
 const localstack = ENDPOINT ? describe : describe.skip;
 const localstackPg = ENDPOINT && PG ? describe : describe.skip;
+const REAL = process.env.POLYTRANSIT_AWS_REAL;   // the real-AWS tests at the end of the file (PT-957; docs/live-cloud.md)
+const realAws = REAL ? describe : describe.skip;
+const realAwsPg = REAL && PG ? describe : describe.skip;
 const itPause = PAUSE && UNPAUSE ? it : it.skip;
 
 const SCHEMA = { $schema: "https://json-schema.org/draft/2020-12/schema", type: "object", required: ["text"], properties: { text: { type: "string" } }, additionalProperties: false };
@@ -396,4 +400,181 @@ localstackPg("AWS SNS/SQS with the PostgreSQL outbox", () => {
       }
     });
   }, 60_000);
+});
+
+// -- real AWS (gated by POLYTRANSIT_AWS_REAL=1; docs/live-cloud.md; PT-957) -------------------------------------------------
+// Everything carries the prefix "ptsmoke-" and is deleted in `finally`. The paused-broker tests are not repeated here: a cloud cannot be paused. The real run has no ordering or timing
+// control over SQS, so the checks use the same identity assertions as above with real visibility timeouts of a few seconds.
+const RPREFIX = "ptsmoke-";
+const RREGION = process.env.AWS_REGION ?? process.env.AWS_DEFAULT_REGION ?? "us-east-1";
+const rnames = () => {
+  const run = randomUUID().replaceAll("-", "").slice(0, 8);
+  return { contract: `smoke.${[...run].map((c) => String.fromCharCode(97 + Number.parseInt(c, 16))).join("")}`, app: (n: string) => `smoke-${run}-${n}` };
+};
+const ropts = (extra: Partial<AwsSnsSqsOptions> = {}): AwsSnsSqsOptions =>
+  ({ region: RREGION, namePrefix: RPREFIX, provisioningMode: TransportProvisioningMode.CreateIfMissing, waitTimeSeconds: 2, visibilityTimeoutSeconds: 10, ...extra });
+function rbus(app: string, contract: string, handler?: (ctx: MessageContext) => void | Promise<void>, o: { publish?: boolean; attempts?: number; inbox?: boolean } = {}): Messaging {
+  const m = new Messaging({
+    applicationName: app, transport: new AwsSnsSqsTransport(app, ropts()), retryInitialDelayMs: 0, retryJitter: false, maxConsumerAttempts: o.attempts ?? 5, shutdownTimeoutMs: 5000,
+    ...(o.inbox ? { inbox: new InMemoryInboxStore() } : {}),
+  } as any);
+  if (o.publish !== false) m.publishes(`${contract}:1.0`, { validate: false });
+  if (handler) m.consumes(`${contract}:1.0`, handler, { validate: false });
+  return m;
+}
+async function rcleanup(apps: string[], contract: string): Promise<void> {
+  const sqs = new SQSClient({ region: RREGION }), sns = new SNSClient({ region: RREGION });
+  try {
+    for (const name of apps.flatMap((a) => [queueFor(RPREFIX, a, contract), parkingQueueFor(queueFor(RPREFIX, a, contract))])) {
+      try { await sqs.send(new DeleteQueueCommand({ QueueUrl: (await sqs.send(new GetQueueUrlCommand({ QueueName: name }))).QueueUrl! })); } catch { /* not found */ }
+    }
+    try { await sns.send(new DeleteTopicCommand({ TopicArn: (await sns.send(new CreateTopicCommand({ Name: topicFor(RPREFIX, contract) }))).TopicArn! })); } catch { /* not found */ }
+  } finally { sqs.destroy(); sns.destroy(); }
+}
+/** Takes what arrives on a queue within `timeoutMs`, deleting it. */
+async function rtake(queue: string, count: number, timeoutMs: number): Promise<Message[]> {
+  const sqs = new SQSClient({ region: RREGION });
+  const got: Message[] = [];
+  try {
+    const url = (await sqs.send(new GetQueueUrlCommand({ QueueName: queue }))).QueueUrl!;
+    const deadline = Date.now() + timeoutMs;
+    while (got.length < count && Date.now() < deadline) {
+      const out = (await sqs.send(new ReceiveMessageCommand({ QueueUrl: url, MaxNumberOfMessages: 10, WaitTimeSeconds: 5, MessageAttributeNames: ["All"] }))).Messages ?? [];
+      for (const m of out) await sqs.send(new DeleteMessageCommand({ QueueUrl: url, ReceiptHandle: m.ReceiptHandle! }));
+      got.push(...out);
+    }
+    return got;
+  } finally { sqs.destroy(); }
+}
+
+realAws("AWS SNS/SQS reliability against a real account", () => {
+  it("retries a failing handler under the original message id, then succeeds once", async () => {
+    const { contract, app } = rnames();
+    const a = app("a"), seen: Array<[string, string]> = [], ok: string[] = [];
+    const consumer = rbus(a, contract, (ctx) => {
+      seen.push([ctx.messageId, String(ctx.headers["x-retry-count"] ?? "0")]);
+      if (seen.length <= 2) throw new Error("not yet");
+      ok.push(ctx.messageId);
+    }, { publish: false, attempts: 5 });
+    const producer = rbus(app("p"), contract);
+    try {
+      await consumer.start();
+      await producer.start();
+      await producer.publish(contract, { text: "retry" });
+      await until(() => ok.length === 1, 120_000);
+      await wait(5000);   // nothing runs after the success
+      expect(ok).toHaveLength(1);
+      expect(seen.map(([, c]) => c)).toEqual(["0", "1", "2"]);
+      expect(new Set(seen.map(([id]) => id)).size).toBe(1);   // the retry copies keep the original message id
+    } finally {
+      for (const m of [producer, consumer]) await m.stop().catch(() => {});
+      await rcleanup([a, app("p")], contract);
+    }
+  }, 180_000);
+
+  it("parks a poison message after the configured attempts, under its original message id", async () => {
+    const { contract, app } = rnames();
+    const a = app("a"), ids: string[] = [];
+    const consumer = rbus(a, contract, (ctx) => { ids.push(ctx.messageId); throw new Error("always"); }, { publish: false, attempts: 3 });
+    const producer = rbus(app("p"), contract);
+    try {
+      await consumer.start();
+      await producer.start();
+      await producer.publish(contract, { text: "poison" });
+      await until(() => ids.length >= 3, 120_000);
+      const [parked] = await rtake(parkingQueueFor(queueFor(RPREFIX, a, contract)), 1, 90_000);
+      expect(parked, "the message is on the parking queue").toBeDefined();
+      expect(parked!.MessageAttributes![PARKED_REASON_ATTRIBUTE]!.StringValue).toBe("fault");
+      expect(ids).toHaveLength(3);
+      expect(new Set(ids).size).toBe(1);
+      expect(JSON.parse(parked!.MessageAttributes![HEADERS_ATTRIBUTE]!.StringValue!)["x-message-id"]).toBe(ids[0]);
+    } finally {
+      for (const m of [producer, consumer]) await m.stop().catch(() => {});
+      await rcleanup([a, app("p")], contract);
+    }
+  }, 180_000);
+
+  it("redrives a message that keeps failing on infrastructure to the parking queue at maxReceiveCount, keeping its id", async () => {
+    const { contract, app } = rnames();
+    const a = app("a"), handler = new Script(() => { throw new Error("the handler's dependency is down"); });
+    const consumer = new AwsSnsSqsTransport(a, ropts({ maxReceiveCount: 3 }));
+    const producer = new AwsSnsSqsTransport(app("p"), ropts());
+    producer.declarePublisher(ContractIdentity.parse(`${contract}:1.0`));
+    const sent = message(contract);
+    try {
+      await consumer.start();
+      await producer.start();
+      await consumer.startConsuming([{ contract: ContractIdentity.parse(`${contract}:1.0`), handler, command: false }], { retry: new RetrySchedule(5, 0, 0, 1, false), shutdownTimeoutMs: 5000 });
+      await producer.publish(sent);
+      await until(() => consumer.stats.abandoned >= 3, 120_000);
+      const [parked] = await rtake(parkingQueueFor(queueFor(RPREFIX, a, contract)), 1, 90_000);
+      expect(parked, "the message is on the parking queue").toBeDefined();
+      expect(handler.seen).toHaveLength(3);
+      expect(JSON.parse(parked!.MessageAttributes![HEADERS_ATTRIBUTE]!.StringValue!)["x-message-id"]).toBe(sent.headers["x-message-id"]);
+    } finally {
+      await producer.stop().catch(() => {});
+      await consumer.stop().catch(() => {});
+      await rcleanup([a, app("p")], contract);
+    }
+  }, 180_000);
+
+  it("delivers a message published twice under one id twice and runs the handler once with the inbox", async () => {
+    const { contract, app } = rnames();
+    const a = app("a"), runs: string[] = [];
+    const consumer = rbus(a, contract, (ctx) => void runs.push(ctx.messageId), { publish: false, inbox: true });
+    const producer = rbus(app("p"), contract);
+    try {
+      await consumer.start();
+      await producer.start();
+      const prepared = producer.prepareEvent(contract, { text: "once" });
+      await producer.messageTransport.publish(prepared);
+      await producer.messageTransport.publish(prepared);
+      await until(() => ((consumer.messageTransport as AwsSnsSqsTransport).stats.settled["ack"] ?? 0) >= 2, 120_000);
+      expect(runs).toEqual([prepared.headers["x-message-id"]]);
+    } finally {
+      for (const m of [producer, consumer]) await m.stop().catch(() => {});
+      await rcleanup([a, app("p")], contract);
+    }
+  }, 180_000);
+});
+
+realAwsPg("AWS SNS/SQS with the PostgreSQL outbox against a real account", () => {
+  const silent = { info() {}, warn() {}, error() {} };
+
+  it("publishes a row again under the same id when the dispatcher dies before recording sent, and the consumer receives it", async () => {
+    const { contract, app } = rnames();
+    const a = app("a"), got: string[] = [], scope = "awsreal-" + randomUUID().slice(0, 10);
+    const consumer = rbus(a, contract, (ctx) => void got.push(ctx.messageId), { publish: false, inbox: true });
+    const pool = new pg.Pool({ connectionString: PG, max: 4 });
+    const m = new Messaging({ applicationName: app("o"), transport: new AwsSnsSqsTransport(app("o"), ropts()) } as any);
+    try {
+      await new PostgresOutboxStore("setup", pool, silent).createSchema();
+      await consumer.start();
+      m.publishes(`${contract}:1.0`);
+      (m as any).store.add({ identity: ContractIdentity.parse(`${contract}:1.0`), hash: "sha256:x", validator: new SchemaValidator(SCHEMA) });
+      await m.messageTransport.start();
+      const store = new PostgresOutboxStore(scope, pool, silent);
+      const client = await pool.connect();
+      let id: string;
+      try {
+        await client.query("BEGIN");
+        id = await new PostgresOutboxWriter(scope, m).enqueueEvent(client, contract, { text: "from the outbox" });
+        await client.query("COMMIT");
+      } finally { client.release(); }
+      const dispatcher = new OutboxDispatcher(store, m.messageTransport, { retryInitialDelayMs: 0, retryMaxDelayMs: 0, pollIntervalMs: 50, leaseMs: 30_000 }, silent);
+      const [record] = await store.claim(10, 1000, 10);              // a dispatcher claims the row ...
+      await m.messageTransport.publish(recordToMessage(record!));    // ... SNS accepts it ...
+      await wait(1500);                                              // ... and it dies before recording "sent": the lease expires
+      expect((await dispatcher.runOnce()).sent).toBe(1);             // another dispatcher publishes the row again
+      await until(() => ((consumer.messageTransport as AwsSnsSqsTransport).stats.settled["ack"] ?? 0) >= 2, 120_000);
+      expect(got).toEqual([id]);                                     // twice on the wire under one id, once for the handler
+      expect(await store.counts()).toEqual({ pending: 0, sent: 1, failed: 0 });
+    } finally {
+      await m.messageTransport.stop().catch(() => {});
+      await consumer.stop().catch(() => {});
+      await pool.query("DELETE FROM polytransit_outbox WHERE owner = $1", [scope]).catch(() => {});
+      await pool.end();
+      await rcleanup([a], contract);
+    }
+  }, 180_000);
 });

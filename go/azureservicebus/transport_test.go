@@ -971,9 +971,19 @@ func (r *realRig) app(name, contract string) string {
 
 func (r *realRig) bus(app, contract string, handler polytransit.Handler, publish, handles, send bool, maxAttempts int) *polytransit.Messaging {
 	r.t.Helper()
+	return r.busWith(app, contract, handler, publish, handles, send, maxAttempts, nil)
+}
+
+// busWith is bus with a hook to adjust the messaging configuration (an inbox, for example).
+func (r *realRig) busWith(app, contract string, handler polytransit.Handler, publish, handles, send bool, maxAttempts int, tune func(*polytransit.Config)) *polytransit.Messaging {
+	r.t.Helper()
 	tr, err := New(app, Options{ConnectionString: realCS, ProvisioningMode: polytransit.CreateIfMissing})
 	must(r.t, err)
-	m, err := polytransit.New(polytransit.Config{ApplicationName: app, Transport: tr, MaxConsumerAttempts: maxAttempts, Retry: &polytransit.RetryConfig{BackoffFactor: 1}})
+	cfg := polytransit.Config{ApplicationName: app, Transport: tr, MaxConsumerAttempts: maxAttempts, Retry: &polytransit.RetryConfig{BackoffFactor: 1}}
+	if tune != nil {
+		tune(&cfg)
+	}
+	m, err := polytransit.New(cfg)
 	must(r.t, err)
 	switch {
 	case handler != nil && handles:

@@ -7,6 +7,7 @@ a paused broker, and the transactional outbox dispatching through the adapter (t
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import subprocess
@@ -17,15 +18,19 @@ import pytest
 
 pytest.importorskip("aioboto3")
 
+import aioboto3  # noqa: E402
+
 from polytransit import (  # noqa: E402
     Contract, ContractIdentity, InMemoryInboxStore, Messaging, OutboxDispatcher, OutboxOptions, PostgresOutboxStore, PostgresOutboxWriter, PublishOutcome,
     PublishOutcomeUnknownError, SchemaValidator, TransportProvisioningMode, TransportResourceMissingError, TransportUnavailableError, classify_publish_outcome,
 )
-from polytransit.aws_sns_sqs import HEADERS_ATTRIBUTE, PARKED_REASON_ATTRIBUTE, AwsSnsSqsTransport, parking_queue_for, queue_for  # noqa: E402
+from polytransit.aws_sns_sqs import HEADERS_ATTRIBUTE, PARKED_REASON_ATTRIBUTE, AwsSnsSqsTransport, parking_queue_for, queue_for, topic_for  # noqa: E402
 from polytransit.pipeline import Disposition, InboundResult  # noqa: E402
 from polytransit.retry import RetrySchedule  # noqa: E402
 from polytransit.transport import ConsumeSettings, ConsumerEndpoint, InboundTransportMessage, OutboundTransportMessage  # noqa: E402
-from test_aws_sns_sqs import SCHEMA, _Raw, _bus, _options, _unique, _until, localstack  # noqa: E402
+from test_aws_sns_sqs import (  # noqa: E402
+    REAL_PREFIX, SCHEMA, _Raw, _bus, _options, _real_bus, _real_cleanup, _real_name, _real_opts, _real_region, _unique, _until, localstack, real,
+)
 
 PG = os.environ.get("POLYTRANSIT_POSTGRES_URL")
 PAUSE = os.environ.get("POLYTRANSIT_AWS_PAUSE_CMD")
@@ -388,3 +393,156 @@ async def test_a_missing_topic_is_charged_against_the_outbox_attempts_unlike_an_
     finally:
         await m.transport.stop()
     assert await store.counts() == {"pending": 0, "sent": 0, "failed": 1}          # a configuration problem exhausts its attempts and parks the row
+
+
+# -- real AWS (gated by POLYTRANSIT_AWS_REAL=1; docs/live-cloud.md): retry, poison, duplicates and the outbox ---------------
+# Every name carries ``ptsmoke-`` (REAL_PREFIX); whatever a test creates it deletes in ``finally``. A broker cannot be paused on a cloud, so no paused-broker test is repeated here.
+async def _real_consumer(topic: str, app: str, handler, *, attempts: int = 5, inbox=None) -> Messaging:
+    m = Messaging(app, transport=AwsSnsSqsTransport(app, _real_opts()), retry_initial_delay=0.0, retry_jitter=False, max_consumer_attempts=attempts, shutdown_timeout=10.0, inbox=inbox)
+    m.consumes(f"{topic}:1.0", handler, validate=False)
+    return m
+
+
+async def _real_take_parked(queue: str, wait: float = 60.0) -> list[dict]:
+    session = aioboto3.Session(region_name=_real_region())
+    parked: list[dict] = []
+    async with session.client("sqs") as sqs:
+        url = (await sqs.get_queue_url(QueueName=parking_queue_for(queue)))["QueueUrl"]
+        deadline = asyncio.get_running_loop().time() + wait
+        while not parked and asyncio.get_running_loop().time() < deadline:
+            parked = (await sqs.receive_message(QueueUrl=url, MaxNumberOfMessages=10, WaitTimeSeconds=5, MessageAttributeNames=["All"])).get("Messages", [])
+    return parked
+
+
+@real
+async def test_real_aws_a_handler_that_fails_twice_is_retried_under_the_original_message_id_and_then_succeeds():
+    run, topic = _real_name("retry")
+    app = f"pyapp{run}"
+    queue = queue_for(REAL_PREFIX, app, topic)
+    seen: list[tuple[str, str]] = []
+    done: list[str] = []
+
+    async def handler(ctx):
+        seen.append((str(ctx.message_id), ctx.headers.get("x-retry-count", "0")))
+        if len(seen) < 3:
+            raise RuntimeError("transient")
+        done.append(str(ctx.message_id))
+
+    consumer = await _real_consumer(topic, app, handler)
+    producer = _real_bus("pyproducer")
+    producer.publishes(f"{topic}:1.0", validate=False)
+    try:
+        await consumer.start()
+        await producer.start()
+        sent_id = str(await producer.publish(topic, {"text": "flaky"}))
+        await _until(lambda: len(done) == 1, 90)
+        await asyncio.sleep(3)                                                      # nothing is delivered again after the success
+    finally:
+        for m in (producer, consumer):
+            with contextlib.suppress(Exception):
+                await m.stop()
+        await _real_cleanup([queue], [topic_for(REAL_PREFIX, topic)])
+    assert seen == [(sent_id, "0"), (sent_id, "1"), (sent_id, "2")] and done == [sent_id]
+
+
+@real
+async def test_real_aws_a_message_that_always_fails_is_parked_after_the_configured_attempts_with_its_original_id():
+    run, topic = _real_name("poison")
+    app = f"pyapp{run}"
+    queue = queue_for(REAL_PREFIX, app, topic)
+    seen: list[str] = []
+
+    async def handler(ctx):
+        seen.append(ctx.headers.get("x-retry-count", "0"))
+        raise RuntimeError("always")
+
+    consumer = await _real_consumer(topic, app, handler, attempts=3)
+    producer = _real_bus("pyproducer")
+    producer.publishes(f"{topic}:1.0", validate=False)
+    parked: list[dict] = []
+    sent_id = ""
+    try:
+        await consumer.start()
+        await producer.start()
+        sent_id = str(await producer.publish(topic, {"text": "doomed"}))
+        await _until(lambda: consumer.transport.stats.settled.get("fault") == 1, 90)
+        parked = await _real_take_parked(queue)
+    finally:
+        for m in (producer, consumer):
+            with contextlib.suppress(Exception):
+                await m.stop()
+        await _real_cleanup([queue], [topic_for(REAL_PREFIX, topic)])
+    assert seen == ["0", "1", "2"] and len(parked) == 1
+    attributes = parked[0]["MessageAttributes"]
+    headers = json.loads(attributes[HEADERS_ATTRIBUTE]["StringValue"])
+    assert attributes[PARKED_REASON_ATTRIBUTE]["StringValue"] == "fault" and headers["x-message-id"] == sent_id and json.loads(parked[0]["Body"])["messageId"] == sent_id
+
+
+@real
+async def test_real_aws_a_message_published_twice_under_one_id_runs_the_handler_once_with_an_inbox():
+    run, topic = _real_name("dup")
+    app = f"pyapp{run}"
+    queue = queue_for(REAL_PREFIX, app, topic)
+    runs: list[str] = []
+
+    async def handler(ctx):
+        runs.append(str(ctx.message_id))
+
+    consumer = await _real_consumer(topic, app, handler, inbox=InMemoryInboxStore())
+    producer = _real_bus("pyproducer")
+    producer.publishes(f"{topic}:1.0", validate=False)
+    try:
+        await consumer.start()
+        await producer.start()
+        prepared = producer.prepare_event(topic, {"text": "once"})
+        await producer.transport.publish(prepared)
+        await producer.transport.publish(prepared)
+        await _until(lambda: consumer.transport.stats.settled.get("ack", 0) >= 2, 90)
+        stats = consumer.transport.stats
+    finally:
+        for m in (producer, consumer):
+            with contextlib.suppress(Exception):
+                await m.stop()
+        await _real_cleanup([queue], [topic_for(REAL_PREFIX, topic)])
+    assert stats.settled.get("ack") == 2 and runs == [prepared.message_id]
+
+
+@real
+@needs_pg
+async def test_real_aws_an_outbox_row_published_before_the_dispatcher_died_goes_out_again_under_the_same_id(pool):
+    run, topic = _real_name("outbox")
+    app = f"pyapp{run}"
+    queue = queue_for(REAL_PREFIX, app, topic)
+    got: list[str] = []
+
+    async def handler(ctx):
+        got.append(str(ctx.message_id))
+
+    consumer = await _real_consumer(topic, app, handler, inbox=InMemoryInboxStore())
+    m = Messaging("pyoutbox", transport=AwsSnsSqsTransport("pyoutbox", _real_opts()))
+    m.publishes(f"{topic}:1.0")
+    m._store.add(Contract(ContractIdentity.parse(f"{topic}:1.0"), "sha256:x", SchemaValidator(SCHEMA)))
+    await m.load_contracts()
+    scope = "aws-" + uuid.uuid4().hex[:10]
+    _scopes.append(scope)
+    store = PostgresOutboxStore(scope, pool=pool)
+    try:
+        await store.create_schema()
+        await consumer.start()                                                      # the consumer creates the topic, queue and subscription
+        await m.transport.start()
+        await m.transport.ensure_event_route(ContractIdentity.parse(f"{topic}:1.0"))
+        async with pool.acquire() as conn, conn.transaction():
+            mid = str(await PostgresOutboxWriter(scope, m).enqueue_event(conn, topic, {"text": "from the outbox"}))
+        dispatcher = OutboxDispatcher(store, m.transport, OutboxOptions(retry_initial_delay=0, retry_max_delay=0, poll_interval=0.05, lease=timedelta(seconds=30)))
+        (record,) = await store.claim(10, timedelta(seconds=1), 10)               # a dispatcher claims the row ...
+        await m.transport.publish(record.to_message())                              # ... the broker accepts it ...
+        await asyncio.sleep(1.5)                                                   # ... and the dispatcher dies before recording "sent": the lease expires
+        assert (await dispatcher.run_once()).sent == 1                             # another dispatcher publishes the row again
+        await _until(lambda: consumer.transport.stats.settled.get("ack", 0) >= 2, 90)
+        counts = await store.counts()
+    finally:
+        for x in (m.transport, consumer):
+            with contextlib.suppress(Exception):
+                await x.stop()
+        await _real_cleanup([queue], [topic_for(REAL_PREFIX, topic)])
+    assert got == [mid] and counts == {"pending": 0, "sent": 1, "failed": 0}      # twice on the wire with one id, once for the handler; never lost

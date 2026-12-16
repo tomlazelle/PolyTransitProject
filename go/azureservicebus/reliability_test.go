@@ -431,6 +431,14 @@ type outboxRig struct {
 // newOutboxRig enqueues one prepared event in its own scope and builds a dispatcher over a started Azure transport.
 func newOutboxRig(t *testing.T, topic string) *outboxRig {
 	t.Helper()
+	o := emulatorOptions()
+	o.OperationTimeout = 5 * time.Second
+	return newOutboxRigWith(t, topic, o)
+}
+
+// newOutboxRigWith is newOutboxRig over the given transport options (the real-namespace tests pass their own).
+func newOutboxRigWith(t *testing.T, topic string, o Options) *outboxRig {
+	t.Helper()
 	db, err := sql.Open("pgx", postgresURL)
 	must(t, err)
 	t.Cleanup(func() { _ = db.Close() })
@@ -441,8 +449,6 @@ func newOutboxRig(t *testing.T, topic string) *outboxRig {
 	scope := "az-" + uuid.NewString()[:10]
 	store, err := polytransit.NewPostgresOutboxStore(scope, db)
 	must(t, err)
-	o := emulatorOptions()
-	o.OperationTimeout = 5 * time.Second
 	tr, err := New("azoutbox", o)
 	must(t, err)
 	must(t, tr.Start(ctx))

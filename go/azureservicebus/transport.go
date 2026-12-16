@@ -1121,7 +1121,9 @@ func (l *loop) redeliver(orig *azservicebus.ReceivedMessage, headers, extra map[
 	_, _ = rand.Read(raw[:])
 	fresh := hex.EncodeToString(raw[:])
 	cp := &azservicebus.Message{Body: orig.Body, ContentType: orig.ContentType, CorrelationID: orig.CorrelationID, MessageID: &fresh, ApplicationProperties: props}
-	if orig.ExpiresAt != nil { // the copy expires when the original would have, not later
+	// A message sent without a TTL reports TimeToLive 0 and ExpiresAt equal to its enqueue time on a real namespace: only an explicit TTL is carried over,
+	// otherwise the copy would expire at once and the retry would be silently lost.
+	if orig.ExpiresAt != nil && orig.TimeToLive != nil && *orig.TimeToLive > 0 { // the copy expires when the original would have, not later
 		ttl := max(time.Until(*orig.ExpiresAt), time.Millisecond)
 		cp.TimeToLive = &ttl
 	}
