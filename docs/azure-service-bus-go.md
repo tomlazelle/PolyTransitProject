@@ -147,5 +147,5 @@ and a graceful and an interrupted stop; for commands (queues `azapp1/conf.cmd0..
 ## Limits
 
 * Events and commands only; request/response, notifications, native scheduling and FIFO are not supported. The Go core has no replay tool for Azure: replay a dead-lettered message with the [operator recipe](transports.md#message-identity-and-replay).
-* The .NET standalone outbox dispatcher is not run against this adapter in CI, there is no Go replay tool or OpenTelemetry meter, and no real-cloud run of the reliability tests is recorded.
+* The .NET standalone outbox dispatcher is not run against this adapter in CI, there is no Go replay tool or OpenTelemetry meter, the real-namespace run covers retry, poison, inbox duplicates and the outbox redelivery identity ([run](https://github.com/tomlazelle/PolyTransitProject/actions/runs/49916154018)) but not the paused-broker scenarios, and the sample `Outbox.Worker` publishes over RabbitMQ only, so it cannot be pointed at this adapter without extending the sample.
 * Ordering is not guaranteed and delivery is at-least-once: use the [inbox](idempotency.md).
