@@ -20,7 +20,7 @@ role="polytransit-live-smoke"
 provider="arn:aws:iam::$account:oidc-provider/token.actions.githubusercontent.com"
 # The "sub" claim GitHub puts in the token. Repositories can use immutable identifiers (repo:<owner>@<id>/<name>@<id>) instead of repo:<owner>/<name>;
 # ask the repository which prefix it uses, or the role would trust a subject that never arrives (AssumeRoleWithWebIdentity: Not authorized).
-subject_prefix="$(gh api "repos/$repo/actions/oidc/customization/sub" --jq .sub_claim_prefix 2>/dev/null || true)"
+subject_prefix="$(gh api "repos/$repo/actions/oidc/customization/sub" --jq '.sub_claim_prefix // empty' 2>/dev/null || true)"
 subject_prefix="${subject_prefix:-repo:$repo}"
 echo "Account $account, region $region, role $role, repository $repo, token subject $subject_prefix:environment:live-cloud"
 
