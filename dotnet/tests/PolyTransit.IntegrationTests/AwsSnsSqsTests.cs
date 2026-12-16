@@ -369,7 +369,13 @@ public class AwsSnsSqsRealAwsTests
             await Assert.ThrowsAsync<EndpointNotFoundException>(() => sender.PublishAsync(Command(Guid.NewGuid()), CancellationToken.None));   // not provisioned yet
             await receiver.StartAsync(CancellationToken.None);
             await receiver.StartConsumingAsync([new ConsumerEndpoint(new PolyTransit.Contracts.ContractIdentity(contract, "1.0"), new ScriptedHandler(recorder, (_, _, _) => Task.FromResult(InboundResult.Faulted("smoke fault"))), IsCommand: true)], CancellationToken.None);
-            await sender.PublishAsync(Command(Guid.NewGuid()), CancellationToken.None);
+            var started = DateTime.UtcNow;
+            while (true)   // a just-created SQS queue is not visible to every request at once
+            {
+                try { await sender.PublishAsync(Command(Guid.NewGuid()), CancellationToken.None); break; }
+                catch (EndpointNotFoundException) when (DateTime.UtcNow - started < TimeSpan.FromSeconds(60)) { await Task.Delay(1000); }
+            }
+            Console.WriteLine($"command accepted {(DateTime.UtcNow - started).TotalSeconds:F1}s after the receiver started");
             Assert.True(await recorder.WaitForAsync(r => r.Count >= 1, TimeSpan.FromSeconds(90)));
             var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(90);
             while (AwsSnsSqsTelemetry.ParkingDepth(queue) is not 1 && DateTime.UtcNow < deadline) await Task.Delay(1000);

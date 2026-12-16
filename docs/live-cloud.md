@@ -36,7 +36,7 @@ Not in these tests: the outbox redelivery message-id identity (the .NET set has 
 The first run against a real Service Bus namespace (not an emulator) exposed two things the emulator could not:
 
 * **A missing queue or topic is not always reported as "not found".** On a real namespace the Python SDK reports a send to a missing command queue as an authentication error (`amqp:client-error`). The Python adapter therefore reported `PublishRejectedError` instead of `EndpointNotFoundError`. It now asks the management API whether the entity exists before calling the error a refusal (`_entity_missing`); without the management API or without rights to ask, the classification stays as before. The .NET, TypeScript and Go adapters already classified it correctly.
-* **A just-created queue is not immediately sendable.** After the receiving application creates its command queue, a sender that had already been refused for that queue can keep getting "not found" for a while: 9 s in Go and 13 s in .NET were measured from a developer machine (Python and TypeScript were quicker). This is the service, not the SDKs. The live tests retry the first command for up to 60 s and print the delay; an application sees it as `EndpointNotFound` for that long after a worker first provisions its queue, which is the documented meaning of the error.
+* **A just-created queue is not immediately sendable.** After the receiving application creates its command queue, a sender that had already been refused for that queue can keep getting "not found" for a while: 9 s in Go and 13 s in .NET were measured from a developer machine (Python and TypeScript were quicker). This is the service, not the SDKs. The live tests retry the first command for up to 60 s and print the delay; an application sees it as `EndpointNotFound` for that long after a worker first provisions its queue, which is the documented meaning of the error. The AWS tests retry the same way: from a developer machine an SQS queue was visible about 1 s after creation (an unrecorded local observation; no workflow run against AWS is recorded yet).
 
 Local runs against a disposable namespace passed all three real tests in each SDK (not a workflow run, so not recorded as evidence).
 
@@ -49,6 +49,27 @@ Not covered live, by decision: retry/redrive timing (minutes of real waiting for
 3. **AWS**: a dedicated, disposable account (or at least one with nothing else in it). Create an IAM role trusted by GitHub's OIDC provider for `repo:<owner>/<repo>:environment:live-cloud`,
    attach the policy below, and add the environment variables `POLYTRANSIT_AWS_ROLE_ARN` and `AWS_REGION`. No long-lived AWS keys are stored anywhere.
 4. Run **Actions → Live cloud smoke → Run workflow** (choose Azure, AWS or both, and which SDKs: `dotnet,python,typescript,go`). Every job waits for the `live-cloud` environment's reviewer; they can all be approved at once. For a weekly run, also set the repository variable `POLYTRANSIT_LIVE_CLOUD_SCHEDULED=true`.
+
+### Create and delete the accounts' resources with scripts
+
+`tools/live-cloud/` creates and removes everything the workflow needs, so the infrastructure can be rebuilt from nothing for every test campaign and deleted afterwards (the intended routine: nothing stays running between campaigns).
+
+| Script | Does |
+| --- | --- |
+| `azure-up.sh` | resource group `polytransit-live`, a Standard-tier namespace, a Manage/Send/Listen rule, a monthly budget with e-mail alerts, and the secret `POLYTRANSIT_ASB_CONNECTION_STRING` in the `live-cloud` environment (the connection string is never printed) |
+| `azure-down.sh` | deletes the resource group (namespace and budget with it) and the secret |
+| `aws-up.sh` | GitHub's OIDC provider, the role `polytransit-live-smoke` (assumable only by the `live-cloud` environment of this repository) with the policy below, a monthly budget, and the variables `POLYTRANSIT_AWS_ROLE_ARN` and `AWS_REGION` |
+| `aws-down.sh` | deletes leftover `ptsmoke-` queues and topics, the role, the budget, the OIDC provider (only if `aws-up.sh` created it) and the variables |
+
+```bash
+az login && aws sso login          # you sign in; the scripts use whatever the CLIs are signed in as
+BUDGET_EMAIL=you@example.com tools/live-cloud/azure-up.sh
+BUDGET_EMAIL=you@example.com AWS_REGION=us-east-2 tools/live-cloud/aws-up.sh
+# Actions -> Live cloud smoke -> Run workflow (approve the jobs), then:
+tools/live-cloud/azure-down.sh && AWS_REGION=us-east-2 tools/live-cloud/aws-down.sh
+```
+
+Use accounts that hold nothing else. Standard Service Bus costs about $0.0134 an hour, so a campaign costs cents; the AWS resources are free until messages flow. Both down-scripts are safe to run twice.
 
 Least-privilege AWS policy (resources limited to the `ptsmoke-` prefix the tests use; `<region>` and `<account>` are yours):
 

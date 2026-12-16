@@ -901,7 +901,14 @@ real("the AWS SNS/SQS transport against a real account (gated; docs/live-cloud.m
       await sender.start();
       await expect(sender.send(contract, endpoint, { text: "too early" })).rejects.toBeInstanceOf(EndpointNotFoundError);   // a sender never creates the queue
       await worker.start();                                                                                                    // the receiving application creates it
-      await sender.send(contract, endpoint, { text: "real-command" });
+      const t0 = Date.now();
+      for (;;) {   // a just-created SQS queue is not visible to every request at once
+        try { await sender.send(contract, endpoint, { text: "real-command" }); break; } catch (ex) {
+          if (!(ex instanceof EndpointNotFoundError) || Date.now() - t0 > 60_000) throw ex;
+          await new Promise((r) => setTimeout(r, 1000));
+        }
+      }
+      console.log(`command accepted ${((Date.now() - t0) / 1000).toFixed(1)}s after the receiver started`);
       await until(() => got[0] === "real-command", 90_000);
     } finally {
       for (const m of [sender, worker]) await m.stop().catch(() => {});
