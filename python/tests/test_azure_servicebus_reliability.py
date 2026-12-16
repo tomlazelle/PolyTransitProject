@@ -7,6 +7,7 @@ counting, replay identity, duplicates and the inbox, the transport's counters, a
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import subprocess
@@ -27,7 +28,9 @@ from polytransit import (  # noqa: E402
 from polytransit.azure_servicebus import AzureServiceBusOptions, AzureServiceBusTransport  # noqa: E402
 from polytransit.retry import RetrySchedule  # noqa: E402
 from polytransit.transport import ConsumeSettings, ConsumerEndpoint, InboundTransportMessage, OutboundTransportMessage  # noqa: E402
-from test_azure_servicebus import EMULATOR, PAUSE, UNPAUSE, SCHEMA, _bus, _dead_letters, _options, _until, emulator, next_topic  # noqa: E402
+from test_azure_servicebus import (  # noqa: E402
+    EMULATOR, PAUSE, REAL, UNPAUSE, SCHEMA, _bus, _dead_letters, _options, _real_bus, _real_cleanup, _real_names, _real_opts, _until, emulator, next_topic, real,
+)
 
 PG = os.environ.get("POLYTRANSIT_POSTGRES_URL")
 needs_pg = pytest.mark.skipif(not PG, reason="needs PostgreSQL (POLYTRANSIT_POSTGRES_URL)")
@@ -374,3 +377,146 @@ async def test_a_dispatcher_that_dies_after_the_broker_accepted_a_row_publishes_
         await consumer.stop()
     assert got == [mid]                                                            # twice on the wire with one id, once for the handler (the inbox); never lost
     assert await store.counts() == {"pending": 0, "sent": 1, "failed": 0}
+
+
+# -- a real namespace (gated by POLYTRANSIT_ASB_REAL_CONNECTION_STRING; docs/live-cloud.md): retry, poison, duplicates and the outbox ----------
+# Contracts are ``smoke.<stem>.<letters>`` and applications ``smoke-<stem>-<run>``; whatever a test creates it deletes in ``finally``. A broker cannot be paused on a cloud, so no
+# paused-broker test is repeated here.
+def _real_consumer(topic: str, app: str, handler, *, attempts: int = 5, inbox=None) -> Messaging:
+    m = Messaging(app, transport=AzureServiceBusTransport(app, _real_opts()), retry_initial_delay=0.0, retry_jitter=False, max_consumer_attempts=attempts, shutdown_timeout=10.0, inbox=inbox)
+    m.consumes(f"{topic}:1.0", handler, validate=False)
+    return m
+
+
+async def _real_subscription_dead_letters(topic: str, app: str, wait: float = 30.0) -> list:
+    async with ServiceBusClient.from_connection_string(REAL) as client:
+        async with client.get_subscription_receiver(topic, app, sub_queue="deadletter", max_wait_time=wait) as receiver:
+            messages = await receiver.receive_messages(max_message_count=10, max_wait_time=wait)
+            for message in messages:
+                await receiver.complete_message(message)
+            return messages
+
+
+@real
+async def test_real_namespace_a_handler_that_fails_twice_is_retried_under_the_original_message_id_and_then_succeeds():
+    topic, app = _real_names("retry")
+    seen: list[tuple[str, str]] = []
+    done: list[str] = []
+
+    async def handler(ctx):
+        seen.append((str(ctx.message_id), ctx.headers.get("x-retry-count", "0")))
+        if len(seen) < 3:
+            raise RuntimeError("transient")
+        done.append(str(ctx.message_id))
+
+    consumer = _real_consumer(topic, app, handler)
+    producer = _real_bus("smoke-producer")
+    producer.publishes(f"{topic}:1.0", validate=False)
+    try:
+        await consumer.start()
+        await producer.start()
+        sent_id = str(await producer.publish(topic, {"text": "flaky"}))
+        await _until(lambda: len(done) == 1, 90)
+        await asyncio.sleep(3)                                                      # nothing is delivered again after the success
+    finally:
+        for m in (producer, consumer):
+            with contextlib.suppress(Exception):
+                await m.stop()
+        await _real_cleanup([topic], [])
+    assert seen == [(sent_id, "0"), (sent_id, "1"), (sent_id, "2")] and done == [sent_id]
+
+
+@real
+async def test_real_namespace_a_message_that_always_fails_is_dead_lettered_after_the_configured_attempts_with_its_original_id():
+    topic, app = _real_names("poison")
+    seen: list[str] = []
+
+    async def handler(ctx):
+        seen.append(ctx.headers.get("x-retry-count", "0"))
+        raise RuntimeError("always")
+
+    consumer = _real_consumer(topic, app, handler, attempts=3)
+    producer = _real_bus("smoke-producer")
+    producer.publishes(f"{topic}:1.0", validate=False)
+    parked: list = []
+    sent_id = ""
+    try:
+        await consumer.start()
+        await producer.start()
+        sent_id = str(await producer.publish(topic, {"text": "doomed"}))
+        await _until(lambda: consumer.transport.stats.settled.get("fault") == 1, 90)
+        parked = await _real_subscription_dead_letters(topic, app)
+    finally:
+        for m in (producer, consumer):
+            with contextlib.suppress(Exception):
+                await m.stop()
+        await _real_cleanup([topic], [])
+    assert seen == ["0", "1", "2"] and [m.dead_letter_reason for m in parked] == ["fault"]
+    properties = {(k.decode() if isinstance(k, bytes) else k): (v.decode() if isinstance(v, bytes) else v) for k, v in parked[0].application_properties.items()}
+    assert properties["x-message-id"] == sent_id                                   # the canonical id survives the retry copies (the broker's own MessageId is fresh on a copy)
+
+
+@real
+async def test_real_namespace_a_message_published_twice_under_one_id_runs_the_handler_once_with_an_inbox():
+    topic, app = _real_names("dup")
+    runs: list[str] = []
+
+    async def handler(ctx):
+        runs.append(str(ctx.message_id))
+
+    consumer = _real_consumer(topic, app, handler, inbox=InMemoryInboxStore())
+    producer = _real_bus("smoke-producer")
+    producer.publishes(f"{topic}:1.0", validate=False)
+    try:
+        await consumer.start()
+        await producer.start()
+        prepared = producer.prepare_event(topic, {"text": "once"})
+        await producer.transport.publish(prepared)
+        await producer.transport.publish(prepared)
+        await _until(lambda: consumer.transport.stats.settled.get("ack", 0) >= 2, 90)
+        stats = consumer.transport.stats
+    finally:
+        for m in (producer, consumer):
+            with contextlib.suppress(Exception):
+                await m.stop()
+        await _real_cleanup([topic], [])
+    assert stats.settled.get("ack") == 2 and runs == [prepared.message_id]
+
+
+@real
+@needs_pg
+async def test_real_namespace_an_outbox_row_published_before_the_dispatcher_died_goes_out_again_under_the_same_id(pool):
+    topic, app = _real_names("outbox")
+    got: list[str] = []
+
+    async def handler(ctx):
+        got.append(str(ctx.message_id))
+
+    consumer = _real_consumer(topic, app, handler, inbox=InMemoryInboxStore())
+    m = Messaging("smoke-outbox", transport=AzureServiceBusTransport("smoke-outbox", _real_opts()))
+    m.publishes(f"{topic}:1.0")
+    m._store.add(Contract(ContractIdentity.parse(f"{topic}:1.0"), "sha256:x", SchemaValidator(SCHEMA)))
+    await m.load_contracts()
+    scope = "az-" + uuid.uuid4().hex[:10]
+    store = PostgresOutboxStore(scope, pool=pool)
+    try:
+        await store.create_schema()
+        await consumer.start()                                                      # the consumer creates the topic and the subscription
+        await m.transport.start()
+        async with pool.acquire() as conn, conn.transaction():
+            mid = str(await PostgresOutboxWriter(scope, m).enqueue_event(conn, topic, {"text": "from the outbox"}))
+        dispatcher = OutboxDispatcher(store, m.transport, OutboxOptions(retry_initial_delay=0, retry_max_delay=0, poll_interval=0.05, lease=timedelta(seconds=30)))
+        (record,) = await store.claim(10, timedelta(seconds=1), 10)               # a dispatcher claims the row ...
+        await m.transport.publish(record.to_message())                              # ... the broker accepts it ...
+        await asyncio.sleep(1.5)                                                   # ... and the dispatcher dies before recording "sent": the lease expires
+        assert (await dispatcher.run_once()).sent == 1                             # another dispatcher publishes the row again
+        await _until(lambda: consumer.transport.stats.settled.get("ack", 0) >= 2, 90)
+        counts = await store.counts()
+    finally:
+        for x in (m.transport, consumer):
+            with contextlib.suppress(Exception):
+                await x.stop()
+        with contextlib.suppress(Exception):
+            await pool.execute("DELETE FROM polytransit_outbox WHERE owner = $1", scope)
+        await _real_cleanup([topic], [])
+    assert got == [mid] and counts == {"pending": 0, "sent": 1, "failed": 0}      # twice on the wire with one id, once for the handler; never lost

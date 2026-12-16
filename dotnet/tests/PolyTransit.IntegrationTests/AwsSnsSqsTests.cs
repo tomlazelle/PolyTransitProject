@@ -519,4 +519,136 @@ public class AwsSnsSqsRealAwsTests
             }
         }
     }
+
+    // ---- PT-957 phase 2: reliability on real AWS (retry, redrive, duplicate with the inbox) ----------------------------------------------------------------
+
+    private static AwsSnsSqsOptions Options(Action<AwsSnsSqsOptions>? tune = null)
+    {
+        var options = new AwsSnsSqsOptions { ProvisioningMode = TransportProvisioningMode.CreateIfMissing, NamePrefix = "ptsmoke-" };
+        tune?.Invoke(options);
+        return options;
+    }
+
+    private static AwsSnsSqsTransport Transport(string app, AwsSnsSqsOptions options, Action<MessagingOptions>? tune = null)
+    {
+        var messaging = new MessagingOptions { ApplicationName = app };
+        tune?.Invoke(messaging);
+        return new AwsSnsSqsTransport(messaging, options, NullLogger<AwsSnsSqsTransport>.Instance);
+    }
+
+    private static OutboundTransportMessage Event(string contract, Guid id) => new(contract, Encoding.UTF8.GetBytes("{\"n\":1}"), new Dictionary<string, string> { [MessageHeaders.MessageId] = id.ToString() });
+
+    private static async Task DeleteAsync(string contract, params string[] apps)
+    {
+        using var sqs = new AmazonSQSClient();
+        using var sns = new AmazonSimpleNotificationServiceClient();
+        foreach (var app in apps)
+            foreach (var name in new[] { AwsSnsSqsNames.QueueFor("ptsmoke-", app, contract), AwsSnsSqsNames.ParkingQueueFor(AwsSnsSqsNames.QueueFor("ptsmoke-", app, contract)) })
+                try { await sqs.DeleteQueueAsync((await sqs.GetQueueUrlAsync(name)).QueueUrl); } catch (AmazonServiceException) { /* already gone */ }
+        try { await sns.DeleteTopicAsync((await sns.CreateTopicAsync(AwsSnsSqsNames.TopicFor("ptsmoke-", contract))).TopicArn); } catch (AmazonServiceException) { /* already gone */ }
+    }
+
+    private static async Task StopAsync(params AwsSnsSqsTransport[] transports)
+    {
+        foreach (var transport in transports) try { await transport.StopAsync(CancellationToken.None); } catch (Exception) { /* cleanup must continue */ }
+    }
+
+    private static async Task PublishWhenVisibleAsync(AwsSnsSqsTransport publisher, string contract, params Guid[] ids)
+    {
+        await publisher.StartAsync(CancellationToken.None);
+        await publisher.EnsureEventRouteAsync(contract, CancellationToken.None);
+        foreach (var id in ids) await publisher.PublishAsync(Event(contract, id), CancellationToken.None);
+    }
+
+    [RealAwsFact]
+    public async Task A_handler_that_fails_twice_is_redelivered_with_the_same_message_id_and_then_succeeds_on_real_aws()
+    {
+        var contract = "smoke.r" + Guid.NewGuid().ToString("N")[..10];
+        var app = "smoke" + Guid.NewGuid().ToString("N")[..8];
+        var options = Options();
+        var recorder = new Recorder();
+        var consumer = Transport(app, options, m => { m.RetryInitialDelay = TimeSpan.FromSeconds(1); m.RetryMaxDelay = TimeSpan.FromSeconds(2); m.RetryJitter = false; });
+        var publisher = Transport("smokepub", options);
+        var id = Guid.NewGuid();
+        try
+        {
+            await consumer.StartAsync(CancellationToken.None);
+            await consumer.StartConsumingAsync([new ConsumerEndpoint(new PolyTransit.Contracts.ContractIdentity(contract, "1.0"), new ScriptedHandler(recorder, (_, attempt, _) => Task.FromResult(attempt < 3 ? new InboundResult(InboundDisposition.Retry, "smoke retry") : InboundResult.Ack)))], CancellationToken.None);
+            await PublishWhenVisibleAsync(publisher, contract, id);
+            Assert.True(await recorder.WaitForAsync(r => r.Count >= 3, TimeSpan.FromSeconds(90)));
+            await Task.Delay(TimeSpan.FromSeconds(8));   // no further delivery after the success
+            Assert.Equal(3, recorder.Count);
+            Assert.All(recorder.Ids, got => Assert.Equal(id.ToString(), got));
+            Assert.Equal([0, 1, 2], recorder.Messages.Select(Recorder.RetryCount).ToArray());
+        }
+        finally { await StopAsync(consumer, publisher); await DeleteAsync(contract, app); }
+    }
+
+    [RealAwsFact]
+    public async Task A_message_that_always_fails_is_moved_by_sqs_to_the_parking_queue_with_its_message_id_on_real_aws()
+    {
+        var contract = "smoke.d" + Guid.NewGuid().ToString("N")[..10];
+        var app = "smoke" + Guid.NewGuid().ToString("N")[..8];
+        var options = Options(o => { o.MaxReceiveCount = 3; o.VisibilityTimeout = TimeSpan.FromSeconds(5); });
+        var recorder = new Recorder();
+        var consumer = Transport(app, options);
+        var publisher = Transport("smokepub", options);
+        var id = Guid.NewGuid();
+        var queue = AwsSnsSqsNames.QueueFor(options.NamePrefix, app, contract);
+        try
+        {
+            await consumer.StartAsync(CancellationToken.None);
+            await consumer.StartConsumingAsync([new ConsumerEndpoint(new PolyTransit.Contracts.ContractIdentity(contract, "1.0"), new ScriptedHandler(recorder, (_, _, _) => throw new InvalidOperationException("smoke dependency down")))], CancellationToken.None);
+            await PublishWhenVisibleAsync(publisher, contract, id);
+            using var sqs = new AmazonSQSClient();
+            var parkingUrl = (await sqs.GetQueueUrlAsync(AwsSnsSqsNames.ParkingQueueFor(queue))).QueueUrl;
+            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(100);
+            Amazon.SQS.Model.Message? parked = null;
+            while (parked is null && DateTime.UtcNow < deadline)
+                parked = (await sqs.ReceiveMessageAsync(new ReceiveMessageRequest { QueueUrl = parkingUrl, WaitTimeSeconds = 2, VisibilityTimeout = 0, MessageAttributeNames = ["All"] })).Messages?.FirstOrDefault();
+            Assert.NotNull(parked);
+            Assert.Equal("{\"n\":1}", parked!.Body);
+            Assert.Equal(id.ToString(), System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, string>>(parked.MessageAttributes[AwsSnsSqsTransport.HeadersAttribute].StringValue)![MessageHeaders.MessageId]);
+            Assert.Equal(3, recorder.Count);   // SQS's own receive count (MaxReceiveCount), not PolyTransit's retry count
+            Assert.All(recorder.Ids, got => Assert.Equal(id.ToString(), got));
+        }
+        finally { await StopAsync(consumer, publisher); await DeleteAsync(contract, app); }
+    }
+
+    [RealAwsFact]
+    public async Task The_same_message_id_published_twice_runs_the_handler_effect_once_with_an_inbox_on_real_aws()
+    {
+        var contract = "smoke.u" + Guid.NewGuid().ToString("N")[..10];
+        var app = "smoke" + Guid.NewGuid().ToString("N")[..8];
+        var options = Options();
+        var inbox = new PolyTransit.Client.Inbox.InMemoryInboxStore();
+        var recorder = new Recorder();
+        var ran = 0; var finished = 0;
+        var handler = new ScriptedHandler(recorder, async (message, _, ct) =>
+        {
+            var key = message.Headers[MessageHeaders.MessageId];
+            if ((await inbox.TryBeginAsync(app, key, TimeSpan.FromMinutes(1), ct)).Result == PolyTransit.Inbox.InboxBeginResult.Started)
+            {
+                Interlocked.Increment(ref ran);
+                await inbox.CompleteAsync(app, key, ct);
+            }
+            Interlocked.Increment(ref finished);
+            return InboundResult.Ack;
+        });
+        var consumer = Transport(app, options);
+        var publisher = Transport("smokepub", options);
+        var id = Guid.NewGuid();
+        try
+        {
+            await consumer.StartAsync(CancellationToken.None);
+            await consumer.StartConsumingAsync([new ConsumerEndpoint(new PolyTransit.Contracts.ContractIdentity(contract, "1.0"), handler)], CancellationToken.None);
+            await PublishWhenVisibleAsync(publisher, contract, id, id);   // a publisher retry after an unknown outcome: the same id, accepted twice
+            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(90);
+            while (Volatile.Read(ref finished) < 2 && DateTime.UtcNow < deadline) await Task.Delay(100);
+            Assert.Equal(2, Volatile.Read(ref finished));
+            Assert.All(recorder.Ids, got => Assert.Equal(id.ToString(), got));
+            Assert.Equal(1, Volatile.Read(ref ran));
+        }
+        finally { await StopAsync(consumer, publisher); await DeleteAsync(contract, app); }
+    }
 }

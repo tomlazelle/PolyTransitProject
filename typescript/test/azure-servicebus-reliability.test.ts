@@ -5,11 +5,11 @@
 // (conformance/servicebus/emulator-config.json).
 import { execSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { ServiceBusClient } from "@azure/service-bus";
+import { ServiceBusAdministrationClient, ServiceBusClient } from "@azure/service-bus";
 import pg from "pg";
 import { describe, expect, it } from "vitest";
 import {
-  ContractIdentity, InMemoryInboxStore, Messaging, OutboxDispatcher, PostgresOutboxStore, PostgresOutboxWriter, SchemaValidator,
+  ContractIdentity, InMemoryInboxStore, Messaging, OutboxDispatcher, PostgresOutboxStore, PostgresOutboxWriter, SchemaValidator, TransportProvisioningMode,
   type InboundResult, type InboundTransportMessage, type MessageContext, type OutboundTransportMessage,
 } from "../src/index.js";
 import { RetrySchedule } from "../src/retry.js";
@@ -21,6 +21,9 @@ const PG = process.env.POLYTRANSIT_POSTGRES_URL;
 const PAUSE = process.env.POLYTRANSIT_ASB_PAUSE_CMD, UNPAUSE = process.env.POLYTRANSIT_ASB_UNPAUSE_CMD;
 const emulator = EMULATOR ? describe : describe.skip;
 const emulatorPg = EMULATOR && PG ? describe : describe.skip;
+const REAL = process.env.POLYTRANSIT_ASB_REAL_CONNECTION_STRING;   // the real-namespace tests at the end of the file (PT-957; docs/live-cloud.md)
+const realAsb = REAL ? describe : describe.skip;
+const realAsbPg = REAL && PG ? describe : describe.skip;
 const itPause = PAUSE && UNPAUSE ? it : it.skip;
 
 // Topics conf.az00..39 are shared with azure-servicebus.test.ts: that file uses the first ones, this one starts at 20. Run the two files one at a time (the unknown-outcome test pauses the emulator).
@@ -389,4 +392,169 @@ emulatorPg("Azure Service Bus with the PostgreSQL outbox", () => {
       }
     });
   }, 90_000);
+});
+
+// -- real namespace (gated by POLYTRANSIT_ASB_REAL_CONNECTION_STRING; docs/live-cloud.md; PT-957) -----------------------------
+// Contracts are named "smoke.<letters>", applications "smoke-<run>-<x>", and each test deletes its topic (with its subscriptions) in `finally`. The paused-broker test is not repeated here:
+// a cloud namespace cannot be paused.
+const rnames = () => {
+  const run = randomUUID().replaceAll("-", "").slice(0, 8);
+  return { contract: `smoke.${[...run].map((c) => String.fromCharCode(97 + Number.parseInt(c, 16))).join("")}`, app: (n: string) => `smoke-${run}-${n}` };
+};
+const ropts = (extra: Partial<AzureServiceBusOptions> = {}): AzureServiceBusOptions =>
+  ({ connectionString: REAL!, provisioningMode: TransportProvisioningMode.CreateIfMissing, useManagementApi: true, lockDurationSeconds: 15, ...extra });
+function rbus(app: string, contract: string, handler?: (ctx: MessageContext) => void | Promise<void>, o: { publish?: boolean; attempts?: number; inbox?: boolean } = {}): Messaging {
+  const m = new Messaging({
+    applicationName: app, transport: new AzureServiceBusTransport(app, ropts()), retryInitialDelayMs: 0, retryJitter: false, maxConsumerAttempts: o.attempts ?? 5,
+    shutdownTimeoutMs: 5000, ...(o.inbox ? { inbox: new InMemoryInboxStore() } : {}),
+  } as any);
+  if (o.publish !== false) m.publishes(`${contract}:1.0`, { validate: false });
+  if (handler) m.consumes(`${contract}:1.0`, handler, { validate: false });
+  return m;
+}
+async function rdeadLetters(topic: string, app: string, waitMs = 60_000) {
+  const client = new ServiceBusClient(REAL!);
+  try {
+    const receiver = client.createReceiver(topic, app, { subQueueType: "deadLetter", receiveMode: "peekLock", skipParsingBodyAsJson: true });
+    const messages = await receiver.receiveMessages(10, { maxWaitTimeInMs: waitMs });
+    for (const m of messages) await receiver.completeMessage(m);
+    await receiver.close();
+    return messages;
+  } finally { await client.close(); }
+}
+async function rdeleteTopic(topic: string): Promise<void> {
+  await new ServiceBusAdministrationClient(REAL!).deleteTopic(topic).catch(() => {});
+}
+
+realAsb("Azure Service Bus reliability against a real namespace", () => {
+  it("retries a failing handler under the original message id, then succeeds once", async () => {
+    const { contract, app } = rnames();
+    const a = app("a"), seen: Array<[string, string]> = [], ok: string[] = [];
+    const consumer = rbus(a, contract, (ctx) => {
+      seen.push([ctx.messageId, String(ctx.headers["x-retry-count"] ?? "0")]);
+      if (seen.length <= 2) throw new Error("not yet");
+      ok.push(ctx.messageId);
+    }, { publish: false, attempts: 5 });
+    const producer = rbus(app("p"), contract);
+    try {
+      await consumer.start();
+      await producer.start();
+      await producer.publish(contract, { text: "retry" });
+      await until(() => ok.length === 1, 120_000);
+      await wait(5000);
+      expect(ok).toHaveLength(1);
+      expect(seen.map(([, c]) => c)).toEqual(["0", "1", "2"]);
+      expect(new Set(seen.map(([id]) => id)).size).toBe(1);   // the retry copies keep the original message id
+    } finally {
+      for (const m of [producer, consumer]) await m.stop().catch(() => {});
+      await rdeleteTopic(contract);
+    }
+  }, 180_000);
+
+  it("dead-letters a poison message after the configured attempts, under its original message id", async () => {
+    const { contract, app } = rnames();
+    const a = app("a"), ids: string[] = [];
+    const consumer = rbus(a, contract, (ctx) => { ids.push(ctx.messageId); throw new Error("always"); }, { publish: false, attempts: 3 });
+    const producer = rbus(app("p"), contract);
+    try {
+      await consumer.start();
+      await producer.start();
+      await producer.publish(contract, { text: "poison" });
+      await until(() => ids.length >= 3, 120_000);
+      const parked = await rdeadLetters(contract, a);
+      expect(parked).toHaveLength(1);
+      expect(parked[0]!.deadLetterReason).toBe("fault");
+      expect(ids).toHaveLength(3);
+      expect(new Set(ids).size).toBe(1);
+      // the broker MessageId of a retry copy is fresh by design (docs/azure-service-bus.md); the canonical id is the x-message-id property
+      expect((parked[0]!.applicationProperties as Record<string, string>)["x-message-id"]).toBe(ids[0]);
+    } finally {
+      for (const m of [producer, consumer]) await m.stop().catch(() => {});
+      await rdeleteTopic(contract);
+    }
+  }, 180_000);
+
+  it("dead-letters a message that keeps failing on infrastructure at the broker's delivery limit, keeping its id", async () => {
+    const { contract, app } = rnames();
+    const a = app("a"), handler = new Script(() => { throw new Error("the handler's dependency is down"); });
+    const consumer = new AzureServiceBusTransport(a, ropts({ maxDeliveryCount: 3 }));
+    const producer = new AzureServiceBusTransport(app("p"), ropts());
+    producer.declarePublisher(ContractIdentity.parse(`${contract}:1.0`));
+    const sent = message(contract);
+    try {
+      await consumer.start();
+      await producer.start();
+      await consumer.startConsuming([{ contract: ContractIdentity.parse(`${contract}:1.0`), handler, command: false }], { retry: new RetrySchedule(5, 0, 0, 1, false), shutdownTimeoutMs: 5000 });
+      await producer.publish(sent);
+      await until(() => consumer.stats.abandoned >= 3, 120_000);
+      const parked = await rdeadLetters(contract, a);
+      expect(handler.seen).toHaveLength(3);
+      expect(parked.map((m) => m.deadLetterReason)).toEqual(["MaxDeliveryCountExceeded"]);
+      expect((parked[0]!.applicationProperties as Record<string, string>)["x-message-id"]).toBe(sent.headers["x-message-id"]);
+    } finally {
+      await producer.stop().catch(() => {});
+      await consumer.stop().catch(() => {});
+      await rdeleteTopic(contract);
+    }
+  }, 180_000);
+
+  it("delivers a message published twice under one id twice and runs the handler once with the inbox", async () => {
+    const { contract, app } = rnames();
+    const a = app("a"), runs: string[] = [];
+    const consumer = rbus(a, contract, (ctx) => void runs.push(ctx.messageId), { publish: false, inbox: true });
+    const producer = rbus(app("p"), contract);
+    try {
+      await consumer.start();
+      await producer.start();
+      const prepared = producer.prepareEvent(contract, { text: "once" });
+      await producer.messageTransport.publish(prepared);
+      await producer.messageTransport.publish(prepared);
+      await until(() => ((consumer.messageTransport as AzureServiceBusTransport).stats.settled["ack"] ?? 0) >= 2, 120_000);
+      expect(runs).toEqual([prepared.headers["x-message-id"]]);
+    } finally {
+      for (const m of [producer, consumer]) await m.stop().catch(() => {});
+      await rdeleteTopic(contract);
+    }
+  }, 180_000);
+});
+
+realAsbPg("Azure Service Bus with the PostgreSQL outbox against a real namespace", () => {
+  const silent = { info() {}, warn() {}, error() {} };
+
+  it("publishes a row again under the same id when the dispatcher dies before recording sent, and the consumer receives it", async () => {
+    const { contract, app } = rnames();
+    const a = app("a"), got: string[] = [], scope = "azreal-" + randomUUID().slice(0, 10);
+    const consumer = rbus(a, contract, (ctx) => void got.push(ctx.messageId), { publish: false, inbox: true });
+    const pool = new pg.Pool({ connectionString: PG, max: 4 });
+    const m = new Messaging({ applicationName: app("o"), transport: new AzureServiceBusTransport(app("o"), ropts()) } as any);
+    try {
+      await new PostgresOutboxStore("setup", pool, silent).createSchema();
+      await consumer.start();
+      m.publishes(`${contract}:1.0`);
+      (m as any).store.add({ identity: ContractIdentity.parse(`${contract}:1.0`), hash: "sha256:x", validator: new SchemaValidator(SCHEMA) });
+      await m.messageTransport.start();
+      const store = new PostgresOutboxStore(scope, pool, silent);
+      const client = await pool.connect();
+      let id: string;
+      try {
+        await client.query("BEGIN");
+        id = await new PostgresOutboxWriter(scope, m).enqueueEvent(client, contract, { text: "from the outbox" });
+        await client.query("COMMIT");
+      } finally { client.release(); }
+      const dispatcher = new OutboxDispatcher(store, m.messageTransport, { retryInitialDelayMs: 0, retryMaxDelayMs: 0, pollIntervalMs: 50, leaseMs: 30_000 }, silent);
+      const [record] = await store.claim(10, 1000, 10);              // a dispatcher claims the row ...
+      await m.messageTransport.publish(recordToMessage(record!));    // ... the broker accepts it ...
+      await wait(1500);                                              // ... and it dies before recording "sent": the lease expires
+      expect((await dispatcher.runOnce()).sent).toBe(1);             // another dispatcher publishes the row again
+      await until(() => ((consumer.messageTransport as AzureServiceBusTransport).stats.settled["ack"] ?? 0) >= 2, 120_000);
+      expect(got).toEqual([id]);                                     // twice on the wire under one id, once for the handler
+      expect(await store.counts()).toEqual({ pending: 0, sent: 1, failed: 0 });
+    } finally {
+      await m.messageTransport.stop().catch(() => {});
+      await consumer.stop().catch(() => {});
+      await pool.query("DELETE FROM polytransit_outbox WHERE owner = $1", [scope]).catch(() => {});
+      await pool.end();
+      await rdeleteTopic(contract);
+    }
+  }, 180_000);
 });

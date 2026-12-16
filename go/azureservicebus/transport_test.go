@@ -971,9 +971,19 @@ func (r *realRig) app(name, contract string) string {
 
 func (r *realRig) bus(app, contract string, handler polytransit.Handler, publish, handles, send bool, maxAttempts int) *polytransit.Messaging {
 	r.t.Helper()
+	return r.busWith(app, contract, handler, publish, handles, send, maxAttempts, nil)
+}
+
+// busWith is bus with a hook to adjust the messaging configuration (an inbox, for example).
+func (r *realRig) busWith(app, contract string, handler polytransit.Handler, publish, handles, send bool, maxAttempts int, tune func(*polytransit.Config)) *polytransit.Messaging {
+	r.t.Helper()
 	tr, err := New(app, Options{ConnectionString: realCS, ProvisioningMode: polytransit.CreateIfMissing})
 	must(r.t, err)
-	m, err := polytransit.New(polytransit.Config{ApplicationName: app, Transport: tr, MaxConsumerAttempts: maxAttempts, Retry: &polytransit.RetryConfig{BackoffFactor: 1}})
+	cfg := polytransit.Config{ApplicationName: app, Transport: tr, MaxConsumerAttempts: maxAttempts, Retry: &polytransit.RetryConfig{BackoffFactor: 1}}
+	if tune != nil {
+		tune(&cfg)
+	}
+	m, err := polytransit.New(cfg)
 	must(r.t, err)
 	switch {
 	case handler != nil && handles:
@@ -1057,5 +1067,22 @@ func TestRealNamespaceAFailingCommandIsDeadLetteredWithItsMessageID(t *testing.T
 	}
 	if parked[0].MessageID != id {
 		t.Errorf("dead-lettered id %q, sent %q", parked[0].MessageID, id)
+	}
+}
+
+func TestRetryCopyCarriesOnlyAnExplicitTTL(t *testing.T) {
+	now := time.Now()
+	zero, minute := time.Duration(0), time.Minute
+	enq := now.Add(-time.Second)
+	exp := now.Add(time.Minute)
+	if got := copyTTL(&azservicebus.ReceivedMessage{}, now); got != nil {
+		t.Errorf("no expiry: %v", got)
+	}
+	if got := copyTTL(&azservicebus.ReceivedMessage{TimeToLive: &zero, ExpiresAt: &enq}, now); got != nil { // what a real namespace reports for a message sent without a TTL
+		t.Errorf("zero TTL with ExpiresAt == enqueue time: %v", got)
+	}
+	got := copyTTL(&azservicebus.ReceivedMessage{TimeToLive: &minute, ExpiresAt: &exp}, now)
+	if got == nil || *got != time.Minute {
+		t.Errorf("explicit TTL: %v", got)
 	}
 }

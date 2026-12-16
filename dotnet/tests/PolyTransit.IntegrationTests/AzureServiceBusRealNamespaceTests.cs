@@ -156,6 +156,132 @@ public class AzureServiceBusRealNamespaceTests
         }
     }
 
+    // ---- PT-957 phase 2: reliability on a real namespace (retry, dead-letter at max delivery count, duplicate with the inbox) ---------------------------------
+
+    private static string ConnectionString => Environment.GetEnvironmentVariable(RealServiceBusFactAttribute.Variable)!;
+
+    private static AzureServiceBusOptions Options(Action<AzureServiceBusOptions>? tune = null)
+    {
+        var options = new AzureServiceBusOptions { ConnectionString = ConnectionString, ProvisioningMode = TransportProvisioningMode.CreateIfMissing, ShutdownTimeout = TimeSpan.FromSeconds(10) };
+        tune?.Invoke(options);
+        return options;
+    }
+
+    private static AzureServiceBusTransport Transport(string app, AzureServiceBusOptions options, Action<MessagingOptions>? tune = null)
+    {
+        var messaging = new MessagingOptions { ApplicationName = app };
+        tune?.Invoke(messaging);
+        return new AzureServiceBusTransport(messaging, options, NullLogger<AzureServiceBusTransport>.Instance);
+    }
+
+    private static OutboundTransportMessage Event(string contract, Guid id) => new(contract, Encoding.UTF8.GetBytes("{\"n\":1}"), new Dictionary<string, string> { [MessageHeaders.MessageId] = id.ToString() });
+
+    private static async Task StopAsync(params AzureServiceBusTransport[] transports)
+    {
+        foreach (var transport in transports) try { await transport.StopAsync(CancellationToken.None); } catch (Exception) { /* cleanup must continue */ }
+    }
+
+    private static async Task DeleteTopicAsync(string contract)
+    {
+        try { await new ServiceBusAdministrationClient(ConnectionString).DeleteTopicAsync(contract); } catch (Azure.RequestFailedException) { /* already gone */ }
+    }
+
+    [RealServiceBusFact]
+    public async Task A_handler_that_fails_twice_is_redelivered_with_the_same_message_id_and_then_succeeds_on_a_real_namespace()
+    {
+        var contract = "smoke.r" + Guid.NewGuid().ToString("N")[..10];
+        var app = "smoke-" + Guid.NewGuid().ToString("N")[..8];
+        var options = Options();
+        var recorder = new Recorder();
+        var consumer = Transport(app, options, m => { m.RetryInitialDelay = TimeSpan.FromSeconds(1); m.RetryMaxDelay = TimeSpan.FromSeconds(2); m.RetryJitter = false; });
+        var publisher = Transport("smoke-pub", options);
+        var id = Guid.NewGuid();
+        try
+        {
+            await consumer.StartAsync(CancellationToken.None);
+            await consumer.StartConsumingAsync([new ConsumerEndpoint(new PolyTransit.Contracts.ContractIdentity(contract, "1.0"), new ScriptedHandler(recorder, (_, attempt, _) => Task.FromResult(attempt < 3 ? new InboundResult(InboundDisposition.Retry, "smoke retry") : InboundResult.Ack)))], CancellationToken.None);
+            await publisher.StartAsync(CancellationToken.None);
+            await publisher.EnsureEventRouteAsync(contract, CancellationToken.None);
+            await publisher.PublishAsync(Event(contract, id), CancellationToken.None);
+            Assert.True(await recorder.WaitForAsync(r => r.Count >= 3, TimeSpan.FromSeconds(90)));
+            await Task.Delay(TimeSpan.FromSeconds(8));   // no further delivery after the success
+            Assert.Equal(3, recorder.Count);
+            Assert.All(recorder.Ids, got => Assert.Equal(id.ToString(), got));
+            Assert.Equal([0, 1, 2], recorder.Messages.Select(Recorder.RetryCount).ToArray());
+        }
+        finally { await StopAsync(consumer, publisher); await DeleteTopicAsync(contract); }
+    }
+
+    [RealServiceBusFact]
+    public async Task A_message_that_always_fails_is_dead_lettered_by_the_broker_at_max_delivery_count_with_its_message_id_on_a_real_namespace()
+    {
+        var contract = "smoke.d" + Guid.NewGuid().ToString("N")[..10];
+        var app = "smoke-" + Guid.NewGuid().ToString("N")[..8];
+        var options = Options(o => { o.MaxDeliveryCount = 3; o.LockDuration = TimeSpan.FromSeconds(5); });
+        var recorder = new Recorder();
+        var consumer = Transport(app, options);
+        var publisher = Transport("smoke-pub", options);
+        var id = Guid.NewGuid();
+        try
+        {
+            await consumer.StartAsync(CancellationToken.None);
+            await consumer.StartConsumingAsync([new ConsumerEndpoint(new PolyTransit.Contracts.ContractIdentity(contract, "1.0"), new ScriptedHandler(recorder, (_, _, _) => throw new InvalidOperationException("smoke dependency down")))], CancellationToken.None);
+            await publisher.StartAsync(CancellationToken.None);
+            await publisher.EnsureEventRouteAsync(contract, CancellationToken.None);
+            await publisher.PublishAsync(Event(contract, id), CancellationToken.None);
+            await using var client = new ServiceBusClient(ConnectionString);
+            await using var dead = client.CreateReceiver(contract, app, new ServiceBusReceiverOptions { SubQueue = SubQueue.DeadLetter });
+            var parked = await dead.ReceiveMessageAsync(TimeSpan.FromSeconds(100));
+            Assert.NotNull(parked);
+            Assert.Equal("MaxDeliveryCountExceeded", parked!.DeadLetterReason);
+            Assert.Equal(id.ToString(), parked.ApplicationProperties[MessageHeaders.MessageId]);
+            Assert.Equal("{\"n\":1}", parked.Body.ToString());
+            Assert.Equal(3, recorder.Count);   // the broker's own delivery count, not PolyTransit's retry count
+            Assert.All(recorder.Ids, got => Assert.Equal(id.ToString(), got));
+        }
+        finally { await StopAsync(consumer, publisher); await DeleteTopicAsync(contract); }
+    }
+
+    [RealServiceBusFact]
+    public async Task The_same_message_id_published_twice_runs_the_handler_effect_once_with_an_inbox_on_a_real_namespace()
+    {
+        var contract = "smoke.u" + Guid.NewGuid().ToString("N")[..10];
+        var app = "smoke-" + Guid.NewGuid().ToString("N")[..8];
+        var options = Options();
+        var inbox = new PolyTransit.Client.Inbox.InMemoryInboxStore();
+        var recorder = new Recorder();
+        var ran = 0; var finished = 0;
+        var handler = new ScriptedHandler(recorder, async (message, _, ct) =>
+        {
+            var key = message.Headers[MessageHeaders.MessageId];
+            if ((await inbox.TryBeginAsync(app, key, TimeSpan.FromMinutes(1), ct)).Result == PolyTransit.Inbox.InboxBeginResult.Started)
+            {
+                Interlocked.Increment(ref ran);
+                await inbox.CompleteAsync(app, key, ct);
+            }
+            Interlocked.Increment(ref finished);
+            return InboundResult.Ack;
+        });
+        var consumer = Transport(app, options);
+        var publisher = Transport("smoke-pub", options);
+        var id = Guid.NewGuid();
+        try
+        {
+            await consumer.StartAsync(CancellationToken.None);
+            await consumer.StartConsumingAsync([new ConsumerEndpoint(new PolyTransit.Contracts.ContractIdentity(contract, "1.0"), handler)], CancellationToken.None);
+            await publisher.StartAsync(CancellationToken.None);
+            await publisher.EnsureEventRouteAsync(contract, CancellationToken.None);
+            await publisher.PublishAsync(Event(contract, id), CancellationToken.None);
+            await publisher.PublishAsync(Event(contract, id), CancellationToken.None);   // a publisher retry after an unknown outcome: the same id, accepted twice (the topic has no duplicate detection)
+            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(60);
+            while (Volatile.Read(ref finished) < 2 && DateTime.UtcNow < deadline) await Task.Delay(100);
+            Assert.Equal(2, Volatile.Read(ref finished));
+            Assert.All(recorder.Ids, got => Assert.Equal(id.ToString(), got));
+            Assert.Equal(1, Volatile.Read(ref ran));
+        }
+        finally { await StopAsync(consumer, publisher); await DeleteTopicAsync(contract); }
+    }
+
     /// <summary>
     /// The workflow runs this last (always): it removes anything an interrupted smoke run left in the namespace. It deletes every <c>smoke.*</c> topic and <c>smoke-*</c> queue, so it needs the explicit
     /// opt-in <c>POLYTRANSIT_LIVE_SWEEP=1</c> and a namespace dedicated to these tests. A delete that fails for any reason but "not found" fails the sweep.
