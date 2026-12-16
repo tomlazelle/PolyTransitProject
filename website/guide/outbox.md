@@ -2,6 +2,14 @@
 
 After this page you can write a message in the same database transaction as your business change, and let a separate worker publish it afterwards, from .NET, Python, TypeScript or Go.
 
+## At a glance
+
+- **Atomic with your change:** the message is written as a row in the same database transaction as your business data.
+- **Separate dispatcher:** a worker publishes committed rows afterwards, with at-least-once delivery under the same message id.
+- **Outage-tolerant:** an unreachable broker is not charged against the attempt limit in Python, TypeScript, Go and the .NET PostgreSQL store.
+- **One shared table:** all four SDKs use `polytransit_outbox`, separated by scope.
+- **Gaps:** only .NET sets ordering keys and offers SQL Server, MongoDB and RavenDB; Python, TypeScript and Go use PostgreSQL only.
+
 ## The problem
 
 A service that saves an order and then calls `publish` can crash between the two, or find the broker down. The order is committed and the message is lost. The outbox stores the message as a row **in the same local transaction as your change**. A dispatcher publishes committed rows afterwards and retries until the broker confirms.

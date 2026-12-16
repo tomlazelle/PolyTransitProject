@@ -2,6 +2,14 @@
 
 You can run the contract registry in a container, pick where it keeps contracts, secure it with tokens and let your services and pipeline use it. The registry stores the JSON Schema of each contract version. Services read it once at startup; the pipeline writes to it.
 
+## At a glance
+
+- **Containerised:** one Docker image with a health check on `GET /health`, running as an unprivileged user.
+- **Choose your storage:** `sqlite` for one replica, `postgres` for several, `memory` for tests.
+- **Secured with JWT:** `contracts:read`, `contracts:publish` and `contracts:manage` scopes, with ownership by namespace.
+- **Read once at startup:** services fetch their contracts when they start; nothing calls the registry per message.
+- **Fails safe:** outside Development it refuses to start until storage and authentication are configured.
+
 ## Run it locally
 
 From the repository root:

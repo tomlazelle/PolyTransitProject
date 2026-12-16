@@ -2,6 +2,14 @@
 
 After this page you can change a contract without breaking running services: add a new version, let the registry check it, roll producers and consumers out in a safe order, and consume more than one version in a single handler.
 
+## At a glance
+
+- **Immutable versions:** registered content never changes; you add a new file for each change.
+- **Registry compatibility checks:** four modes (`backward`, `forward`, `full`, `none`), with `none` as the default.
+- **Three verdicts:** `compatible`, `incompatible` or `indeterminate`, with stable finding codes and JSON Pointer paths.
+- **Several versions in one handler:** a consumer can list extra accepted versions while a new one rolls out.
+- **Gap:** Go has no accepted versions or periodic refresh timer.
+
 ## Versions are immutable
 
 Once `orders.order-submitted:1.0` is registered, its content never changes. Registering the same content again does nothing; registering different content under the same version is refused with a conflict. To change a message you add a new file next to the old one:

@@ -2,6 +2,14 @@
 
 You can browse the contracts in your registry in a web page: search them, read each schema, copy a sample payload and see what changed between versions, without searching source code or calling the HTTP API by hand. The catalog is optional and off by default.
 
+## At a glance
+
+- **Browse and search:** find contracts by name, version or schema text such as a field name.
+- **Read each schema:** fields, constraints and the raw JSON Schema with a copy button.
+- **Sample payloads:** copy an example, with a note on whether it was verified against the schema.
+- **See what changed:** each version with added and removed fields and compatibility in both directions.
+- **Optional and safe:** off by default, and each user sees only what their own token may read.
+
 ## Turn it on
 
 ```bash

@@ -2,6 +2,14 @@
 
 After this page you can deliver an event or command later, at a UTC instant, and cancel or move it before it is due. .NET schedules in process; Python, TypeScript and Go schedule through an HTTP gateway.
 
+## At a glance
+
+- **Deliver later:** schedule an event or command for a UTC instant, then check, cancel or reschedule it before dispatch.
+- **Frozen at schedule time:** the payload is validated and the envelope fixed when you schedule.
+- **Safe retries:** an idempotency key returns the original schedule instead of creating a second one.
+- **Clear promises:** never early, possibly late, at-least-once, and never approximated by an engine that lacks a feature.
+- **Gap:** .NET schedules in process with a native PostgreSQL, Hangfire or Quartz engine; Python, TypeScript and Go go through an HTTP gateway on RabbitMQ.
+
 ## Schedule an event
 
 The example schedules `orders.order-cancelled:1.0` to be published one hour from now. The idempotency key makes a retried call safe: the same key and the same content returns the original schedule instead of creating a second one.

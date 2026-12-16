@@ -2,6 +2,15 @@
 
 You can connect a service to RabbitMQ in any of the four SDKs, set the connection and the queue type, and know which exchanges and queues it creates. RabbitMQ is the default transport and the only one that supports every feature.
 
+## At a glance
+
+- **The complete transport:** events, commands, request and response, registry notifications and the failed-message tooling.
+- **Built into every SDK:** .NET, Python, TypeScript and Go need no extra package.
+- **Predictable topology:** durable exchanges and queues with documented names; the SDK never deletes or alters a queue.
+- **Queue type is your choice:** `classic` by default, `quorum` globally or per contract when messages must survive node loss.
+- **Self-healing connection:** it reconnects and restores topology and consumers; publishes fail at once while it is down.
+- **TLS gap:** Python, TypeScript and Go can use an `amqps://` URL (not tested in the repository); .NET has no TLS setting.
+
 ## Connect
 
 ::: code-group

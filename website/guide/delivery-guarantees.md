@@ -2,6 +2,14 @@
 
 After this page you know exactly what a returned `publish` means, which failures you can safely retry, and what your consumers must do because delivery is at-least-once. The behaviour is the same in every SDK; only the names of the errors differ.
 
+## At a glance
+
+- **Confirmed publish:** a returned publish means the broker accepted a persistent message, not that anyone processed it.
+- **At-least-once delivery:** a message is acknowledged only after the handler succeeds, so redelivery is normal and there is no exactly-once.
+- **Typed failures:** each outcome says whether the message may exist and whether a retry can duplicate it.
+- **No hidden buffering:** with the connection down a publish fails at once as not sent, and in-flight publishes fail as unknown.
+- **Same behaviour in every SDK:** only the names of the errors differ.
+
 ## The guarantee
 
 - **A publish that returns means the broker confirmed it**, not that anyone processed it. The message is persistent, goes to a durable exchange and is delivered to the durable queues bound to it. Once confirmed, it survives a broker restart.

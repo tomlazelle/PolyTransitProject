@@ -4,6 +4,14 @@ After this page you can publish an event in .NET, Python, TypeScript or Go, say 
 
 An event is addressed to nobody in particular: every application that subscribed to the contract gets its own copy. To address one application, use a [command](/guide/commands).
 
+## At a glance
+
+- **Validated before sending:** a payload that breaks the contract never reaches the broker.
+- **Fan-out:** every subscribed application gets its own copy of the event.
+- **Confirmed means accepted:** the message is persistent and routed to the durable queues, not necessarily processed.
+- **Typed failures:** each outcome says whether the message might exist, so you know when a retry is safe.
+- **Automatic correlation:** a publish inside a handler sets `causationId` and `correlationId` for you.
+
 ## Publish an event
 
 ::: code-group

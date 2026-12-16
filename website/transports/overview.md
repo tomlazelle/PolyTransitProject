@@ -4,6 +4,15 @@ You can pick a broker for each service, see what each one supports, and know wha
 
 PolyTransit has three broker adapters. RabbitMQ is built into every SDK. Azure Service Bus and AWS SNS/SQS are separate, optional packages, so a RabbitMQ-only service pulls in no cloud SDK.
 
+## At a glance
+
+- **Same application code:** for events and commands, switching broker changes how `Messaging` is built, not how you publish or consume.
+- **Three adapters:** RabbitMQ is built into every SDK; Azure Service Bus and AWS SNS/SQS are optional packages, so a RabbitMQ-only service pulls in no cloud SDK.
+- **RabbitMQ does the most:** all three carry events and commands; request and response, registry notifications and `polytransit-admin` are RabbitMQ only.
+- **Fail loudly, never emulate:** a missing capability raises an unsupported-capability error; a command is never published as an event.
+- **One provisioning model:** `CreateIfMissing` or `VerifyExisting` on the Azure and AWS adapters, defaulting to `VerifyExisting`; RabbitMQ always declares its topology.
+- **Five publish outcomes:** accepted, not sent, rejected, unroutable and unknown are the same everywhere, except that unroutable is only reported where the broker can tell (RabbitMQ).
+
 ## Capabilities
 
 | Capability | RabbitMQ | Azure Service Bus | AWS SNS/SQS (Standard) |

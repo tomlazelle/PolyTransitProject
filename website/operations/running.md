@@ -2,6 +2,15 @@
 
 You can use this page as a checklist before a PolyTransit service goes live: how many workers to run, how it should stop, what to expose as health, where its secrets live and what it needs from the registry.
 
+## At a glance
+
+- **Scale by copies:** more processes with the same application name compete for one queue per contract.
+- **Graceful shutdown:** running handlers get a shutdown timeout (30 seconds by default) before they are cancelled.
+- **Readiness you can trust:** not ready until contracts are fetched, the broker is connected and consumers started.
+- **Registry read-only at runtime:** a service needs only `contracts:read`, with an optional startup retry window.
+- **Secrets out of source:** broker passwords, registry tokens and cloud credentials come from the environment or a secret store.
+- **Know the gaps:** a recreated queue of a different type is reflected in readiness only in TypeScript.
+
 ## Workers and scaling
 
 Run more copies of a service by starting more processes with the same `ApplicationName`. The copies compete for one queue per contract, so each message goes to exactly one of them. Two services with different application names each get their own copy of every event.
