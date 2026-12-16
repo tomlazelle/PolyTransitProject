@@ -142,7 +142,7 @@ The [Go outbox](outbox-go.md) dispatches events and commands through this transp
 the entities come from `conformance/servicebus/emulator-config.json`, so the adapter runs `VerifyExisting` without the management API, how a namespace managed by infrastructure code is used): fan-out of one copy per subscribed application with the envelope intact,
 competing workers, the wire format read and written like the .NET adapter, a delivery that is not an envelope dead-lettered, a missing subscription and a missing topic, retry then success, dead-lettering with the fault reason for that application only,
 and a graceful and an interrupted stop; for commands (queues `azapp1/conf.cmd0..7`): one worker of the endpoint per command with the identity kept and the send accepted before it is handled, a missing endpoint, a handler's startup on a missing queue, the .NET wire format, an inbox duplicate, and retry on the queue then dead-letter. The tests use each emulator topic once, so start a fresh emulator for each run (`docker compose down -v`). `TestRealNamespaceCreateIfMissingRoundTrip` runs only with
-`POLYTRANSIT_ASB_REAL_CONNECTION_STRING` (a disposable Standard-tier namespace with Manage rights; [live cloud](live-cloud.md)); **no real-cloud run is recorded**. CI job `go-azure-servicebus`.
+`POLYTRANSIT_ASB_REAL_CONNECTION_STRING` (a disposable Standard-tier namespace with Manage rights; [live cloud](live-cloud.md)); a real-namespace run passed on 2026-12-16 ([run](https://github.com/tomlazelle/PolyTransitProject/actions/runs/49862018507)) for events and commands, recorded in the feature matrix. CI job `go-azure-servicebus`.
 
 ## Limits
 
