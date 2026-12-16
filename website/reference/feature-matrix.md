@@ -10,7 +10,7 @@ You can check, before you pick a language and a transport, which features each S
 | partial | Implemented with a limit, explained in the note |
 | none | No shipped SDK path. The call fails with an unsupported-capability error |
 
-Be careful how you read it. Each cell describes the shipped SDK path for that transport, not protocol compatibility. Source and test links show coverage, not execution results. The cloud adapters are tested against the Service Bus emulator and LocalStack. **Azure Service Bus and AWS SNS/SQS each have a recorded real-cloud run for all four SDKs** (events and commands, plus the outbox identity in .NET; `real_cloud: passed`). A passed smoke test never establishes every feature: retry and redrive timing, for example, have no real run.
+Be careful how you read it. Each cell describes the shipped SDK path for that transport, not protocol compatibility. Source and test links show coverage, not execution results. The cloud adapters are tested against the Service Bus emulator and LocalStack. **Azure Service Bus and AWS SNS/SQS each have a recorded real-cloud run for all four SDKs** (events and commands, plus the outbox identity in .NET; `real_cloud: passed`). The runs cover events, commands, the inbox and the outbox (retry, poison and redelivery identity included); the paused-broker scenarios have no real run, because a cloud cannot be paused.
 
 ## Messaging
 

@@ -141,5 +141,5 @@ The [TypeScript outbox](outbox-typescript.md) dispatches events and commands thr
 
 ## Limitations
 
-* Events and commands only; request/response, notifications and native scheduling are not supported. The real-namespace smoke tests passed on 2026-12-16 ([run](https://github.com/tomlazelle/PolyTransitProject/actions/runs/49862018507)) for events and commands, but no real-cloud run of the reliability tests is recorded, there is no TypeScript replay tool or OpenTelemetry meter, and the .NET standalone outbox dispatcher is not run against the TypeScript adapter in CI.
+* Events and commands only; request/response, notifications and native scheduling are not supported. The real-namespace smoke tests passed on 2026-12-16 ([run](https://github.com/tomlazelle/PolyTransitProject/actions/runs/49862018507)) for events and commands, and a later real-namespace run ([run](https://github.com/tomlazelle/PolyTransitProject/actions/runs/49916154018)) also covered retry, poison/redrive, inbox duplicates and the outbox redelivery identity (not the paused-broker scenarios), there is no TypeScript replay tool or OpenTelemetry meter, and the .NET standalone outbox dispatcher is not run against the TypeScript adapter in CI.
 * The emulator has no management API, so `create-if-missing` is tested only by the gated real-namespace test.
