@@ -9,6 +9,9 @@ hero:
       text: Get started
       link: /getting-started/quickstart
     - theme: alt
+      text: Features at a glance
+      link: /introduction/features
+    - theme: alt
       text: What is PolyTransit?
       link: /introduction/what-is-polytransit
     - theme: alt
