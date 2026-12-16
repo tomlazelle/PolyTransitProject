@@ -158,7 +158,7 @@ The [Python outbox](outbox-python.md) dispatches events and commands through thi
 `python/tests/test_aws_sns_sqs.py`: unit tests (names, options, outcome mapping, headers) need no broker; the rest run against **LocalStack 4.4** (`docker run -p 4566:4566 -e SERVICES=sns,sqs,sts localstack/localstack:4.4`,
 `POLYTRANSIT_AWS_ENDPOINT_URL=http://localhost:4566`): fan-out to independent applications, work sharing, the wire format both ways (a message written the way the .NET transport writes one is consumed),
 a command to one of several workers, never fanned out, a missing endpoint, a missing command queue at startup, a duplicate command with the inbox, validation and parking, `VERIFY_EXISTING` against provisioned and missing resources, the `CREATE_IF_MISSING` topology, retry then fault, a stop mid-handler, and visibility extension. `python/tests/test_aws_sns_sqs_reliability.py` adds the failure and recovery tests (the paused-broker ones need `POLYTRANSIT_AWS_PAUSE_CMD` / `POLYTRANSIT_AWS_UNPAUSE_CMD`, the outbox ones `POLYTRANSIT_POSTGRES_URL`). CI job `python-aws-sns-sqs`.
-`test_real_aws_*` run only with `POLYTRANSIT_AWS_REAL=1` and the default credential chain in a disposable account ([live cloud](live-cloud.md)); no real-cloud run is recorded.
+`test_real_aws_*` run only with `POLYTRANSIT_AWS_REAL=1` and the default credential chain in a disposable account ([live cloud](live-cloud.md)); a real-account run passed on 2026-12-16 ([run](https://github.com/tomlazelle/PolyTransitProject/actions/runs/49904207601)) for events and commands, recorded in the feature matrix.
 
 ## Limitations
 
