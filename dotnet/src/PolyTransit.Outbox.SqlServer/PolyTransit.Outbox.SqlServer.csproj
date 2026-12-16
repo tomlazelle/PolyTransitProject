@@ -6,7 +6,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="Microsoft.Data.SqlClient" Version="6.1.4" />
+    <PackageReference Include="Microsoft.Data.SqlClient" Version="6.1.8" />
     <!-- SqlClient pulls a vulnerable System.Security.Cryptography.Pkcs transitively (GHSA-846f-f764-76mx); pin the patched one. -->
     <PackageReference Include="System.Security.Cryptography.Pkcs" Version="10.0.16" />
   </ItemGroup>
