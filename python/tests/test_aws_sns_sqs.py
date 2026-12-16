@@ -8,6 +8,7 @@ suite exercises ``CREATE_IF_MISSING`` and also ``VERIFY_EXISTING`` against resou
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import uuid
@@ -744,11 +745,47 @@ async def test_a_slow_handler_keeps_its_message_by_extending_the_visibility_time
 
 
 # -- real AWS (gated; docs/live-cloud.md) -------------------------------------------------------------------------------
+# Every name carries the prefix ``ptsmoke-``: the account's IAM policy and the workflow's sweep only cover ``ptsmoke-*``. Whatever a test creates it deletes in ``finally``.
+REAL_PREFIX = "ptsmoke-"
+
+
+def _real_region() -> str:
+    return os.environ.get("AWS_REGION") or os.environ.get("AWS_DEFAULT_REGION") or "us-east-1"
+
+
+def _real_name(stem: str) -> tuple[str, str]:
+    """A fresh run id and a contract name valid under the adapter's name rules and length limits (queue names must fit 80 characters with ``ptsmoke-`` and ``__cmd``/``__dlq``)."""
+    run = uuid.uuid4().hex[:8]
+    return run, f"smoke.{stem}." + "".join(chr(ord("a") + int(c, 16)) for c in run)
+
+
+def _real_opts(**kw) -> AwsSnsSqsOptions:
+    base = dict(region=_real_region(), name_prefix=REAL_PREFIX, provisioning_mode=TransportProvisioningMode.CREATE_IF_MISSING, wait_time_seconds=2, visibility_timeout=30.0)
+    base.update(kw)
+    return AwsSnsSqsOptions(**base)
+
+
+def _real_bus(app: str, *, attempts: int = 5, **options) -> Messaging:
+    return Messaging(app, transport=AwsSnsSqsTransport(app, _real_opts(**options)), retry_initial_delay=0.0, retry_jitter=False, max_consumer_attempts=attempts, shutdown_timeout=10.0)
+
+
+async def _real_cleanup(queues: list[str], topics: list[str]) -> None:
+    """Delete the named queues (and their ``__dlq`` parking queues) and topics; a name that does not exist, or one that fails, never hides the test's own result or stops the rest."""
+    session = aioboto3.Session(region_name=_real_region())
+    async with session.client("sns") as sns, session.client("sqs") as sqs:
+        for name in queues:
+            for n in (name, parking_queue_for(name)):
+                with contextlib.suppress(Exception):
+                    await sqs.delete_queue(QueueUrl=(await sqs.get_queue_url(QueueName=n))["QueueUrl"])
+        for name in topics:
+            with contextlib.suppress(Exception):
+                await sns.delete_topic(TopicArn=(await sns.create_topic(Name=name))["TopicArn"])      # create_topic is idempotent: it returns the ARN of an existing topic
+
+
 @real
 async def test_real_aws_create_if_missing_then_events_flow_between_independent_subscribers():
     """CREATE_IF_MISSING against a real account (the default credential chain): topic, queues and subscriptions are created and events fan out. Cleaning up is the test's job."""
-    run = uuid.uuid4().hex[:8]
-    topic = "polytransit.py." + "".join(chr(ord("a") + int(c, 16)) for c in run)
+    run, topic = _real_name("events")
     apps = [f"pyapp{run}a", f"pyapp{run}b"]
     got: dict[str, list] = {a: [] for a in apps}
 
@@ -757,16 +794,13 @@ async def test_real_aws_create_if_missing_then_events_flow_between_independent_s
             got[app].append(ctx.payload["text"])
         return handler
 
-    region = os.environ.get("AWS_REGION") or os.environ.get("AWS_DEFAULT_REGION") or "us-east-1"
-    opts = dict(region=region, provisioning_mode=TransportProvisioningMode.CREATE_IF_MISSING, wait_time_seconds=5)
     consumers = []
     for app in apps:
-        m = Messaging(app, transport=AwsSnsSqsTransport(app, AwsSnsSqsOptions(**opts)))
+        m = _real_bus(app)
         m.consumes(f"{topic}:1.0", handler_for(app), validate=False)
         consumers.append(m)
-    producer = Messaging("pyproducer", transport=AwsSnsSqsTransport("pyproducer", AwsSnsSqsOptions(**opts)))
+    producer = _real_bus("pyproducer")
     producer.publishes(f"{topic}:1.0", validate=False)
-    session = aioboto3.Session(region_name=region)
     try:
         for m in (*consumers, producer):
             await m.start()
@@ -774,16 +808,79 @@ async def test_real_aws_create_if_missing_then_events_flow_between_independent_s
         await _until(lambda: all(v == ["real"] for v in got.values()), 90)
     finally:
         for m in (producer, *consumers):
-            await m.stop()
-        async with session.client("sns") as sns, session.client("sqs") as sqs:
-            import contextlib
             with contextlib.suppress(Exception):
-                for app in apps:
-                    for name in (queue_for("pt-", app, topic), parking_queue_for(queue_for("pt-", app, topic))):
-                        await sqs.delete_queue(QueueUrl=(await sqs.get_queue_url(QueueName=name))["QueueUrl"])
+                await m.stop()
+        await _real_cleanup([queue_for(REAL_PREFIX, app, topic) for app in apps], [topic_for(REAL_PREFIX, topic)])
+
+
+@real
+async def test_real_aws_a_command_is_unroutable_before_the_receiver_starts_and_handled_after():
+    """The receiving application creates its command queue; a sender never does. Before it starts the send is ``EndpointNotFoundError``, afterwards the command is handled."""
+    run, contract = _real_name("cmd")
+    endpoint = f"pyrecv{run}"
+    queue = command_queue_for(REAL_PREFIX, endpoint, contract)
+    got: list = []
+
+    async def handler(ctx):
+        got.append(ctx.payload["text"])
+
+    sender = _real_bus("pysender")
+    sender.sends(f"{contract}:1.0", validate=False)
+    receiver = _real_bus(endpoint)
+    receiver.handles(f"{contract}:1.0", handler, validate=False)
+    try:
+        await sender.start()
+        with pytest.raises(EndpointNotFoundError) as ex:
+            await sender.send(contract, endpoint, {"text": "early"})
+        assert classify_publish_outcome(ex.value) is PublishOutcome.UNROUTABLE and queue in str(ex.value)
+        await receiver.start()
+        await sender.send(contract, endpoint, {"text": "real"})
+        await _until(lambda: got == ["real"], 90)
+    finally:
+        for m in (sender, receiver):
             with contextlib.suppress(Exception):
-                arn = (await sns.create_topic(Name=topic_for("pt-", topic)))["TopicArn"]
-                await sns.delete_topic(TopicArn=arn)
+                await m.stop()
+        await _real_cleanup([queue], [])
+
+
+@real
+async def test_real_aws_a_command_that_always_fails_is_parked_with_its_original_message_id():
+    """A handler that always raises, with one attempt allowed, ends in the command queue's parking queue under the message id the sender used."""
+    run, contract = _real_name("park")
+    endpoint = f"pyrecv{run}"
+    queue = command_queue_for(REAL_PREFIX, endpoint, contract)
+    tries: list[int] = []
+
+    async def handler(ctx):
+        tries.append(1)
+        raise RuntimeError("always")
+
+    sender = _real_bus("pysender")
+    sender.sends(f"{contract}:1.0", validate=False)
+    receiver = _real_bus(endpoint, attempts=1)
+    receiver.handles(f"{contract}:1.0", handler, validate=False)
+    parked, sent_id = [], ""
+    try:
+        await receiver.start()
+        await sender.start()
+        sent_id = str(await sender.send(contract, endpoint, {"text": "doomed"}))
+        await _until(lambda: tries and receiver.transport.stats.settled.get("fault") == 1, 90)
+        session = aioboto3.Session(region_name=_real_region())
+        async with session.client("sqs") as sqs:
+            url = (await sqs.get_queue_url(QueueName=parking_queue_for(queue)))["QueueUrl"]
+            deadline = asyncio.get_running_loop().time() + 60
+            while not parked and asyncio.get_running_loop().time() < deadline:
+                parked = (await sqs.receive_message(QueueUrl=url, MaxNumberOfMessages=1, WaitTimeSeconds=5, MessageAttributeNames=["All"])).get("Messages", [])
+    finally:
+        for m in (sender, receiver):
+            with contextlib.suppress(Exception):
+                await m.stop()
+        await _real_cleanup([queue], [])
+    assert len(tries) == 1 and len(parked) == 1
+    attributes = parked[0]["MessageAttributes"]
+    assert attributes[PARKED_REASON_ATTRIBUTE]["StringValue"] == "fault"
+    headers = json.loads(attributes[HEADERS_ATTRIBUTE]["StringValue"])
+    assert headers["x-message-id"] == sent_id and json.loads(parked[0]["Body"])["messageId"] == sent_id and headers["x-error-consumer"] == endpoint
 
 
 # -- commands (PT-941), against LocalStack ------------------------------------------------------------------------------

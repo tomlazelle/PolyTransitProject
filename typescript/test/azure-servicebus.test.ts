@@ -585,15 +585,20 @@ emulator("the Azure Service Bus transport: commands against the emulator", () =>
 });
 
 real("the Azure Service Bus transport against a real namespace (gated; docs/live-cloud.md)", () => {
-  it("create-if-missing builds the topic and the subscription with the target rule, events flow, and a second start alters nothing", async () => {
+  // Contract names start "smoke." and application names "smoke-" so the workflow's sweep removes anything a failed run leaves; each test also deletes its entities in `finally`.
+  const names = () => {
     const run = randomUUID().replaceAll("-", "").slice(0, 8);
-    const topic = `polytransit.ts.${[...run].map((c) => String.fromCharCode(97 + Number.parseInt(c, 16))).join("")}`;
-    const app = `tsapp${run}`;
+    return { run, contract: `smoke.${[...run].map((c) => String.fromCharCode(97 + Number.parseInt(c, 16))).join("")}`, app: (n: string) => `smoke-${run}-${n}` };
+  };
+  const opts = { connectionString: REAL!, provisioningMode: TransportProvisioningMode.CreateIfMissing, useManagementApi: true } as AzureServiceBusOptions;
+
+  it("create-if-missing builds the topic and the subscription with the target rule, events flow, and a second start alters nothing", async () => {
+    const { contract: topic, app: name } = names();
+    const app = name("a");
     const got: string[] = [];
-    const opts: Partial<AzureServiceBusOptions> = { connectionString: REAL!, provisioningMode: TransportProvisioningMode.CreateIfMissing, useManagementApi: true };
-    const consumer = new Messaging({ applicationName: app, transport: new AzureServiceBusTransport(app, opts as AzureServiceBusOptions) });
+    const consumer = new Messaging({ applicationName: app, transport: new AzureServiceBusTransport(app, opts) });
     consumer.consumes(`${topic}:1.0`, (ctx) => void got.push(ctx.payload.text), { validate: false });
-    const producer = new Messaging({ applicationName: "tsproducer", transport: new AzureServiceBusTransport("tsproducer", opts as AzureServiceBusOptions) });
+    const producer = new Messaging({ applicationName: name("p"), transport: new AzureServiceBusTransport(name("p"), opts) });
     producer.publishes(`${topic}:1.0`, { validate: false });
     const admin = new ServiceBusAdministrationClient(REAL!);
     try {
@@ -608,21 +613,19 @@ real("the Azure Service Bus transport against a real namespace (gated; docs/live
       await consumer.stop();
       await consumer.start();                          // a second start finds everything and alters nothing
     } finally {
-      await producer.stop();
-      await consumer.stop();
+      await producer.stop().catch(() => {});
+      await consumer.stop().catch(() => {});
       await admin.deleteTopic(topic).catch(() => {});
     }
   }, 180_000);
 
   it("create-if-missing builds the command queue of the receiving endpoint; a sender never creates one", async () => {
-    const run = randomUUID().replaceAll("-", "").slice(0, 8);
-    const contract = `polytransit.ts.${[...run].map((c) => String.fromCharCode(97 + Number.parseInt(c, 16))).join("")}.cmd`;
-    const app = `tsapp${run}`;
+    const { contract, app: name } = names();
+    const app = name("w");
     const got: string[] = [];
-    const opts = { connectionString: REAL!, provisioningMode: TransportProvisioningMode.CreateIfMissing, useManagementApi: true } as AzureServiceBusOptions;
     const worker = new Messaging({ applicationName: app, transport: new AzureServiceBusTransport(app, opts) });
     worker.handles(`${contract}:1.0`, (ctx) => void got.push(ctx.payload.text), { validate: false });
-    const sender = new Messaging({ applicationName: "tsproducer", transport: new AzureServiceBusTransport("tsproducer", opts) });
+    const sender = new Messaging({ applicationName: name("s"), transport: new AzureServiceBusTransport(name("s"), opts) });
     sender.sends(`${contract}:1.0`, { validate: false });
     const admin = new ServiceBusAdministrationClient(REAL!);
     try {
@@ -632,9 +635,40 @@ real("the Azure Service Bus transport against a real namespace (gated; docs/live
       await sender.send(contract, app, { text: "real-command" });
       await until(() => got[0] === "real-command", 60_000);
     } finally {
-      await sender.stop();
-      await worker.stop();
+      await sender.stop().catch(() => {});
+      await worker.stop().catch(() => {});
       await admin.deleteQueue(`${app}/${contract}._command`).catch(() => {});
+    }
+  }, 180_000);
+
+  it("a command whose handler always faults is dead-lettered with its original message id", async () => {
+    const { contract, app: name } = names();
+    const app = name("w"), queue = `${app}/${contract}._command`, ids: string[] = [];
+    const worker = new Messaging({ applicationName: app, transport: new AzureServiceBusTransport(app, opts), maxConsumerAttempts: 1, retryInitialDelayMs: 0, retryJitter: false } as any);
+    worker.handles(`${contract}:1.0`, (ctx) => { ids.push(ctx.messageId); throw new Error("always"); }, { validate: false });
+    const sender = new Messaging({ applicationName: name("s"), transport: new AzureServiceBusTransport(name("s"), opts) });
+    sender.sends(`${contract}:1.0`, { validate: false });
+    const admin = new ServiceBusAdministrationClient(REAL!);
+    const client = new ServiceBusClient(REAL!);
+    try {
+      await worker.start();
+      await sender.start();
+      await sender.send(contract, app, { text: "poison" });
+      await until(() => ids.length >= 1, 60_000);
+      const receiver = client.createReceiver(queue, { subQueueType: "deadLetter", receiveMode: "peekLock", skipParsingBodyAsJson: true });
+      try {
+        const parked = await receiver.receiveMessages(1, { maxWaitTimeInMs: 60_000 });
+        expect(parked).toHaveLength(1);
+        expect(parked[0]!.deadLetterReason).toBe("fault");
+        expect(parked[0]!.messageId).toBe(ids[0]);
+        expect((parked[0]!.applicationProperties as Record<string, string>)["x-message-id"]).toBe(ids[0]);
+        await receiver.completeMessage(parked[0]!);
+      } finally { await receiver.close(); }
+    } finally {
+      await sender.stop().catch(() => {});
+      await worker.stop().catch(() => {});
+      await client.close().catch(() => {});
+      await admin.deleteQueue(queue).catch(() => {});
     }
   }, 180_000);
 });

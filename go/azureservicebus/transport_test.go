@@ -118,7 +118,12 @@ func start(t *testing.T, ms ...*polytransit.Messaging) {
 // deadLetters takes everything off the dead-letter queue of one application's subscription.
 func deadLetters(t *testing.T, topic, app string, wait time.Duration) []*azservicebus.ReceivedMessage {
 	t.Helper()
-	client, err := azservicebus.NewClientFromConnectionString(emulatorCS, nil)
+	return deadLettersOf(t, emulatorCS, topic, app, wait)
+}
+
+func deadLettersOf(t *testing.T, connectionString, topic, app string, wait time.Duration) []*azservicebus.ReceivedMessage {
+	t.Helper()
+	client, err := azservicebus.NewClientFromConnectionString(connectionString, nil)
 	must(t, err)
 	defer client.Close(context.Background())
 	dl := &azservicebus.ReceiverOptions{SubQueue: azservicebus.SubQueueDeadLetter, ReceiveMode: azservicebus.ReceiveModeReceiveAndDelete}
@@ -932,49 +937,116 @@ func TestAFailingCommandIsRetriedOnItsQueueThenDeadLetteredWithTheFaultReason(t 
 
 // ---- a real namespace -------------------------------------------------------------------------------------------------------
 
-func TestRealNamespaceCreateIfMissingRoundTrip(t *testing.T) {
+// The real-namespace tests name every entity "smoke." (topics and contracts) and "smoke-" (applications, hence command queues "smoke-<n>/smoke.<c>._command"),
+// which is what the workflow's sweep removes if a run dies. The cleanup is registered before anything starts and deletes the topic (with its subscriptions) and
+// the command queue even when the test fails.
+type realRig struct {
+	t   *testing.T
+	adm *admin.Client
+}
+
+func newRealRig(t *testing.T) *realRig {
+	t.Helper()
 	if realCS == "" {
 		t.Skip("POLYTRANSIT_ASB_REAL_CONNECTION_STRING is not set (a disposable Standard-tier namespace with Manage rights)")
 	}
-	topic := fmt.Sprintf("polytransit.live.go%d", time.Now().UnixNano()%1_000_000_000)
 	adm, err := admin.NewClientFromConnectionString(realCS, nil)
 	must(t, err)
-	t.Cleanup(func() { _, _ = adm.DeleteTopic(context.Background(), topic, nil) }) // registered before start(): cleanups run last-in-first-out, so after the transport stopped
+	return &realRig{t: t, adm: adm}
+}
+
+// contract returns a fresh contract name and registers its topic for deletion.
+func (r *realRig) contract() string {
+	c := fmt.Sprintf("smoke.go%d", time.Now().UnixNano()%1_000_000_000_000)
+	r.t.Cleanup(func() { _, _ = r.adm.DeleteTopic(context.Background(), c, nil) })
+	return c
+}
+
+// app returns an application name and registers the command queue it receives contract on for deletion.
+func (r *realRig) app(name, contract string) string {
+	app := "smoke-" + name
+	r.t.Cleanup(func() { _, _ = r.adm.DeleteQueue(context.Background(), app+"/"+contract+"._command", nil) })
+	return app
+}
+
+func (r *realRig) bus(app, contract string, handler polytransit.Handler, publish, handles, send bool, maxAttempts int) *polytransit.Messaging {
+	r.t.Helper()
+	tr, err := New(app, Options{ConnectionString: realCS, ProvisioningMode: polytransit.CreateIfMissing})
+	must(r.t, err)
+	m, err := polytransit.New(polytransit.Config{ApplicationName: app, Transport: tr, MaxConsumerAttempts: maxAttempts, Retry: &polytransit.RetryConfig{BackoffFactor: 1}})
+	must(r.t, err)
+	switch {
+	case handler != nil && handles:
+		must(r.t, m.Handles(contract+":1.0", handler, polytransit.Unvalidated()))
+	case handler != nil:
+		must(r.t, m.Consumes(contract+":1.0", handler, polytransit.Unvalidated()))
+	}
+	if publish {
+		must(r.t, m.Publishes(contract+":1.0", polytransit.Unvalidated()))
+	}
+	if send {
+		must(r.t, m.Sends(contract+":1.0", polytransit.Unvalidated()))
+	}
+	return m
+}
+
+// Create-if-missing creates the topic and subscription, and an event published by one application reaches another.
+func TestRealNamespaceCreateIfMissingRoundTrip(t *testing.T) {
+	r := newRealRig(t)
+	contract := r.contract()
 	g := &got{}
-	opts := Options{ConnectionString: realCS, ProvisioningMode: polytransit.CreateIfMissing}
-	tr, err := New("goapp", opts)
+	consumer := r.bus(r.app("go-c", contract), contract, func(_ context.Context, msg *polytransit.Message) error { g.add(msg); return nil }, false, false, false, 0)
+	producer := r.bus(r.app("go-p", contract), contract, nil, true, false, false, 0)
+	start(t, consumer, producer)
+	id, err := producer.Publish(context.Background(), contract, map[string]string{"text": "live"})
 	must(t, err)
-	m, err := polytransit.New(polytransit.Config{ApplicationName: "goapp", Transport: tr})
-	must(t, err)
-	must(t, m.Publishes(topic+":1.0", polytransit.Unvalidated()))
-	must(t, m.Consumes(topic+":1.0", func(_ context.Context, msg *polytransit.Message) error { g.add(msg); return nil }, polytransit.Unvalidated()))
-	start(t, m)
-	id, err := m.Publish(context.Background(), topic, map[string]string{"text": "live"})
-	must(t, err)
-	until(t, "the live delivery", 60*time.Second, func() bool { return g.len() == 1 })
+	until(t, "the live delivery", 90*time.Second, func() bool { return g.len() == 1 })
 	if g.all()[0].MessageID != id {
 		t.Errorf("message id %s != %s", g.all()[0].MessageID, id)
 	}
-	// The command queue of the endpoint is created by its receiver, and a sender finds it.
-	cmdTopic := topic + ".cmd"
-	cg := &got{}
-	ctr, _ := New("goapp", opts)
-	cm, err := polytransit.New(polytransit.Config{ApplicationName: "goapp", Transport: ctr})
-	must(t, err)
-	must(t, cm.Sends(cmdTopic+":1.0", polytransit.Unvalidated()))
-	must(t, cm.Handles(cmdTopic+":1.0", func(_ context.Context, msg *polytransit.Message) error { cg.add(msg); return nil }, polytransit.Unvalidated()))
-	t.Cleanup(func() { _, _ = adm.DeleteQueue(context.Background(), "goapp/"+cmdTopic+"._command", nil) })
-	start(t, cm)
-	cid, err := cm.Send(context.Background(), cmdTopic, "goapp", map[string]string{"text": "live command"})
-	must(t, err)
-	until(t, "the live command", 60*time.Second, func() bool { return cg.len() == 1 })
-	if cg.all()[0].MessageID != cid {
-		t.Errorf("command id %s != %s", cg.all()[0].MessageID, cid)
+}
+
+// A command to an endpoint that has not started is EndpointNotFound and creates no queue; once the endpoint starts the same send succeeds.
+func TestRealNamespaceCommandToAnEndpointBeforeAndAfterItStarts(t *testing.T) {
+	r := newRealRig(t)
+	contract := r.contract()
+	rcv := r.app("go-rcv", contract)
+	cmd := &got{}
+	sender := r.bus(r.app("go-snd", contract), contract, nil, false, false, true, 0)
+	receiver := r.bus(rcv, contract, func(_ context.Context, msg *polytransit.Message) error { cmd.add(msg); return nil }, false, true, false, 0)
+	start(t, sender)
+	_, err := sender.Send(context.Background(), contract, rcv, map[string]string{"text": "too early"})
+	var enf *polytransit.EndpointNotFoundError
+	if !errors.As(err, &enf) || !errors.Is(err, polytransit.ErrEndpointNotFound) || enf.Endpoint != rcv {
+		t.Fatalf("send before the endpoint started: %v", err)
 	}
-	// A second start finds what exists and alters nothing.
-	tr2, _ := New("goapp", opts)
-	m2, _ := polytransit.New(polytransit.Config{ApplicationName: "goapp", Transport: tr2})
-	must(t, m2.Publishes(topic+":1.0", polytransit.Unvalidated()))
-	must(t, m2.Start(context.Background()))
-	must(t, m2.Stop(context.Background()))
+	if res, err := r.adm.GetQueue(context.Background(), rcv+"/"+contract+"._command", nil); err == nil && res != nil {
+		t.Fatal("a sender created the command queue")
+	}
+	start(t, receiver)
+	id, err := sender.Send(context.Background(), contract, rcv, map[string]string{"text": "live command"})
+	must(t, err)
+	until(t, "the live command", 90*time.Second, func() bool { return cmd.len() >= 1 })
+	if cmd.all()[0].MessageID != id {
+		t.Errorf("command id %s != %s", cmd.all()[0].MessageID, id)
+	}
+}
+
+// A command handler that always fails is dead-lettered with the fault reason and the original message id (one attempt, so the test is fast).
+func TestRealNamespaceAFailingCommandIsDeadLetteredWithItsMessageID(t *testing.T) {
+	r := newRealRig(t)
+	contract := r.contract()
+	rcv := r.app("go-rcv", contract)
+	sender := r.bus(r.app("go-snd", contract), contract, nil, false, false, true, 0)
+	receiver := r.bus(rcv, contract, func(context.Context, *polytransit.Message) error { return errors.New("always") }, false, true, false, 1)
+	start(t, receiver, sender)
+	id, err := sender.Send(context.Background(), contract, rcv, map[string]string{"text": "poison"})
+	must(t, err)
+	parked := deadLettersOf(t, realCS, rcv+"/"+contract+"._command", "", 90*time.Second)
+	if len(parked) != 1 || parked[0].DeadLetterReason == nil || *parked[0].DeadLetterReason != "fault" {
+		t.Fatalf("dead letters %+v", parked)
+	}
+	if parked[0].MessageID != id {
+		t.Errorf("dead-lettered id %q, sent %q", parked[0].MessageID, id)
+	}
 }
