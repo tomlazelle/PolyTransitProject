@@ -271,11 +271,13 @@ jobs:
       POLYTRANSIT_AWS_REAL: "1"
       AWS_REGION: ${{ vars.AWS_REGION }}
     steps:
-      - name: Check the connection string
+      - name: Check the role
         id: gate
+        env:
+          ROLE: ${{ vars.POLYTRANSIT_AWS_ROLE_ARN }}
         run: |
-          if [ -z "$POLYTRANSIT_ASB_CONNECTION_STRING" ]; then
-            echo "::warning title=Azure not configured::Add the secret POLYTRANSIT_ASB_CONNECTION_STRING to the live-cloud environment (docs/live-cloud.md). Nothing ran."
+          if [ -z "$ROLE" ]; then
+            echo "::warning title=AWS not configured::Add the variable POLYTRANSIT_AWS_ROLE_ARN (and AWS_REGION) to the live-cloud environment (docs/live-cloud.md). Nothing ran."
             echo "configured=false" >> "$GITHUB_OUTPUT"
           else
             echo "configured=true" >> "$GITHUB_OUTPUT"
@@ -338,11 +340,13 @@ jobs:
       POLYTRANSIT_AWS_REAL: "1"
       AWS_REGION: ${{ vars.AWS_REGION }}
     steps:
-      - name: Check the connection string
+      - name: Check the role
         id: gate
+        env:
+          ROLE: ${{ vars.POLYTRANSIT_AWS_ROLE_ARN }}
         run: |
-          if [ -z "$POLYTRANSIT_ASB_CONNECTION_STRING" ]; then
-            echo "::warning title=Azure not configured::Add the secret POLYTRANSIT_ASB_CONNECTION_STRING to the live-cloud environment (docs/live-cloud.md). Nothing ran."
+          if [ -z "$ROLE" ]; then
+            echo "::warning title=AWS not configured::Add the variable POLYTRANSIT_AWS_ROLE_ARN (and AWS_REGION) to the live-cloud environment (docs/live-cloud.md). Nothing ran."
             echo "configured=false" >> "$GITHUB_OUTPUT"
           else
             echo "configured=true" >> "$GITHUB_OUTPUT"
@@ -401,11 +405,13 @@ jobs:
       POLYTRANSIT_AWS_REAL: "1"
       AWS_REGION: ${{ vars.AWS_REGION }}
     steps:
-      - name: Check the connection string
+      - name: Check the role
         id: gate
+        env:
+          ROLE: ${{ vars.POLYTRANSIT_AWS_ROLE_ARN }}
         run: |
-          if [ -z "$POLYTRANSIT_ASB_CONNECTION_STRING" ]; then
-            echo "::warning title=Azure not configured::Add the secret POLYTRANSIT_ASB_CONNECTION_STRING to the live-cloud environment (docs/live-cloud.md). Nothing ran."
+          if [ -z "$ROLE" ]; then
+            echo "::warning title=AWS not configured::Add the variable POLYTRANSIT_AWS_ROLE_ARN (and AWS_REGION) to the live-cloud environment (docs/live-cloud.md). Nothing ran."
             echo "configured=false" >> "$GITHUB_OUTPUT"
           else
             echo "configured=true" >> "$GITHUB_OUTPUT"
@@ -464,11 +470,13 @@ jobs:
       POLYTRANSIT_AWS_REAL: "1"
       AWS_REGION: ${{ vars.AWS_REGION }}
     steps:
-      - name: Check the connection string
+      - name: Check the role
         id: gate
+        env:
+          ROLE: ${{ vars.POLYTRANSIT_AWS_ROLE_ARN }}
         run: |
-          if [ -z "$POLYTRANSIT_ASB_CONNECTION_STRING" ]; then
-            echo "::warning title=Azure not configured::Add the secret POLYTRANSIT_ASB_CONNECTION_STRING to the live-cloud environment (docs/live-cloud.md). Nothing ran."
+          if [ -z "$ROLE" ]; then
+            echo "::warning title=AWS not configured::Add the variable POLYTRANSIT_AWS_ROLE_ARN (and AWS_REGION) to the live-cloud environment (docs/live-cloud.md). Nothing ran."
             echo "configured=false" >> "$GITHUB_OUTPUT"
           else
             echo "configured=true" >> "$GITHUB_OUTPUT"
