@@ -383,7 +383,7 @@ jobs:
           done
           echo "::error title=brokers::they did not become ready"; docker logs localstack; docker logs rabbitmq; exit 1
       - name: Build the interop CLIs
-        run: interop/outbox/build.sh
+        run: bash interop/outbox/build.sh
       - name: Every writer x every dispatcher over RabbitMQ
         env:
           POLYTRANSIT_AMQP_URL: amqp://guest:guest@localhost:5672/

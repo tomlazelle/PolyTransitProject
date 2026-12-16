@@ -619,7 +619,7 @@ jobs:
           cache-dependency-path: interop/outbox/go/go.sum
       - name: Build the interop CLIs
         if: steps.gate.outputs.configured == 'true'
-        run: interop/outbox/build.sh
+        run: bash interop/outbox/build.sh
       - name: Every writer x every dispatcher over Azure Service Bus
         id: test
         if: steps.gate.outputs.configured == 'true'
@@ -705,7 +705,7 @@ jobs:
           cache-dependency-path: interop/outbox/go/go.sum
       - name: Build the interop CLIs
         if: steps.gate.outputs.configured == 'true'
-        run: interop/outbox/build.sh
+        run: bash interop/outbox/build.sh
       - name: Every writer x every dispatcher over AWS SNS/SQS
         id: test
         if: steps.gate.outputs.configured == 'true'
