@@ -18,7 +18,11 @@ account="$(aws sts get-caller-identity --query Account --output text)"
 gh api "repos/$repo/environments/live-cloud" --jq .name >/dev/null || { echo "The GitHub environment live-cloud does not exist in $repo: create it first (docs/live-cloud.md, Opting in)." >&2; exit 1; }
 role="polytransit-live-smoke"
 provider="arn:aws:iam::$account:oidc-provider/token.actions.githubusercontent.com"
-echo "Account $account, region $region, role $role, repository $repo"
+# The "sub" claim GitHub puts in the token. Repositories can use immutable identifiers (repo:<owner>@<id>/<name>@<id>) instead of repo:<owner>/<name>;
+# ask the repository which prefix it uses, or the role would trust a subject that never arrives (AssumeRoleWithWebIdentity: Not authorized).
+subject_prefix="$(gh api "repos/$repo/actions/oidc/customization/sub" --jq .sub_claim_prefix 2>/dev/null || true)"
+subject_prefix="${subject_prefix:-repo:$repo}"
+echo "Account $account, region $region, role $role, repository $repo, token subject $subject_prefix:environment:live-cloud"
 
 if ! aws iam get-open-id-connect-provider --open-id-connect-provider-arn "$provider" >/dev/null 2>&1; then
   aws iam create-open-id-connect-provider --url https://token.actions.githubusercontent.com --client-id-list sts.amazonaws.com \
@@ -27,7 +31,7 @@ fi
 
 trust="$(cat <<JSON
 {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Federated":"$provider"},"Action":"sts:AssumeRoleWithWebIdentity",
- "Condition":{"StringEquals":{"token.actions.githubusercontent.com:aud":"sts.amazonaws.com","token.actions.githubusercontent.com:sub":"repo:$repo:environment:live-cloud"}}}]}
+ "Condition":{"StringEquals":{"token.actions.githubusercontent.com:aud":"sts.amazonaws.com","token.actions.githubusercontent.com:sub":"$subject_prefix:environment:live-cloud"}}}]}
 JSON
 )"
 if aws iam get-role --role-name "$role" >/dev/null 2>&1; then

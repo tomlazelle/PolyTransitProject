@@ -46,7 +46,7 @@ Not covered live, by decision: retry/redrive timing (minutes of real waiting for
 
 1. Create the GitHub environment **`live-cloud`**. Add **required reviewers**, so every run waits for a human, and restrict deployment branches to `main`.
 2. **Azure**: a dedicated, disposable **Standard-tier** namespace (topics need Standard). Add the secret `POLYTRANSIT_ASB_CONNECTION_STRING` to the environment, using a policy with Manage rights **on that namespace only**.
-3. **AWS**: a dedicated, disposable account (or at least one with nothing else in it). Create an IAM role trusted by GitHub's OIDC provider for `repo:<owner>/<repo>:environment:live-cloud`,
+3. **AWS**: a dedicated, disposable account (or at least one with nothing else in it). Create an IAM role trusted by GitHub's OIDC provider for the token subject `<prefix>:environment:live-cloud`, where the prefix is `repo:<owner>/<repo>` or, if the repository uses immutable identifiers, the value of `gh api repos/<owner>/<repo>/actions/oidc/customization/sub --jq .sub_claim_prefix` (`aws-up.sh` asks for it),
    attach the policy below, and add the environment variables `POLYTRANSIT_AWS_ROLE_ARN` and `AWS_REGION`. No long-lived AWS keys are stored anywhere.
 4. Run **Actions → Live cloud smoke → Run workflow** (choose Azure, AWS or both, and which SDKs: `dotnet,python,typescript,go`). Every job waits for the `live-cloud` environment's reviewer; they can all be approved at once. For a weekly run, also set the repository variable `POLYTRANSIT_LIVE_CLOUD_SCHEDULED=true`.
 
