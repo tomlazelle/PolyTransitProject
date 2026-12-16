@@ -178,8 +178,8 @@ Invalid settings raise `ValueError` when the transport is constructed, before an
 * Commands (emulator): competing workers with every command handled once, a command waiting for a worker that starts later, the .NET queue name and properties read and written, a command to a missing endpoint (unroutable, never created, event subscribers of the same contract name see nothing), a handler whose queue is missing, inbox duplicate suppression, retry then dead-letter.
 * `python/tests/test_azure_servicebus_reliability.py` (PT-932, emulator; the outbox tests also need PostgreSQL): every disposition driven through the transport, lock renewal and loss, the broker's delivery limit, counters, duplicates with the inbox, replay identity and the outbox through the adapter.
 * `test_real_namespace_*`: `CREATE_IF_MISSING` against a disposable Standard-tier namespace (`POLYTRANSIT_ASB_REAL_CONNECTION_STRING`, Manage rights): creates the topic and subscription with the target rule,
-  events flow, a second start alters nothing, the topic is deleted. Opt-in only ([live cloud](live-cloud.md)); **no real-cloud run is recorded yet**, so the feature matrix keeps Azure
-  emulator-verified.
+  events flow, a second start alters nothing, the topic is deleted, plus a command (unroutable before the receiver starts, handled after) and fault parking. Opt-in only ([live cloud](live-cloud.md)); a real-namespace run passed on 2026-12-16
+  ([run](https://github.com/tomlazelle/PolyTransitProject/actions/runs/49862018507)), recorded in the feature matrix for events and commands.
 * Cross-language: the .NET adapter's behaviour is covered by its own emulator suite; here a message written exactly as the .NET transport writes one is consumed by Python and a Python message is
   read back with the properties .NET reads. A live Python-to-.NET run over the emulator is not part of CI.
 

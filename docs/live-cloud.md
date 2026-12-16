@@ -79,7 +79,7 @@ Each job writes a summary (result, finish time in UTC, commit) to the run page a
 A final `summary` job lists every job's outcome: **only `passed (evidence)` means the tests ran against that cloud and succeeded.** A job whose credentials are absent skips its tests with a warning and reports `nothing ran (not configured)`; a job that was not selected reports `not selected`. A test job also fails if any live test was skipped, because a skipped test passes silently. A manual run in which no job passed is failed on purpose (the weekly schedule without the opt-in variable, a branch run or every job unconfigured only warns). So cite a run only for the jobs that show `passed (evidence)`, with the run URL and date.
 There is deliberately no status badge: a skipped run would look green.
 
-The tests have **not yet been run against real accounts** by the project maintainers; until a run with `success` exists, treat the cloud transports as emulator-verified only.
+**Recorded runs.** Azure Service Bus: all four SDKs passed in [run 49862018507](https://github.com/tomlazelle/PolyTransitProject/actions/runs/49862018507) on 2026-12-16 (commit `b7a8ffdda96c6b798d725b2648165f82157ea9da`; events, commands, fault parking, and in .NET the outbox message-id identity), recorded as `real_cloud: passed` for events and commands (and the outbox for .NET) in the feature matrix. **AWS SNS/SQS: no real run yet**, so AWS stays emulator-verified (LocalStack) only. Anything not named above, such as retry and redrive timing, is not covered by a real run.
 
 ## Running manually
 
