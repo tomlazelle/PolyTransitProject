@@ -30,7 +30,11 @@ Real-cloud evidence: rabbitmq: **not-applicable**; azure-service-bus: **passed**
 
 - azure-service-bus: [2026-12-16](https://github.com/tomlazelle/PolyTransitProject/actions/runs/49862018507), commit `b7a8ffdda96c6b798d725b2648165f82157ea9da`, exercised: pubsub, commands, outbox.
 
+- azure-service-bus: [2026-12-16](https://github.com/tomlazelle/PolyTransitProject/actions/runs/49916154018), commit `ede557e7606dfe60905393f392f1a4401fc89da5`, exercised: pubsub, commands, inbox, outbox.
+
 - aws-sns-sqs: [2026-12-16](https://github.com/tomlazelle/PolyTransitProject/actions/runs/49904207601), commit `ce6558393ed2e0b714ca13b1e81528378b4870a8`, exercised: pubsub, commands, outbox.
+
+- aws-sns-sqs: [2026-12-16](https://github.com/tomlazelle/PolyTransitProject/actions/runs/49916154018), commit `ede557e7606dfe60905393f392f1a4401fc89da5`, exercised: pubsub, commands, inbox, outbox.
 
 ## python
 
@@ -52,7 +56,11 @@ Real-cloud evidence: rabbitmq: **not-applicable**; azure-service-bus: **passed**
 
 - azure-service-bus: [2026-12-16](https://github.com/tomlazelle/PolyTransitProject/actions/runs/49862018507), commit `b7a8ffdda96c6b798d725b2648165f82157ea9da`, exercised: pubsub, commands.
 
+- azure-service-bus: [2026-12-16](https://github.com/tomlazelle/PolyTransitProject/actions/runs/49916154018), commit `ede557e7606dfe60905393f392f1a4401fc89da5`, exercised: pubsub, commands, inbox, outbox.
+
 - aws-sns-sqs: [2026-12-16](https://github.com/tomlazelle/PolyTransitProject/actions/runs/49904207601), commit `ce6558393ed2e0b714ca13b1e81528378b4870a8`, exercised: pubsub, commands.
+
+- aws-sns-sqs: [2026-12-16](https://github.com/tomlazelle/PolyTransitProject/actions/runs/49916154018), commit `ede557e7606dfe60905393f392f1a4401fc89da5`, exercised: pubsub, commands, inbox, outbox.
 
 ## typescript
 
@@ -74,7 +82,11 @@ Real-cloud evidence: rabbitmq: **not-applicable**; azure-service-bus: **passed**
 
 - azure-service-bus: [2026-12-16](https://github.com/tomlazelle/PolyTransitProject/actions/runs/49862018507), commit `b7a8ffdda96c6b798d725b2648165f82157ea9da`, exercised: pubsub, commands.
 
+- azure-service-bus: [2026-12-16](https://github.com/tomlazelle/PolyTransitProject/actions/runs/49916154018), commit `ede557e7606dfe60905393f392f1a4401fc89da5`, exercised: pubsub, commands, inbox, outbox.
+
 - aws-sns-sqs: [2026-12-16](https://github.com/tomlazelle/PolyTransitProject/actions/runs/49904207601), commit `ce6558393ed2e0b714ca13b1e81528378b4870a8`, exercised: pubsub, commands.
+
+- aws-sns-sqs: [2026-12-16](https://github.com/tomlazelle/PolyTransitProject/actions/runs/49916154018), commit `ede557e7606dfe60905393f392f1a4401fc89da5`, exercised: pubsub, commands, inbox, outbox.
 
 ## go
 
@@ -96,13 +108,17 @@ Real-cloud evidence: rabbitmq: **not-applicable**; azure-service-bus: **passed**
 
 - azure-service-bus: [2026-12-16](https://github.com/tomlazelle/PolyTransitProject/actions/runs/49862018507), commit `b7a8ffdda96c6b798d725b2648165f82157ea9da`, exercised: pubsub, commands.
 
+- azure-service-bus: [2026-12-16](https://github.com/tomlazelle/PolyTransitProject/actions/runs/49916154018), commit `ede557e7606dfe60905393f392f1a4401fc89da5`, exercised: pubsub, commands, inbox, outbox.
+
 - aws-sns-sqs: [2026-12-16](https://github.com/tomlazelle/PolyTransitProject/actions/runs/49904207601), commit `ce6558393ed2e0b714ca13b1e81528378b4870a8`, exercised: pubsub, commands.
+
+- aws-sns-sqs: [2026-12-16](https://github.com/tomlazelle/PolyTransitProject/actions/runs/49916154018), commit `ede557e7606dfe60905393f392f1a4401fc89da5`, exercised: pubsub, commands, inbox, outbox.
 
 ## Evidence and limitations
 
 ### Evidence cloud-gaps
 
-Go has an Azure Service Bus adapter for events, commands and the outbox (PT-936, PT-937, PT-938, its own module) and an AWS SNS/SQS adapter for events, commands and the outbox (PT-946, PT-947, PT-948, its own module), TypeScript has an Azure Service Bus adapter for events, commands and the outbox, and an AWS SNS/SQS adapter for events, commands and the outbox, and Python's AWS adapter carries events and commands with the outbox. Protocol interoperability and a pluggable transport interface do not provide native cloud SDK parity. A real Azure Service Bus namespace (run 49862018507) and a real AWS account (run 49904207601) passed the live smoke tests for all four SDKs on 2026-12-16 (events and commands, plus the outbox message-id identity in .NET). No real-cloud run of the other features, such as retry and redrive timing, is recorded.
+Go has an Azure Service Bus adapter for events, commands and the outbox (PT-936, PT-937, PT-938, its own module) and an AWS SNS/SQS adapter for events, commands and the outbox (PT-946, PT-947, PT-948, its own module), TypeScript has an Azure Service Bus adapter for events, commands and the outbox, and an AWS SNS/SQS adapter for events, commands and the outbox, and Python's AWS adapter carries events and commands with the outbox. Protocol interoperability and a pluggable transport interface do not provide native cloud SDK parity. A real Azure Service Bus namespace (run 49862018507) and a real AWS account (run 49904207601) passed the live smoke tests for all four SDKs on 2026-12-16 (events and commands, plus the outbox message-id identity in .NET); a second run on both clouds (49916154018) also covered retry, poison/redrive, inbox duplicates and outbox redelivery for all four SDKs. The standalone .NET outbox worker against the Go adapters' rows has no real-cloud run.
 
 Sources: [docs/transports.md](../docs/transports.md), [docs/live-cloud.md](../docs/live-cloud.md).
 
