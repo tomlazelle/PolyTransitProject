@@ -38,12 +38,21 @@ JS
 node check.mjs
 cat > types.ts <<'TS'
 import { Messaging, ContractIdentity, type MessagingOptions } from "polytransit";
+import * as admin from "polytransit/admin";
+import * as inbox from "polytransit/inbox";
+import * as outbox from "polytransit/outbox";
 const id = new ContractIdentity("orders.order-submitted", "1.0");
 const options: Partial<MessagingOptions> = {};
-void Messaging; void id; void options;
+void Messaging; void id; void options; void admin; void inbox; void outbox;
 TS
 npx --no-install tsc --noEmit --strict --module nodenext --moduleResolution nodenext --target es2022 --skipLibCheck types.ts
 echo "typescript declarations ok"
+# A published type surface must not depend on an optional peer (#331): no declaration imports @opentelemetry, and a consumer without the peer type-checks
+# under --strict WITHOUT skipLibCheck.
+[ -f node_modules/polytransit/dist/index.d.ts ] || { echo "::error::the package has no dist/index.d.ts"; exit 1; }
+if grep -rEn "(from|import\()\s*[\"']@opentelemetry" node_modules/polytransit/dist --include='*.d.ts'; then echo "::error::a declaration file imports the optional peer @opentelemetry/api"; exit 1; fi
+npx --no-install tsc --noEmit --strict --module nodenext --moduleResolution nodenext --target es2022 --types node types.ts
+echo "typescript declarations ok without skipLibCheck"
 
 # Optional adapters (PT-933): importing the package loads no Azure SDK, the subpath fails naming the missing peer, and with the peer installed it works and declares what it supports.
 cat > isolation.mjs <<'JS'

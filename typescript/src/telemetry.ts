@@ -8,7 +8,21 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 
 type Api = typeof import("@opentelemetry/api");
-type Span = import("@opentelemetry/api").Span;
+// The real OpenTelemetry span, used only inside private functions so it never reaches the emitted declarations.
+type OtelSpan = import("@opentelemetry/api").Span;
+
+/**
+ * The few Span methods used here, declared locally so the emitted declarations never import `@opentelemetry/api` (an optional peer). The real
+ * OpenTelemetry `Span` is assignable to it.
+ */
+interface Span {
+  setAttribute(key: string, value: string | number): unknown;
+  setStatus(status: { code: number }): unknown;
+  updateName(name: string): unknown;
+  end(): void;
+}
+// Compile-time guard: the real OpenTelemetry span must stay assignable to the local one, so drift in the peer's types fails the build.
+void ((s: OtelSpan): Span => s);
 type Context = import("@opentelemetry/api").Context;
 
 // `@opentelemetry/api` is an optional peer dependency.
@@ -109,7 +123,7 @@ async function inSpan<T>(
   name: string, kind: import("@opentelemetry/api").SpanKind, parent: Context | undefined, fn: (span: Span | undefined) => Promise<T>,
   init?: (span: Span) => void,
 ): Promise<T> {
-  let span: Span | undefined;
+  let span: OtelSpan | undefined;
   let ctx: Context | undefined;
   try {
     const base = parent ?? api!.context.active();
