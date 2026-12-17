@@ -26,3 +26,11 @@ version is immutable: changing an existing version file makes the registry refus
 `bash examples/first-use/check.sh` starts a separate copy of the fixture (its own project name and ports, so it never touches yours), proves it is healthy and
 seeded, and tears it down. `tools/tests/test_first_use_fixture.py` keeps `contracts/orders/order-submitted/1.0.json` identical to the repository contract and the
 default image tag equal to the current release version.
+
+## Samples
+
+Each sample uses only the **published** packages (no project references, no repository sources), so it also runs from a copy that keeps this layout: `compose.yaml`, `contracts/` and the sample folder side by side.
+
+| Sample | Run | Shows |
+| --- | --- | --- |
+| [`dotnet/`](dotnet/) | `bash examples/first-use/dotnet/run.sh` (Docker, bash and the .NET 10 SDK) | A validated publish (the broker's confirmation), the consumer processing it (a separate line), and a payload that breaks the contract refused before it is sent. `run.sh` starts its own copy of the fixture on free ports, asserts the three lines and tears it down. |
