@@ -27,6 +27,19 @@ Each NuGet package carries its own `README.md` (in its project folder, packed th
 
 The ecosystems publish independently, so a failure in one leaves the others published. All four publish jobs are safe to run again for the same version (NuGet `--skip-duplicate`, PyPI `skip-existing`, npm checks the registry first, Go skips tags that exist), so after a workflow defect fix the workflow and repeat the release for the ecosystems that did not publish. A skipped version is never overwritten: if the content of a published version was wrong, fix forward with the next version. The first release (`v0.1.0-alpha.1`) hit two defects only a real release shows: `dotnet pack --no-build` failed on the Admin tool, and npm trusted publishing needs npm 11.5.1 or newer (Node 22 ships npm 10).
 
+## Public-feed smoke (local only)
+
+`packaging/verify-*.sh` test locally built artifacts. The public-feed smoke checks what the registries actually serve for one pinned release, from clean directories outside the repository. It is **local only and never part of CI**: it installs published artifacts and can take many minutes.
+
+```sh
+bash tools/public-smoke/run.sh 0.1.0-alpha.2            # every check
+bash tools/public-smoke/run.sh 0.1.0-alpha.2 published  # only the named checks
+```
+
+Prerequisites for the full set (as the per-ecosystem checks land): Docker, .NET 10, Node, Python and Go. The version must be exact (`latest` and ranges are refused); the runner spells it for each ecosystem (`0.1.0-alpha.2` is PyPI `0.1.0a2` and Go `v0.1.0-alpha.2`). A report is written to `public-smoke-reports/<version>/report.md` and `report.json` (shape in `tools/public_smoke/report.schema.json`): ecosystem, check, package, exact version, package URL, digest when the registry gives one, commands, outcome and a log path under `logs/`. A missing or unserved artifact is a failure that names the registry URL, and a check that crashes counts as a failure.
+
+The `published` check confirms that all 19 NuGet packages (derived from the `IsPackable` projects, so it cannot drift), the npm and PyPI packages, the three Go module tags and the Docker image tag are served for the version. Add a check by dropping a module with `NAME` and `run(ctx)` into `tools/public_smoke/checks/` and listing it in `CHECKS` in `tools/public_smoke/run.py`. Its unit tests run in CI without network (`tools/tests/test_public_smoke.py`).
+
 ## Package verification (`packaging/`)
 
 CI's `packages` job (every pull request and push to `main`) runs these; run them locally the same way. Each one installs the *packed* artifact into an empty consumer, so a missing file, a missing

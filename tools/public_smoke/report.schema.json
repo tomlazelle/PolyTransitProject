@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "PolyTransit public-feed smoke report",
+  "type": "object",
+  "required": ["schema", "release", "generated", "repository", "overall", "versions", "results"],
+  "properties": {
+    "schema": { "const": 1 },
+    "release": { "type": "string" },
+    "generated": { "type": "string", "format": "date-time" },
+    "repository": { "type": "string" },
+    "overall": { "enum": ["pass", "fail"] },
+    "versions": { "type": "object", "required": ["semver", "pypi", "go"] },
+    "results": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["ecosystem", "check", "package", "version", "outcome", "url", "digest", "commands", "detail", "log"],
+        "properties": {
+          "ecosystem": { "type": "string" },
+          "check": { "type": "string" },
+          "package": { "type": "string" },
+          "version": { "type": "string" },
+          "outcome": { "enum": ["pass", "fail"] },
+          "url": { "type": "string" },
+          "digest": { "type": "string" },
+          "commands": { "type": "array", "items": { "type": "string" } },
+          "detail": { "type": "string" },
+          "log": { "type": "string" }
+        }
+      }
+    }
+  }
+}
