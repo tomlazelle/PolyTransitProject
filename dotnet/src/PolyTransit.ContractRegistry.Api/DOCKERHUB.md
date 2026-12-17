@@ -1,6 +1,6 @@
 # PolyTransit Contract Registry
 
-The Contract Registry is the service that stores the JSON Schema **contracts** every [PolyTransit](https://github.com/tomlazelle/PolyTransitProject) application validates its messages against. PolyTransit is a language-neutral messaging SDK over RabbitMQ for .NET, Python, TypeScript and Go, with optional Azure Service Bus and AWS SNS/SQS adapters.
+The Contract Registry is the service that stores the JSON Schema **contracts** every [PolyTransit](https://github.com/tomlazelle/PolyTransitProject) application validates its messages against. PolyTransit is a language-neutral, contract-first messaging SDK for .NET, Python, TypeScript and Go: RabbitMQ, with optional Azure Service Bus and AWS SNS/SQS transports.
 
 > **Pre-release.** PolyTransit is at version 0.1 (alpha); the interfaces can still change before 1.0.
 
