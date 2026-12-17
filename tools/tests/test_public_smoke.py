@@ -193,3 +193,12 @@ class NpmCheckTests(unittest.TestCase):
         self.assertEqual(npm.check_provenance(make(good), "0.1.0-alpha.2").outcome, "pass")
         self.assertEqual(npm.check_provenance(make(none), "0.1.0-alpha.2").outcome, "fail")
         self.assertEqual(npm.check_provenance(make({}), "0.1.0-alpha.2").outcome, "fail")
+
+
+class PyPICheckTests(unittest.TestCase):
+    def test_the_probe_output_is_parsed_into_loaded_modules_and_hints(self):
+        from tools.public_smoke.checks import pypi
+        loaded, hints = pypi.parse_probe("LOADED ['azure']\nHINT polytransit.azure_servicebus True\nNOERROR polytransit.aws_sns_sqs\n")
+        self.assertEqual(loaded, ["azure"])
+        self.assertEqual(hints, {"polytransit.azure_servicebus": True, "polytransit.aws_sns_sqs": False})
+        self.assertEqual(pypi.parse_probe("LOADED []\n")[0], [])
