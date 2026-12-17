@@ -19,7 +19,7 @@ The diagram is drawn in draw.io: the editable source is [`what-is-polytransit.dr
   runs. An invalid inbound message is parked in `<queue>._invalid` with the reason attached.
 - **Honest delivery semantics.** Publishing is at-least-once, never exactly-once. A publish that is not confirmed is reported as
   *not sent*, *rejected* or *outcome unknown*, never as success. See [Delivery guarantees](/guide/delivery-guarantees).
-- **No per-message registry call.** Services read contracts from the registry once at startup and validate locally.
+- **No per-message registry call.** Services read contracts from the registry once at startup and validate locally. The registry is a service you run alongside your broker, not part of an SDK package: see [what you also need to run](/getting-started/installation#what-you-also-need-to-run).
 
 ## Who it is for
 

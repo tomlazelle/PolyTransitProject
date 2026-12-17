@@ -30,6 +30,19 @@ go get github.com/tomlazelle/PolyTransitProject/go
 
 :::
 
+## What you also need to run
+
+An SDK package is only one half. PolyTransit needs these running next to your services:
+
+| Component | Required? | Why |
+| --- | --- | --- |
+| A broker (RabbitMQ, or Azure Service Bus or AWS SNS/SQS on the transports that support them) | Yes | it carries the messages |
+| The **Contract Registry** (a service, not a package) | Yes, for validated contracts (the default) | each service fetches its contracts from it once at startup and validates locally; with no registry reachable, startup fails |
+
+The registry is a small HTTP service (a container built from the repository, SQLite storage). It is not installed from NuGet, PyPI, npm or Go: you run it, and every service is pointed at it with the registry URL setting. For development, `docker compose up -d rabbitmq contract-registry` starts both and seeds the sample contracts ([Local environment](/getting-started/local-environment)); for anything shared, see [Contract registry](/operations/registry).
+
+You can opt out of the registry per contract, explicitly, for prototypes: nothing is fetched or validated and the registry URL becomes optional ([Quickstart](/getting-started/quickstart#without-a-registered-contract)).
+
 ## Requirements
 
 | SDK | Runtime |
