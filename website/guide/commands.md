@@ -187,4 +187,3 @@ Commands are `native` for .NET, Python, TypeScript and Go on RabbitMQ, Azure Ser
 ## Going deeper
 
 - [Commands](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/commands.md): addressing vectors and the .NET API notes.
-- [ADR 002: command routing](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/adr/002-command-routing.md)

@@ -1,7 +1,7 @@
 # AWS SNS/SQS transport (TypeScript)
 
 Contract-governed **events** over AWS SNS topics fanned out to SQS **Standard** queues (PT-943) and point-to-point **commands** over SQS queues (PT-944) for the TypeScript SDK. It uses the same topic and queue names, message attributes and settlement behaviour as the
-.NET adapter ([AWS SNS/SQS (.NET)](aws-sns-sqs.md), [ADR 017](adr/017-aws-sns-sqs-events.md)) and the [Python adapter](aws-sns-sqs-python.md), so a TypeScript producer and a .NET or Python consumer (or the
+.NET adapter ([AWS SNS/SQS (.NET)](aws-sns-sqs.md), ADR 017) and the [Python adapter](aws-sns-sqs-python.md), so a TypeScript producer and a .NET or Python consumer (or the
 reverse, or two TypeScript services) exchange real SNS/SQS messages. **Request/response, registry notifications, FIFO and native scheduling are not supported** here and fail explicitly
 (`UnsupportedTransportCapabilityError`); settlement, failure and recovery and the PostgreSQL outbox through this adapter are described under [Reliability](#reliability-how-settlement-maps-to-sqs) (PT-945).
 

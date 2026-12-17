@@ -59,7 +59,7 @@ planned: sagas, and SDKs for further languages beyond the four.
 ## Two documentation sets
 
 This site is for people who **use** PolyTransit: task-first guides with code in all four languages. The `docs/` folder in the repository
-is the **implementation** set: the wire protocol, architecture decision records, per-transport mappings and conformance rules, written for
+is the **implementation** set: the wire protocol, per-transport mappings and conformance rules, written for
 people who build or change PolyTransit or who write an SDK in another language. Pages here link to it under "Going deeper". See
 [Implementation documentation](/reference/implementation) for the full map.
 

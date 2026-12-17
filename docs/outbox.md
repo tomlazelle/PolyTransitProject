@@ -4,7 +4,7 @@
 
 A service that changes its database and then publishes can crash between the two, or find the broker down: the change committed and the
 message is lost. The outbox stores the message **in the same local transaction as the change**; a background dispatcher publishes
-committed messages afterwards and retries until the broker confirms. The decision record is [ADR 004](adr/004-transactional-outbox.md).
+committed messages afterwards and retries until the broker confirms.
 
 > **What this is and is not.** Atomic: your business rows and the outbox row, because they share one PostgreSQL transaction. Not atomic:
 > the database and the broker. The guarantee is **at-least-once**: a committed change eventually produces its message, possibly more than
@@ -43,7 +43,7 @@ rows are claimed with `FOR UPDATE SKIP LOCKED`, so an instance never sees a row 
 | --- | --- |
 | Broker confirms | Row becomes `sent` |
 | Publish fails (broker down, nack, unknown outcome, command endpoint not found) | Next attempt after an exponential delay (`RetryInitialDelay` 1 s, factor 2, up to `RetryMaxDelay` 5 min) |
-| Broker unreachable (`TransportUnavailableException`, not an unknown outcome) | **PostgreSQL store:** retried without charging the attempt, so an outage never poisons committed messages; the delay grows with the row's age (a quarter of it, between `RetryInitialDelay` and `RetryMaxDelay`, at least one second). Other stores: an ordinary failed attempt (retry with backoff; counted against `MaxAttempts`) until they adopt the rule ([ADR 018](adr/018-outbox-stored-functions.md)) |
+| Broker unreachable (`TransportUnavailableException`, not an unknown outcome) | **PostgreSQL store:** retried without charging the attempt, so an outage never poisons committed messages; the delay grows with the row's age (a quarter of it, between `RetryInitialDelay` and `RetryMaxDelay`, at least one second). Other stores: an ordinary failed attempt (retry with backoff; counted against `MaxAttempts`) until they adopt the rule (ADR 018) |
 | `MaxAttempts` (default 10) reached | Row becomes **poison** (`failed`): kept, never retried automatically, logged as an error |
 | Dispatcher crashes mid-batch | Its rows are reclaimed once the lease expires. The crashed attempt counts, so a record that keeps killing its dispatcher ends as poison |
 | Crash after the confirm, before "sent" is recorded | The row is published again. This is the at-least-once duplicate |
@@ -80,7 +80,7 @@ Choose `Lease` well above the broker confirm timeout: a publish that outlives it
 
 ## Storage-neutral API and other databases (PT-710)
 
-Application code can depend on `IMessageOutbox` instead of a database-specific type ([ADR 014](adr/014-outbox-storage-providers.md)):
+Application code can depend on `IMessageOutbox` instead of a database-specific type (ADR 014):
 
 ```csharp
 await outbox.EnqueueAsync(tx, new OrderSubmitted(orderId, total, now));   // tx is the provider's own transaction object
@@ -92,7 +92,7 @@ anything is written. `IPostgresOutbox` still works and takes an `NpgsqlTransacti
 * **Storage is not transport.** The provider stores prepared messages; the dispatcher publishes them through the messaging transport.
 * **Provider registration:** `UsePostgres(...)` (and the older `UseOutboxPostgres(...)`) wraps `UseOutbox(b => b.UseProvider(store, writer))`. One provider per application; a missing or second provider, or a writer and store on different scopes, fails at startup. Without `UseOutbox` no outbox code runs and no database is needed.
 * **Scope:** pass `scope:` to `UsePostgres` (or `UseOutboxPostgres`) when several applications share one database. Each dispatcher then claims only its own messages and ordering keys do not interact across scopes. The default scope (`""`) is the old behaviour. Upgrading adds an `owner` column to `polytransit_outbox` automatically (or run the `ALTER` in [outbox-postgres.sql](outbox-postgres.sql) as your migration); existing rows belong to the default scope, so keep the default for a database that already holds messages, or move them with `UPDATE polytransit_outbox SET owner = '<scope>'`.
-* **Guarantees and limits** (atomicity only within one local transaction, at-least-once, no distributed transactions, per-provider ordering and locking) are specified in the ADR; providers must document anything weaker.
+* **Guarantees and limits** (atomicity only within one local transaction, at-least-once, no distributed transactions, per-provider ordering and locking) are described here; providers must document anything weaker.
 * **Writing a provider:** implement `IOutboxWriter` and `IOutboxStore` with the same `Scope`; the unit-test `FakeOutbox` is a reference, and every provider must pass the shared [conformance suite](outbox-provider-conformance.md).
 
 ## PostgreSQL: registration, schema and migrations (PT-711)
@@ -109,9 +109,9 @@ existing applications and there is no removal date.
 **Schema and migrations.** By default the library creates (and upgrades) `polytransit_outbox` on first use. In production, disable that and own the schema:
 
 1. Apply [outbox-postgres.sql](outbox-postgres.sql) with your migration tool before deploying (it is idempotent: `CREATE ... IF NOT EXISTS`, and a guarded upgrade that adds the `owner` column and `owner`-leading indexes to a table created by an older version).
-2. Keep the dispatcher `Lease` well above your longest publish: a result needs a live lease (the functions' fencing rule), so a publish that outlives it is published again rather than recorded as sent. Apply [outbox-postgres-functions.sql](outbox-postgres-functions.sql) after it (idempotent too). Since PT-954 the PostgreSQL store does every operation through these versioned functions ([ADR 018](adr/018-outbox-stored-functions.md)), the same ones the Python outbox calls, so the claim, ordering and fencing rules exist once. A database without them gives an `InvalidOperationException` naming the script.
+2. Keep the dispatcher `Lease` well above your longest publish: a result needs a live lease (the functions' fencing rule), so a publish that outlives it is published again rather than recorded as sent. Apply [outbox-postgres-functions.sql](outbox-postgres-functions.sql) after it (idempotent too). Since PT-954 the PostgreSQL store does every operation through these versioned functions (ADR 018), the same ones the Python outbox calls, so the claim, ordering and fencing rules exist once. A database without them gives an `InvalidOperationException` naming the script.
 3. Register with `createSchema: false`. The application role then needs only `EXECUTE` on `polytransit_outbox_enqueue_v1` and the worker role only `EXECUTE` on the dispatcher functions, no table privileges and no DDL rights. Granting `EXECUTE` does not isolate scopes: the owner scope is an argument and is not authenticated.
-4. The `owner` column is the outbox scope ([ADR 014](adr/014-outbox-storage-providers.md)). Existing rows belong to the default scope (`''`).
+4. The `owner` column is the outbox scope (ADR 014). Existing rows belong to the default scope (`''`).
 
 **Data source.** The outbox keeps its own data source registration, so an `NpgsqlDataSource` the application registered elsewhere is never substituted for the one you pass here.
 

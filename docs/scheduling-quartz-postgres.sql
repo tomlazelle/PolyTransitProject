@@ -1,5 +1,5 @@
 -- Quartz.NET AdoJobStore schema for PostgreSQL, as shipped with Quartz.NET (quartznet/quartznet database/tables/tables_postgres.sql), with DropDb set to 0
--- so running it never drops existing tables. PolyTransit's Quartz provider needs the standard Quartz tables and nothing else (docs/adr/011).
+-- so running it never drops existing tables. PolyTransit's Quartz provider needs the standard Quartz tables and nothing else (ADR 011).
 -- This script is for PostgreSQL
 
 -- This initializes the database to pristine for Quartz, by first removing any existing Quartz tables

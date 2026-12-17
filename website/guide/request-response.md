@@ -268,4 +268,3 @@ A responder replies only to a private reply queue of the form `<application>._re
 ## Going deeper
 
 - [Request/response](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/request-response.md)
-- [ADR 003: request/response](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/adr/003-request-response.md)

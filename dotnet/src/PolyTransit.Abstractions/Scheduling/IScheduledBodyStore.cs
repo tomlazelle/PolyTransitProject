@@ -2,7 +2,7 @@ namespace PolyTransit.Scheduling;
 
 /// <summary>
 /// Where the body of a scheduled message is kept when it is too large to store inline in the scheduling engine's own tables
-/// (docs/adr/013-scheduled-body-storage.md). The scheduler writes the body here before it creates the schedule and leaves only a small
+/// (ADR 013). The scheduler writes the body here before it creates the schedule and leaves only a small
 /// reference with the provider; the dispatcher reads it back by that reference when the schedule is due.
 /// A store keeps opaque bytes under a key (the schedule id). It does not interpret them.
 /// </summary>

@@ -1,7 +1,7 @@
 # Azure Service Bus transport (Python)
 
 Contract-governed **events** over Azure Service Bus topics and subscriptions, and point-to-point **commands** over queues, for the Python SDK (PT-930, PT-931). It uses the same entity names, message properties and settlement
-behaviour as the .NET adapter ([Azure Service Bus (.NET)](azure-service-bus.md), [ADR 016](adr/016-azure-service-bus-events.md)), so a Python producer and a .NET consumer (or the
+behaviour as the .NET adapter ([Azure Service Bus (.NET)](azure-service-bus.md), ADR 016), so a Python producer and a .NET consumer (or the
 reverse, or two Python services) exchange real Service Bus messages. Request/response, registry notifications and native scheduling are **not** supported and fail
 explicitly.
 

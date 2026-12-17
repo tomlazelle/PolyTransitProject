@@ -24,3 +24,6 @@ playwright-report/
 website/.vitepress/dist/
 website/.vitepress/cache/
 interop/outbox/go/interop-outbox-go
+
+# Architecture decision records are kept private (local only)
+docs/adr/

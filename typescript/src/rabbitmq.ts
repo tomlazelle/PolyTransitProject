@@ -311,7 +311,7 @@ export class RabbitMqTransport implements MessageTransport, ConsumerTransport, R
     const queueType = this.contractQueueTypes.get(identity.name) ?? this.queueType;
     for (const q of [queue, topology.invalidQueueName(queue), topology.errorQueueName(queue)]) await this.declareQueue(ch, q, queueType, recovery);
     if (!command) await ch.bindQueue(queue, exchange, "");
-    // One uniform-TTL wait queue per retry delay; expiry dead-letters back to the consumer queue (docs/adr/001).
+    // One uniform-TTL wait queue per retry delay; expiry dead-letters back to the consumer queue (ADR 001).
     for (const delayMs of retry.tiers()) {
       await this.declareQueue(ch, topology.retryQueueName(queue, delayMs), "quorum", recovery, {
         "x-queue-type": "quorum", "x-dead-letter-strategy": "at-least-once", "x-overflow": "reject-publish",

@@ -127,4 +127,3 @@ Hand-writing a C# record, a Python dataclass or a Go struct that mirrors the sch
 ## Going deeper
 
 - [Protocol](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/protocol.md): contract identity and the envelope.
-- [Contract lifecycle ADR](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/adr/007-schema-first-contract-lifecycle.md)

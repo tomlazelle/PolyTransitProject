@@ -1,6 +1,6 @@
 namespace PolyTransit.Scheduling.Hangfire;
 
-/// <summary>Settings for the Hangfire scheduling provider (docs/adr/010-hangfire-scheduling-provider.md).</summary>
+/// <summary>Settings for the Hangfire scheduling provider (ADR 010).</summary>
 public sealed class HangfireSchedulingOptions
 {
     /// <summary>How long PolyTransit's record of a dispatched or cancelled schedule stays queryable before Hangfire's storage expires it.</summary>

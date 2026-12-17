@@ -174,6 +174,5 @@ Two counters run side by side: PolyTransit's `x-retry-count` counts handler fail
 
 ## Going deeper
 
-- [ADR 001: delayed retry topology](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/adr/001-delayed-retry-topology.md)
 - [Protocol: consumer failure rules](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/protocol.md)
 - [Azure Service Bus reliability](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/azure-service-bus.md) and [AWS SNS/SQS reliability](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/aws-sns-sqs.md)

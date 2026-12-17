@@ -1,7 +1,7 @@
 # Scheduled message body storage
 
 By default a scheduled message is stored whole in the scheduling engine (native PostgreSQL, Hangfire or Quartz). With a **body store** a large message is kept in
-a directory or volume instead, and the engine keeps a small reference. Design: [ADR 013](adr/013-scheduled-body-storage.md).
+a directory or volume instead, and the engine keeps a small reference. Design: ADR 013.
 
 ## Settings
 

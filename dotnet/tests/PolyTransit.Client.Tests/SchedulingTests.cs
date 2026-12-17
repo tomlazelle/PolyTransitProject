@@ -14,7 +14,7 @@ using PolyTransit.Transport;
 
 namespace PolyTransit.Client.Tests;
 
-/// <summary>The scheduling abstraction (docs/adr/008-scheduling-abstraction.md), exercised through the in-memory fake provider.</summary>
+/// <summary>The scheduling abstraction (ADR 008), exercised through the in-memory fake provider.</summary>
 public class SchedulingTests
 {
     private static readonly OrderSubmitted Order = new(Guid.Parse("f779d3b7-7792-4e25-b93f-90eac0658ef4"), 125.50m, DateTimeOffset.UtcNow);

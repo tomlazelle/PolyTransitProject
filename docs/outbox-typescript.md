@@ -2,8 +2,8 @@
 
 A service that writes to its database and then publishes can crash between the two, or find the broker down: the change committed and the message
 is lost. The outbox stores the message **in the same PostgreSQL transaction as the change**; a dispatcher publishes committed messages afterwards and
-retries until the broker confirms. This is the TypeScript counterpart of the [.NET outbox](outbox.md) and the [Python outbox](outbox-python.md) (ADR [004](adr/004-transactional-outbox.md),
-[014](adr/014-outbox-storage-providers.md), [018](adr/018-outbox-stored-functions.md)); the wire message is identical to a normal `publish` / `send`, so no consumer changes.
+retries until the broker confirms. This is the TypeScript counterpart of the [.NET outbox](outbox.md) and the [Python outbox](outbox-python.md) (ADR 004,
+014, 018); the wire message is identical to a normal `publish` / `send`, so no consumer changes.
 
 > **What this is and is not.** Atomic: your business rows and the outbox row, because they share one PostgreSQL transaction. Not atomic: the database
 > and the broker. The guarantee is **at-least-once**: a committed change eventually produces its message, possibly more than once, always under the

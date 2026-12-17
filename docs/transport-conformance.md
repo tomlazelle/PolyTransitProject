@@ -2,7 +2,7 @@
 
 Every transport adapter must behave the same where PolyTransit promises behaviour, and must say so honestly where it cannot. The shared suite lives in
 `dotnet/tests/PolyTransit.Transport.Conformance` (a library, not a test project). It is the second broker's safety net: RabbitMQ passes it first
-(PT-802), the Azure Service Bus adapter reuses it against the emulator (PT-803), and the AWS SNS/SQS adapter against LocalStack (PT-806). The decision record is [ADR 015](adr/015-transport-providers.md).
+(PT-802), the Azure Service Bus adapter reuses it against the emulator (PT-803), and the AWS SNS/SQS adapter against LocalStack (PT-806).
 
 ## Using it
 

@@ -144,7 +144,7 @@ Tests: No shipped implementation to test.
 
 Cloud adapters do not implement request/reply or registry notification listeners. SDK admin tooling is RabbitMQ-only; cloud operator replay recipes are not an SDK admin API.
 
-Sources: [docs/transports.md](../docs/transports.md), [docs/adr/016-azure-service-bus-events.md](../docs/adr/016-azure-service-bus-events.md), [docs/adr/017-aws-sns-sqs-events.md](../docs/adr/017-aws-sns-sqs-events.md).
+Sources: [docs/transports.md](../docs/transports.md).
 
 Tests: [dotnet/tests/PolyTransit.Client.Tests/TransportCapabilityTests.cs](../dotnet/tests/PolyTransit.Client.Tests/TransportCapabilityTests.cs).
 
@@ -152,7 +152,7 @@ Tests: [dotnet/tests/PolyTransit.Client.Tests/TransportCapabilityTests.cs](../do
 
 Optional transactional PostgreSQL outbox: enqueue in the caller's asyncpg transaction, scoped claims with leases and fencing tokens, bounded retries, poison rows, retention, and a dispatcher over any transport with events and commands. PostgreSQL only. Uses the .NET outbox table (scope-separated) and calls the same versioned stored functions as the .NET PostgreSQL store (ADR 018), with cross-SDK tests against the .NET writer and worker samples. At-least-once; Python writes no ordering keys; no automatic poison replay.
 
-Sources: [python/src/polytransit/outbox.py](../python/src/polytransit/outbox.py), [docs/outbox-python.md](../docs/outbox-python.md), [docs/outbox-postgres.sql](../docs/outbox-postgres.sql), [docs/outbox-postgres-functions.sql](../docs/outbox-postgres-functions.sql), [docs/adr/018-outbox-stored-functions.md](../docs/adr/018-outbox-stored-functions.md).
+Sources: [python/src/polytransit/outbox.py](../python/src/polytransit/outbox.py), [docs/outbox-python.md](../docs/outbox-python.md), [docs/outbox-postgres.sql](../docs/outbox-postgres.sql), [docs/outbox-postgres-functions.sql](../docs/outbox-postgres-functions.sql).
 
 Tests: [python/tests/test_outbox.py](../python/tests/test_outbox.py), [python/tests/test_outbox_dotnet.py](../python/tests/test_outbox_dotnet.py).
 
@@ -160,7 +160,7 @@ Tests: [python/tests/test_outbox.py](../python/tests/test_outbox.py), [python/te
 
 Optional transactional PostgreSQL outbox: enqueue in the caller's own pg transaction, scoped claims with leases and fencing tokens, bounded retries, poison rows, retention, and a dispatcher over any transport with events and commands. PostgreSQL only. Uses the .NET outbox table (scope-separated) and calls the same versioned stored functions as the .NET and Python PostgreSQL stores (ADR 018). At-least-once; TypeScript writes no ordering keys; no automatic poison replay. Not yet run against the .NET writer and worker samples.
 
-Sources: [typescript/src/outbox.ts](../typescript/src/outbox.ts), [typescript/src/outbox-sql.ts](../typescript/src/outbox-sql.ts), [docs/outbox-typescript.md](../docs/outbox-typescript.md), [docs/outbox-postgres.sql](../docs/outbox-postgres.sql), [docs/outbox-postgres-functions.sql](../docs/outbox-postgres-functions.sql), [docs/adr/018-outbox-stored-functions.md](../docs/adr/018-outbox-stored-functions.md).
+Sources: [typescript/src/outbox.ts](../typescript/src/outbox.ts), [typescript/src/outbox-sql.ts](../typescript/src/outbox-sql.ts), [docs/outbox-typescript.md](../docs/outbox-typescript.md), [docs/outbox-postgres.sql](../docs/outbox-postgres.sql), [docs/outbox-postgres-functions.sql](../docs/outbox-postgres-functions.sql).
 
 Tests: [typescript/test/outbox.test.ts](../typescript/test/outbox.test.ts).
 
@@ -168,7 +168,7 @@ Tests: [typescript/test/outbox.test.ts](../typescript/test/outbox.test.ts).
 
 Optional transactional PostgreSQL outbox on database/sql (no driver dependency; a pgx adapter is a few lines): enqueue in the caller's own transaction, scoped claims with leases and fencing tokens, bounded retries, poison rows, retention, and a dispatcher over any transport with events and commands. PostgreSQL only. Uses the .NET outbox table (scope-separated) and calls the same versioned stored functions as the other SDKs (ADR 018). At-least-once; Go writes no ordering keys; no automatic poison replay. Not yet run against the .NET writer and worker samples. A scheduling gateway does not join a caller's business transaction and is not an outbox substitute.
 
-Sources: [go/outbox.go](../go/outbox.go), [go/outbox_sql.go](../go/outbox_sql.go), [docs/outbox-go.md](../docs/outbox-go.md), [docs/outbox-postgres.sql](../docs/outbox-postgres.sql), [docs/outbox-postgres-functions.sql](../docs/outbox-postgres-functions.sql), [docs/adr/018-outbox-stored-functions.md](../docs/adr/018-outbox-stored-functions.md).
+Sources: [go/outbox.go](../go/outbox.go), [go/outbox_sql.go](../go/outbox_sql.go), [docs/outbox-go.md](../docs/outbox-go.md), [docs/outbox-postgres.sql](../docs/outbox-postgres.sql), [docs/outbox-postgres-functions.sql](../docs/outbox-postgres-functions.sql).
 
 Tests: [go/outbox_test.go](../go/outbox_test.go).
 
@@ -512,7 +512,7 @@ Tests: [go/admin_test.go](../go/admin_test.go).
 
 Optional azure extra (polytransit.azure_servicebus): contract-governed events over Service Bus topics and subscriptions with the .NET entity names and wire format, one copy per subscribed application, competing workers per application, schema validation, VERIFY_EXISTING and CREATE_IF_MISSING, publish-outcome classification, health. Tested against the Service Bus emulator in CI; the real-namespace CREATE_IF_MISSING test is gated and no real-cloud run is recorded. Events and commands (queues, missing endpoint unroutable): no request/reply, notifications or native scheduling; settlement, lock renewal and loss, the broker's delivery limit, dead-lettering, replay identity and the Python outbox dispatching through the adapter are tested against the emulator (PT-932); the .NET standalone outbox dispatcher is not run against it. The core inbox suppresses a duplicate delivery on Azure commands (tested with the in-memory store).
 
-Sources: [python/src/polytransit/azure_servicebus.py](../python/src/polytransit/azure_servicebus.py), [docs/azure-service-bus-python.md](../docs/azure-service-bus-python.md), [docs/azure-service-bus.md](../docs/azure-service-bus.md), [docker-compose.servicebus.yml](../docker-compose.servicebus.yml), [conformance/servicebus/emulator-config.json](../conformance/servicebus/emulator-config.json), [docs/adr/016-azure-service-bus-events.md](../docs/adr/016-azure-service-bus-events.md).
+Sources: [python/src/polytransit/azure_servicebus.py](../python/src/polytransit/azure_servicebus.py), [docs/azure-service-bus-python.md](../docs/azure-service-bus-python.md), [docs/azure-service-bus.md](../docs/azure-service-bus.md), [docker-compose.servicebus.yml](../docker-compose.servicebus.yml), [conformance/servicebus/emulator-config.json](../conformance/servicebus/emulator-config.json).
 
 Tests: [python/tests/test_azure_servicebus.py](../python/tests/test_azure_servicebus.py), [python/tests/test_azure_servicebus_reliability.py](../python/tests/test_azure_servicebus_reliability.py).
 
@@ -528,7 +528,7 @@ Tests: [python/tests/test_aws_sns_sqs.py](../python/tests/test_aws_sns_sqs.py), 
 
 Optional peer dependency @azure/service-bus, separate entry point polytransit/azure-servicebus: contract-governed events over Service Bus topics and subscriptions with the .NET entity names and wire format, one copy per subscribed application, competing workers per application, schema validation, verify-existing and create-if-missing, publish-outcome classification, health, basic settlement (retry, dead-letter with diagnostics as properties). Tested against the Service Bus emulator in CI; the real-namespace create-if-missing test is gated and no real-cloud run is recorded. Point-to-point commands over queues `<endpoint>/<contract>._command` (PT-934): competing workers, EndpointNotFoundError for a missing queue, never created by a sender. Request/reply, notifications and native scheduling raise UnsupportedTransportCapabilityError; settlement, lock renewal and loss, the broker's delivery limit, dead-lettering, replay identity and the TypeScript outbox dispatching through the adapter are tested against the emulator and PostgreSQL (PT-935); the core inbox suppresses a duplicate delivery; the .NET standalone outbox dispatcher is not run against it.
 
-Sources: [typescript/src/azure-servicebus.ts](../typescript/src/azure-servicebus.ts), [docs/azure-service-bus-typescript.md](../docs/azure-service-bus-typescript.md), [docs/azure-service-bus.md](../docs/azure-service-bus.md), [docs/adr/016-azure-service-bus-events.md](../docs/adr/016-azure-service-bus-events.md).
+Sources: [typescript/src/azure-servicebus.ts](../typescript/src/azure-servicebus.ts), [docs/azure-service-bus-typescript.md](../docs/azure-service-bus-typescript.md), [docs/azure-service-bus.md](../docs/azure-service-bus.md).
 
 Tests: [typescript/test/azure-servicebus.test.ts](../typescript/test/azure-servicebus.test.ts), [typescript/test/azure-servicebus-reliability.test.ts](../typescript/test/azure-servicebus-reliability.test.ts).
 
@@ -536,7 +536,7 @@ Tests: [typescript/test/azure-servicebus.test.ts](../typescript/test/azure-servi
 
 Optional peer dependencies @aws-sdk/client-sns, client-sqs and client-sts, separate entry point polytransit/aws-sns-sqs: contract-governed events over SNS topics fanned out to SQS queues with the .NET names, raw message delivery and polytransit-headers wire format, one copy per subscribed application, competing workers per queue, schema validation, verify-existing and create-if-missing, publish-outcome classification, health, visibility extension, parking queue, basic settlement. Tested against LocalStack 4.4 in CI; the real-AWS create-if-missing test is gated and no real-cloud run is recorded. Point-to-point commands over direct SQS queues (PT-944): competing workers, EndpointNotFoundError for a missing queue, never created by a sender, never sent through SNS, an inbox-suppressed duplicate tested with the in-memory store. Request/reply, notifications and native scheduling raise UnsupportedTransportCapabilityError; settlement, visibility extension and expiry, SQS redrive to the parking queue, replay identity, duplicates with the inbox, a paused broker and the TypeScript outbox dispatching through the adapter are tested against LocalStack and PostgreSQL (PT-945); the .NET standalone outbox dispatcher is not run against it.
 
-Sources: [typescript/src/aws-sns-sqs.ts](../typescript/src/aws-sns-sqs.ts), [docs/aws-sns-sqs-typescript.md](../docs/aws-sns-sqs-typescript.md), [docs/aws-sns-sqs.md](../docs/aws-sns-sqs.md), [docs/adr/017-aws-sns-sqs-events.md](../docs/adr/017-aws-sns-sqs-events.md).
+Sources: [typescript/src/aws-sns-sqs.ts](../typescript/src/aws-sns-sqs.ts), [docs/aws-sns-sqs-typescript.md](../docs/aws-sns-sqs-typescript.md), [docs/aws-sns-sqs.md](../docs/aws-sns-sqs.md).
 
 Tests: [typescript/test/aws-sns-sqs.test.ts](../typescript/test/aws-sns-sqs.test.ts), [typescript/test/aws-sns-sqs-reliability.test.ts](../typescript/test/aws-sns-sqs-reliability.test.ts).
 
@@ -544,7 +544,7 @@ Tests: [typescript/test/aws-sns-sqs.test.ts](../typescript/test/aws-sns-sqs.test
 
 Separate Go module github.com/tomlazelle/PolyTransitProject/go/azureservicebus (the core module lists no Azure SDK): contract-governed events over Service Bus topics and subscriptions with the .NET entity names and wire format, one copy per subscribed application, competing workers per application, VerifyExisting and CreateIfMissing, publish-outcome classification, health, lock renewal and basic settlement (retry, dead-letter with diagnostics as properties). Tested against the Service Bus emulator in CI; the real-namespace CreateIfMissing test is gated and no real-cloud run is recorded. Point-to-point commands over queues `<endpoint>/<contract>._command` (PT-937): competing workers, EndpointNotFoundError for a missing queue, never created by a sender, tested against the emulator including the .NET wire format and a duplicate delivery. Request/reply, notifications and native scheduling are refused explicitly. Settlement of every disposition, lock renewal and loss, the broker's delivery limit, replay identity, a paused broker and the Go outbox dispatching through the adapter are tested against the emulator and PostgreSQL (PT-938); the .NET standalone outbox dispatcher is not run against it. The core inbox suppresses a duplicate delivery through the adapter (tested). Schema validation is the core's and is not exercised through this adapter in its tests (they use unvalidated contracts, so the matrix leaves validation unmarked).
 
-Sources: [go/azureservicebus/transport.go](../go/azureservicebus/transport.go), [go/transport_adapter.go](../go/transport_adapter.go), [docs/azure-service-bus-go.md](../docs/azure-service-bus-go.md), [docs/azure-service-bus.md](../docs/azure-service-bus.md), [docs/adr/016-azure-service-bus-events.md](../docs/adr/016-azure-service-bus-events.md).
+Sources: [go/azureservicebus/transport.go](../go/azureservicebus/transport.go), [go/transport_adapter.go](../go/transport_adapter.go), [docs/azure-service-bus-go.md](../docs/azure-service-bus-go.md), [docs/azure-service-bus.md](../docs/azure-service-bus.md).
 
 Tests: [go/azureservicebus/transport_test.go](../go/azureservicebus/transport_test.go), [go/transport_adapter_test.go](../go/transport_adapter_test.go), [go/azureservicebus/reliability_test.go](../go/azureservicebus/reliability_test.go).
 

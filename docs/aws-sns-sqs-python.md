@@ -1,7 +1,7 @@
 # AWS SNS/SQS transport (Python)
 
 Contract-governed **events** over AWS SNS topics fanned out to SQS **Standard** queues, and point-to-point **commands** over SQS queues, for the Python SDK (PT-940, PT-941, PT-942). It uses the same topic and queue names, message attributes and
-settlement behaviour as the .NET adapter ([AWS SNS/SQS (.NET)](aws-sns-sqs.md), [ADR 017](adr/017-aws-sns-sqs-events.md)), so a Python producer and a .NET consumer (or the reverse, or two
+settlement behaviour as the .NET adapter ([AWS SNS/SQS (.NET)](aws-sns-sqs.md), ADR 017), so a Python producer and a .NET consumer (or the reverse, or two
 Python services) exchange real SNS/SQS messages. **Request/response, registry notifications, FIFO and native scheduling are not supported** here and fail explicitly
 (`UnsupportedTransportCapabilityError`); the transport's settlement, failure and recovery behaviour and the Python outbox through it are described under [Reliability](#reliability-how-settlement-maps-to-sqs).
 

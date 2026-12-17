@@ -1,6 +1,6 @@
 namespace PolyTransit.Scheduling.Postgres;
 
-/// <summary>How the native scheduler worker claims, dispatches and retries (docs/adr/009-native-postgres-scheduler.md).</summary>
+/// <summary>How the native scheduler worker claims, dispatches and retries (ADR 009).</summary>
 public sealed class NativeSchedulerOptions
 {
     /// <summary>Schedules claimed per round. Bounded so one slow broker cannot hold an unbounded backlog under lease.</summary>

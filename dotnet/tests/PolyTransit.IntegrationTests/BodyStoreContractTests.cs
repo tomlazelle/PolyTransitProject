@@ -7,7 +7,7 @@ using PolyTransit.Scheduling.BodyStore.FileSystem;
 
 namespace PolyTransit.IntegrationTests;
 
-/// <summary>What every <see cref="IScheduledBodyStore"/> must do (docs/adr/013-scheduled-body-storage.md), run once per store.</summary>
+/// <summary>What every <see cref="IScheduledBodyStore"/> must do (ADR 013), run once per store.</summary>
 public abstract class BodyStoreContractTests
 {
     protected abstract IScheduledBodyStore NewStore();

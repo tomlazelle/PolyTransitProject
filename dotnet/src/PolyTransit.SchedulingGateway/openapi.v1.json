@@ -3,7 +3,7 @@
   "info": {
     "title": "PolyTransit scheduling gateway",
     "version": "1",
-    "description": "Schedule canonical PolyTransit events and commands from any language. 202 means the schedule is stored durably by the configured provider, NOT that the message was published or consumed. Delivery is at-least-once with the same messageId. See docs/adr/012-scheduling-gateway.md."
+    "description": "Schedule canonical PolyTransit events and commands from any language. 202 means the schedule is stored durably by the configured provider, NOT that the message was published or consumed. Delivery is at-least-once with the same messageId. See ADR 012."
   },
   "servers": [
     {

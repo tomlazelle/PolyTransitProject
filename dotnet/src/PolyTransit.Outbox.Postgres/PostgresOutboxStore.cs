@@ -48,12 +48,12 @@ public sealed class PostgresOutboxStore(NpgsqlDataSource dataSource, bool create
     /// <summary>The versioned functions every operation below calls (docs/outbox-postgres-functions.sql, ADR 018); a test keeps the two identical. Written at column 0 so the raw string is the file.</summary>
     public const string Functions = """
 -- revision: 2
--- PolyTransit outbox functions, version 1 (docs/adr/018-outbox-stored-functions.md). Apply AFTER docs/outbox-postgres.sql, as a migration, with a
+-- PolyTransit outbox functions, version 1 (ADR 018). Apply AFTER docs/outbox-postgres.sql, as a migration, with a
 -- role that owns (or may use) the polytransit_outbox table and can create functions. Idempotent; the table and its rows are not changed.
 -- Every function is SECURITY DEFINER with a search_path pinned to the schema that holds the table, so a caller needs only EXECUTE and no table privilege. The scope (owner) is an argument: the functions do not authenticate it, exactly as the direct-SQL stores do not.
 -- Names end in _v1 and keep their signature and result forever; an incompatible change is a new _v2 function next to them, so old and new SDK
 -- releases can run side by side against one database. The revision above (also stored as a comment on the enqueue function) counts bodies and additions within
--- v1: an SDK that installs the functions itself does so only when the installed revision is older than its own, so an older build never overwrites a newer one. Rows are claimed and fenced as the .NET store does; see the ADR for the deliberate differences.
+-- v1: an SDK that installs the functions itself does so only when the installed revision is older than its own, so an older build never overwrites a newer one. Rows are claimed and fenced as the .NET store does.
 BEGIN;
 SELECT pg_advisory_xact_lock(hashtextextended('polytransit_outbox_schema', 0));
 -- Pin the functions to the schema that holds the table (found by name, quoted), not to whatever the installing session happens to list first.

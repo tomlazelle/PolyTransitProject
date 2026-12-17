@@ -1,7 +1,7 @@
 # Outbox storage-provider conformance suite
 
 Every outbox storage provider (PostgreSQL today; SQL Server, MongoDB and RavenDB next) must pass one shared suite, so changing providers never changes
-transactional or delivery semantics. The decision record is [ADR 014](adr/014-outbox-storage-providers.md). The suite lives in
+transactional or delivery semantics. The suite lives in
 `dotnet/tests/PolyTransit.Outbox.Conformance` and is an **acceptance gate**: a provider is not merged until its test project subclasses it and passes.
 
 ## What it proves (against the real database)
@@ -40,4 +40,4 @@ Dispatch in these tests uses the real `OutboxBatchPublisher` with a stand-in tra
 4. Run it in CI: `dotnet test dotnet/PolyTransit.slnx` already includes it (the runs are `PostgresOutboxConformanceTests`, `SqlServerOutboxConformanceTests`, `MongoDbOutboxConformanceTests` and `RavenDbOutboxConformanceTests`).
 
 Documented **capability exceptions** are the only allowed gaps: no ordering keys (rejected, not ignored) and no second resource to test (`OtherResourceUnsupported`). A waived test returns early and is reported as passed, so each waiver must be visible in the provider's docs and reviewed.
-Anything weaker than the guarantees in ADR 014 is a failure, not an exception.
+Anything weaker than the guarantees in [outbox.md](outbox.md) is a failure, not an exception.

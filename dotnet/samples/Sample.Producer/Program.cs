@@ -46,7 +46,7 @@ builder.Services.AddMessaging(builder.Configuration.GetSection("Messaging"), opt
     options.AddCommandSender<CancelOrderCommand>();
 });
 
-// Optional scheduling (docs/adr/009-native-postgres-scheduler.md): set Scheduling:ConnectionString to a PostgreSQL database. This service only
+// Optional scheduling (ADR 009): set Scheduling:ConnectionString to a PostgreSQL database. This service only
 // stores schedules (no worker); run Scheduler.Worker against the same database to dispatch them. Unset, the scheduling endpoints do not exist.
 // Scheduling:Provider picks the engine: "postgres" (default, the native scheduler), "hangfire" (run Scheduler.HangfireWorker) or "quartz" (run Scheduler.QuartzWorker). The endpoints do not change.
 var schedulingConnection = builder.Configuration["Scheduling:ConnectionString"];

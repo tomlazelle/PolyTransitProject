@@ -1,4 +1,4 @@
-// The PolyTransit scheduling gateway (docs/adr/012-scheduling-gateway.md, docs/scheduling-gateway.md): a thin authenticated HTTP/JSON front for the
+// The PolyTransit scheduling gateway (ADR 012, docs/scheduling-gateway.md): a thin authenticated HTTP/JSON front for the
 // .NET scheduling providers, so services in any language can schedule canonical messages. It delegates to the configured provider and never
 // implements a scheduler of its own.
 namespace PolyTransit.SchedulingGateway;

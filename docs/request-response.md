@@ -2,7 +2,7 @@
 
 A **request** asks one endpoint a question and waits for a typed answer. It is a [command](commands.md) whose handler returns a
 value, sent back to the caller as a message of a second contract. The decision and the wire details are in
-[ADR 003](adr/003-request-response.md).
+ADR 003.
 
 ```
 caller ── request (orders.get-total) ──▶ <endpoint>.orders.get-total._command ──▶ responder worker

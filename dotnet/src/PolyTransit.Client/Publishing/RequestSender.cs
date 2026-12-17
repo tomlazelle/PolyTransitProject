@@ -8,7 +8,7 @@ using PolyTransit.Transport;
 
 namespace PolyTransit.Client.Publishing;
 
-/// <summary>Sends a request as a command carrying a reply address, then waits for its response (docs/adr/003-request-response.md).</summary>
+/// <summary>Sends a request as a command carrying a reply address, then waits for its response (ADR 003).</summary>
 public sealed class RequestSender(
     MessagingRuntime runtime, MessagingOptions options, MessagePublisher publisher, RequestCorrelator correlator,
     IMessageSerializer serializer, IMessageTransport transport, TimeProvider? timeProvider = null) : IRequestSender

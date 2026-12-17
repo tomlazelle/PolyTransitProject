@@ -10,7 +10,7 @@ using PolyTransit.Scheduling;
 namespace PolyTransit.SchedulingGateway;
 
 /// <summary>
-/// The v1 control API (docs/adr/012-scheduling-gateway.md, dotnet/src/PolyTransit.SchedulingGateway/openapi.v1.json). The gateway validates and authorizes, then hands every
+/// The v1 control API (ADR 012, dotnet/src/PolyTransit.SchedulingGateway/openapi.v1.json). The gateway validates and authorizes, then hands every
 /// operation to the configured provider; it stores and schedules nothing itself. Accepted (202) means the schedule is durable in the provider, not that
 /// the message has been published or delivered.
 /// </summary>

@@ -7,7 +7,7 @@ public enum ScheduleAction { Create, Read, Cancel, Reschedule }
 public enum AccessDecision { Allowed, Forbidden, NoOwner }
 
 /// <summary>
-/// Scope, namespace and owner rules (docs/adr/012-scheduling-gateway.md). Scopes come from the <c>scope</c> claim (space separated; <c>scp</c> also read):
+/// Scope, namespace and owner rules (ADR 012). Scopes come from the <c>scope</c> claim (space separated; <c>scp</c> also read):
 /// <c>schedules:create</c>, <c>schedules:read</c>, <c>schedules:cancel</c>, <c>schedules:reschedule</c>, or <c>schedules:manage</c> for all four. The
 /// <c>namespaces</c> claim lists the contract namespaces (the part of a contract name before the first dot) the caller may schedule, read and manage;
 /// <c>*</c> means all. The <b>owner</b> of a schedule is the <c>tenant</c> claim, or the <c>sub</c> claim without one: a caller sees and changes only its

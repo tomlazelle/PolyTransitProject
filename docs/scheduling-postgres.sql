@@ -1,4 +1,4 @@
--- PolyTransit native scheduler (PT-611, docs/adr/009-native-postgres-scheduler.md).
+-- PolyTransit native scheduler (PT-611, ADR 009).
 -- Created automatically by PolyTransit.Scheduling.Postgres unless you pass createSchema: false; run this file yourself in that case.
 -- One table, not one queue per delay. The database clock decides due times and leases.
 CREATE TABLE IF NOT EXISTS polytransit_schedules (
