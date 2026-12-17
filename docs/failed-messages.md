@@ -72,7 +72,7 @@ Inspect, count, replay and purge: **no SDK tool.** The documented replay recipe 
 
 RabbitMQ writes `<queue>._invalid` and `<queue>._error` and ships `polytransit-admin` (`dotnet/src/PolyTransit.Admin`, library `FailedMessageAdmin`; Python `polytransit.admin`, TypeScript `polytransit/admin`, Go `ReplayFailed`): `inspect <queue> [--limit] [--show-payload]` and `replay <queue> [--id] [--limit] [--dry-run]` ([replay guide](https://tomlazelle.github.io/PolyTransitProject/operations/replay)).
 
-Behaviours with **no cloud equivalent yet** (each is a candidate for the capability model of issue #285, never an assumption that a cloud must copy RabbitMQ):
+Behaviours with **no cloud equivalent yet** (each is a candidate for the [capability model](failed-messages-design.md), never an assumption that a cloud must copy RabbitMQ):
 
 1. **Inspect**: a summary of messageId, kind, original queue, contract and version, reason, failed-at, consumer, retry and replay counts, size; payload hidden by default. Clouds: portal, console or the provider SDK only.
 2. **Replay as a tool and a library**, with `--dry-run`, `--id` and `--limit` selection, bounded batches and an `incomplete` report. Clouds: a documented recipe.
