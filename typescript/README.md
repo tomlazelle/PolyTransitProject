@@ -50,13 +50,13 @@ Commands: `m.sends("name:1.0")` / `await m.send("name", "endpoint", payload)` se
 Request/response: `m.requests("req:1.0", "resp:1.0")` then `await m.request("req", "endpoint", payload, { timeoutMs })` returns the response payload; `m.responds("req:1.0", "resp:1.0", handler)` answers
 (the handler returns the response; `throw new RequestFailure("code", "text")` rejects on purpose). Errors: `RequestTimeoutError`, `RequestFailedError`, `InvalidResponseError`. See [`docs/request-response.md`](../docs/request-response.md).
 
-**Transactional outbox (PT-921).** `PostgresOutboxWriter.enqueueEvent(client, "name", payload)` / `enqueueCommand(client, "name", "endpoint", payload)` store the validated message in
+**Transactional outbox.** `PostgresOutboxWriter.enqueueEvent(client, "name", payload)` / `enqueueCommand(client, "name", "endpoint", payload)` store the validated message in
 the `pg` transaction you opened, so it commits or rolls back with your business rows; an `OutboxDispatcher` over a `PostgresOutboxStore` publishes committed rows with leases, retries and poison
 handling (at-least-once, same message id). Same table and stored functions as the .NET and Python outboxes, separated by scope. Needs the optional peer `pg`. See [`docs/outbox-typescript.md`](../docs/outbox-typescript.md).
 
 Status: alpha. Node 20+, ESM only.
 
-**Scheduling (PT-630).** `Scheduler` delivers an event or command later, at a UTC instant, through a pluggable `ScheduleProvider` (idempotent create, status, cancel, reschedule, explicit `tooLate` races, `AbortSignal` support). `FakeScheduleProvider` is the in-memory test double; the first-party PostgreSQL scheduler is reached through the scheduling gateway with `createProvider("native", { baseUrl })` ([`examples/scheduling-gateway.mjs`](examples/scheduling-gateway.mjs)); Hangfire is `createProvider("hangfire", { baseUrl })` against a gateway on the Hangfire backend; Quartz is `createProvider("quartz", { baseUrl })`. See [`examples/scheduling-fake.mjs`](examples/scheduling-fake.mjs) and the [Scheduling wiki](https://github.com/tomlazelle/PolyTransitProject/wiki/Scheduling).
+**Scheduling.** `Scheduler` delivers an event or command later, at a UTC instant, through a pluggable `ScheduleProvider` (idempotent create, status, cancel, reschedule, explicit `tooLate` races, `AbortSignal` support). `FakeScheduleProvider` is the in-memory test double; the first-party PostgreSQL scheduler is reached through the scheduling gateway with `createProvider("native", { baseUrl })` ([`examples/scheduling-gateway.mjs`](examples/scheduling-gateway.mjs)); Hangfire is `createProvider("hangfire", { baseUrl })` against a gateway on the Hangfire backend; Quartz is `createProvider("quartz", { baseUrl })`. See [`examples/scheduling-fake.mjs`](examples/scheduling-fake.mjs) and the [Scheduling wiki](https://github.com/tomlazelle/PolyTransitProject/wiki/Scheduling).
 
 ## Azure Service Bus (optional, events and commands)
 
