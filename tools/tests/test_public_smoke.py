@@ -202,3 +202,30 @@ class PyPICheckTests(unittest.TestCase):
         self.assertEqual(loaded, ["azure"])
         self.assertEqual(hints, {"polytransit.azure_servicebus": True, "polytransit.aws_sns_sqs": False})
         self.assertEqual(pypi.parse_probe("LOADED []\n")[0], [])
+
+
+class GoCheckTests(unittest.TestCase):
+    MOD = "module x\n\ngo 1.26\n\nrequire (\n\tgithub.com/tomlazelle/PolyTransitProject/go v0.1.0-alpha.2\n\tgithub.com/aws/aws-sdk-go-v2 v1.41.0 // indirect\n)\n"
+
+    def test_parse_mod_finds_requirements_and_replaces(self):
+        from tools.public_smoke.checks import go
+        requires, replaces = go.parse_mod(self.MOD + "replace github.com/tomlazelle/PolyTransitProject/go => ../\n")
+        self.assertIn("github.com/aws/aws-sdk-go-v2", requires)
+        self.assertEqual(len(replaces), 1)
+        self.assertEqual(go.parse_mod(self.MOD)[1], [])
+
+    def check(self, mods):
+        from tools.public_smoke.checks import go
+        from tools.public_smoke.core import Context
+        fx = {f"https://proxy.golang.org/{go_proxy_escape(m)}/@v/v0.1.0-alpha.2.mod": (200, t.encode()) for m, t in mods.items()}
+        return go.check_published_mods(Context(Versions.parse("0.1.0-alpha.2"), Path(tempfile.mkdtemp()), fx))
+
+    def test_a_replace_directive_or_a_cloud_sdk_in_the_core_fails(self):
+        from tools.public_smoke.checks import go
+        clean = {go.CORE: "module a\n\ngo 1.26\n", go.AZURE: "module b\n\ngo 1.26\nrequire github.com/Azure/azure-sdk-for-go/sdk/azcore v1.0.0\n", go.AWS: "module c\n"}
+        self.assertTrue(all(r.outcome == "pass" for r in self.check(clean)))
+        with_replace = dict(clean, **{go.AWS: "module c\n\nreplace x => ../\n"})
+        self.assertEqual([r.outcome for r in self.check(with_replace)], ["pass", "pass", "fail"])
+        cloud_core = dict(clean, **{go.CORE: "module a\nrequire github.com/aws/aws-sdk-go-v2 v1.0.0\n"})
+        self.assertEqual(self.check(cloud_core)[0].outcome, "fail")
+        self.assertEqual(self.check({})[0].outcome, "fail")
