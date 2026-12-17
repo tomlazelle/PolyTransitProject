@@ -290,15 +290,6 @@ One repository, one language-neutral core, one folder per language SDK. `contrac
   identity (found and fixed a leaked `x-dotnet-pub-seq-no` header this way).
 * **Transports:** one shared conformance suite (28 scenarios) runs against RabbitMQ, the Azure Service Bus emulator and LocalStack; outbox storage providers pass their own conformance suite ([docs/transport-conformance.md](docs/transport-conformance.md)).
 
-## Decisions worth knowing
-
-* **Target is .NET 10** (the installed runtime), not the 9 in the original spec.
-* **Registering identical content again returns 200**, not 409 (so seeding can re-run); different content is 409.
-* **Seed schema differs slightly from the spec example:** it adds `"minimum": 0` to the spec's example so the sample has an easy validation failure.
-* **`format` is asserted** (`uuid`, `date-time`), not just annotated.
-* Each validator uses a private JSON Schema registry because the library's global one rejects recompiling a schema with the same `$id`.
-* The library's own publisher-confirm tracking is disabled because it adds a .NET-specific header; confirms are correlated by hand.
-
 ## Current limitations
 
 * **Cloud transports are mostly .NET-only.** Go speaks RabbitMQ, plus an optional Azure Service Bus adapter for events and commands ([guide](docs/azure-service-bus-go.md)) and an AWS SNS/SQS adapter for events and commands ([guide](docs/aws-sns-sqs-go.md)), each in its own module, released with the core under the same version (no release has been cut yet); TypeScript also has an optional Azure Service Bus adapter for events and commands (`npm install @azure/service-bus`, [guide](docs/azure-service-bus-typescript.md)) and an AWS SNS/SQS adapter for events and commands (`npm install @aws-sdk/client-sns @aws-sdk/client-sqs @aws-sdk/client-sts`, [guide](docs/aws-sns-sqs-typescript.md)); Python also has an optional Azure Service Bus adapter for events and commands (`pip install "polytransit[azure]"`, [guide](docs/azure-service-bus-python.md)) and an AWS SNS/SQS adapter for events and commands (`pip install "polytransit[aws]"`, [guide](docs/aws-sns-sqs-python.md)). In .NET, Azure Service Bus and AWS SNS/SQS support events and commands; request/response, native scheduling and FIFO are refused explicitly ([transport capabilities](docs/transports.md)), never emulated.
