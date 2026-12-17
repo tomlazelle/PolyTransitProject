@@ -644,7 +644,8 @@
               "pubsub",
               "commands",
               "outbox"
-            ]
+            ],
+            "cleanup": "swept"
           },
           {
             "url": "https://github.com/tomlazelle/PolyTransitProject/actions/runs/49916154018",
@@ -655,7 +656,8 @@
               "commands",
               "inbox",
               "outbox"
-            ]
+            ],
+            "cleanup": "swept"
           },
           {
             "url": "https://github.com/tomlazelle/PolyTransitProject/actions/runs/49928091889",
@@ -663,7 +665,8 @@
             "commit": "8a8777742b02113b1e1f23b5ebf11155f13fa88c",
             "features": [
               "outbox"
-            ]
+            ],
+            "cleanup": "swept"
           }
         ]
       },
@@ -750,7 +753,8 @@
               "pubsub",
               "commands",
               "outbox"
-            ]
+            ],
+            "cleanup": "swept"
           },
           {
             "url": "https://github.com/tomlazelle/PolyTransitProject/actions/runs/49916154018",
@@ -761,7 +765,8 @@
               "commands",
               "inbox",
               "outbox"
-            ]
+            ],
+            "cleanup": "swept"
           },
           {
             "url": "https://github.com/tomlazelle/PolyTransitProject/actions/runs/49928091889",
@@ -769,7 +774,8 @@
             "commit": "8a8777742b02113b1e1f23b5ebf11155f13fa88c",
             "features": [
               "outbox"
-            ]
+            ],
+            "cleanup": "swept"
           }
         ]
       },
@@ -931,7 +937,8 @@
             "features": [
               "pubsub",
               "commands"
-            ]
+            ],
+            "cleanup": "swept"
           },
           {
             "url": "https://github.com/tomlazelle/PolyTransitProject/actions/runs/49916154018",
@@ -942,7 +949,8 @@
               "commands",
               "inbox",
               "outbox"
-            ]
+            ],
+            "cleanup": "swept"
           },
           {
             "url": "https://github.com/tomlazelle/PolyTransitProject/actions/runs/49928091889",
@@ -950,7 +958,8 @@
             "commit": "8a8777742b02113b1e1f23b5ebf11155f13fa88c",
             "features": [
               "outbox"
-            ]
+            ],
+            "cleanup": "swept"
           }
         ]
       },
@@ -1037,7 +1046,8 @@
             "features": [
               "pubsub",
               "commands"
-            ]
+            ],
+            "cleanup": "swept"
           },
           {
             "url": "https://github.com/tomlazelle/PolyTransitProject/actions/runs/49916154018",
@@ -1048,7 +1058,8 @@
               "commands",
               "inbox",
               "outbox"
-            ]
+            ],
+            "cleanup": "swept"
           },
           {
             "url": "https://github.com/tomlazelle/PolyTransitProject/actions/runs/49928091889",
@@ -1056,7 +1067,8 @@
             "commit": "8a8777742b02113b1e1f23b5ebf11155f13fa88c",
             "features": [
               "outbox"
-            ]
+            ],
+            "cleanup": "swept"
           }
         ]
       },
@@ -1219,7 +1231,8 @@
             "features": [
               "pubsub",
               "commands"
-            ]
+            ],
+            "cleanup": "swept"
           },
           {
             "url": "https://github.com/tomlazelle/PolyTransitProject/actions/runs/49916154018",
@@ -1230,7 +1243,8 @@
               "commands",
               "inbox",
               "outbox"
-            ]
+            ],
+            "cleanup": "swept"
           },
           {
             "url": "https://github.com/tomlazelle/PolyTransitProject/actions/runs/49928091889",
@@ -1238,7 +1252,8 @@
             "commit": "8a8777742b02113b1e1f23b5ebf11155f13fa88c",
             "features": [
               "outbox"
-            ]
+            ],
+            "cleanup": "swept"
           }
         ]
       },
@@ -1325,7 +1340,8 @@
             "features": [
               "pubsub",
               "commands"
-            ]
+            ],
+            "cleanup": "swept"
           },
           {
             "url": "https://github.com/tomlazelle/PolyTransitProject/actions/runs/49916154018",
@@ -1336,7 +1352,8 @@
               "commands",
               "inbox",
               "outbox"
-            ]
+            ],
+            "cleanup": "swept"
           },
           {
             "url": "https://github.com/tomlazelle/PolyTransitProject/actions/runs/49928091889",
@@ -1344,7 +1361,8 @@
             "commit": "8a8777742b02113b1e1f23b5ebf11155f13fa88c",
             "features": [
               "outbox"
-            ]
+            ],
+            "cleanup": "swept"
           }
         ]
       },
@@ -1507,7 +1525,8 @@
             "features": [
               "pubsub",
               "commands"
-            ]
+            ],
+            "cleanup": "swept"
           },
           {
             "url": "https://github.com/tomlazelle/PolyTransitProject/actions/runs/49916154018",
@@ -1518,7 +1537,8 @@
               "commands",
               "inbox",
               "outbox"
-            ]
+            ],
+            "cleanup": "swept"
           },
           {
             "url": "https://github.com/tomlazelle/PolyTransitProject/actions/runs/49928091889",
@@ -1526,7 +1546,8 @@
             "commit": "8a8777742b02113b1e1f23b5ebf11155f13fa88c",
             "features": [
               "outbox"
-            ]
+            ],
+            "cleanup": "swept"
           }
         ]
       },
@@ -1613,7 +1634,8 @@
             "features": [
               "pubsub",
               "commands"
-            ]
+            ],
+            "cleanup": "swept"
           },
           {
             "url": "https://github.com/tomlazelle/PolyTransitProject/actions/runs/49916154018",
@@ -1624,7 +1646,8 @@
               "commands",
               "inbox",
               "outbox"
-            ]
+            ],
+            "cleanup": "swept"
           },
           {
             "url": "https://github.com/tomlazelle/PolyTransitProject/actions/runs/49928091889",
@@ -1632,7 +1655,8 @@
             "commit": "8a8777742b02113b1e1f23b5ebf11155f13fa88c",
             "features": [
               "outbox"
-            ]
+            ],
+            "cleanup": "swept"
           }
         ]
       },
