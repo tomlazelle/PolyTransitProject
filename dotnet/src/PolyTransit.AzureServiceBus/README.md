@@ -12,6 +12,12 @@ The Azure Service Bus transport for PolyTransit .NET (events and commands): topi
 
 Use it when your events must travel over Azure Service Bus instead of RabbitMQ. The wire format is the same as on RabbitMQ, so Python, TypeScript and Go services using their own Azure Service Bus adapters interoperate with it. Request/reply, notifications and scheduling are not supported on this transport and fail with an explicit error rather than degrading.
 
+## Requirements
+
+- Runtime: .NET 10 (`net10.0`).
+- An Azure Service Bus namespace (connection string or Azure identity), and `PolyTransit.Client` plus a reachable Contract Registry.
+- Guide: [Azure Service Bus](https://tomlazelle.github.io/PolyTransitProject/transports/azure-service-bus).
+
 ## Install
 
 ```bash

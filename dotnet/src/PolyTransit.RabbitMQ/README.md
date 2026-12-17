@@ -12,6 +12,12 @@ The RabbitMQ transport for PolyTransit .NET: topology, confirmed publishing, con
 
 This is the default and most complete transport. It supports events, commands, request/reply, notifications and scheduling, which the Azure Service Bus and AWS SNS/SQS adapters do not yet all cover.
 
+## Requirements
+
+- Runtime: .NET 10 (`net10.0`).
+- A RabbitMQ broker, and `PolyTransit.Client` plus a reachable Contract Registry.
+- Runnable example: the [.NET first-use sample](https://github.com/tomlazelle/PolyTransitProject/tree/main/examples/first-use/dotnet) (validated publish, consume and refusal, one command).
+
 ## Install
 
 ```bash

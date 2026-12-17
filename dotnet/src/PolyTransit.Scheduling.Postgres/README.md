@@ -12,6 +12,12 @@ The first-party durable scheduler for PolyTransit .NET: it stores schedules in P
 
 Scheduling lets you publish an event or send a command at a future time. In .NET you register one scheduling provider next to your transport; `IMessageScheduler` then schedules, reads the status of, cancels and reschedules messages. Scheduling needs a transport that supports it (RabbitMQ). This is the simplest provider when you do not already run Hangfire or Quartz.
 
+## Requirements
+
+- Runtime: .NET 10 (`net10.0`).
+- A PostgreSQL database for the schedule table, and `PolyTransit.Client` with a transport.
+- Guide: [Scheduling](https://tomlazelle.github.io/PolyTransitProject/guide/scheduling).
+
 ## Install
 
 ```bash

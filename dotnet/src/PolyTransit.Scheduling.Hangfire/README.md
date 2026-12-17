@@ -12,6 +12,12 @@ The Hangfire scheduling provider for PolyTransit .NET: schedule events and comma
 
 Scheduling lets you publish an event or send a command at a future time. In .NET you register one scheduling provider next to your transport; `IMessageScheduler` then schedules, reads the status of, cancels and reschedules messages. Scheduling needs a transport that supports it (RabbitMQ). Choose this when you already run Hangfire; due times are bounded by Hangfire's polling interval (default 15 seconds) and rounded up to the next second.
 
+## Requirements
+
+- Runtime: .NET 10 (`net10.0`).
+- A durable Hangfire job store, and `PolyTransit.Client` with a transport.
+- Guide: [Scheduling](https://tomlazelle.github.io/PolyTransitProject/guide/scheduling).
+
 ## Install
 
 ```bash

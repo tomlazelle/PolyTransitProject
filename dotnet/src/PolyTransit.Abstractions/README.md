@@ -12,6 +12,12 @@ The language-neutral contracts, message envelope and interfaces of PolyTransit. 
 
 You rarely install this on its own: `PolyTransit.Client` and every transport and store package already depend on it. Reference it directly from a shared library that only needs to *declare* messages (for example a `Contracts` project) without taking on the runtime.
 
+## Requirements
+
+- Runtime: .NET 10 (`net10.0`).
+- Needs no broker or database: it holds the contract and transport interfaces your code and the other packages share.
+- Runnable example: the [.NET first-use sample](https://github.com/tomlazelle/PolyTransitProject/tree/main/examples/first-use/dotnet) (validated publish, consume and refusal, one command).
+
 ## Install
 
 ```bash

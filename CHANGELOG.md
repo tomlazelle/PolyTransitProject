@@ -9,6 +9,7 @@
 - First-use sample for Python (`examples/first-use/python/`): the same validated publish, consume and refusal with the published `polytransit` package, pinned in `requirements.txt` and installed into a throwaway virtual environment by `run.sh` (#276).
 - First-use sample for TypeScript (`examples/first-use/ts/`): the same validated publish, consume and refusal with the published `polytransit` npm package (pinned exactly), compiled with `tsc` and run by `run.sh` in a throwaway copy of the folder (#277).
 - First-use sample for Go (`examples/first-use/go/`): the same validated publish, consume and refusal with the published Go module (pinned in `go.mod`, no `replace`), resolved from the public module proxy by `run.sh` (host Go or the `golang` image) in a throwaway copy of the folder (#278).
+- Every NuGet package README now has a Requirements section (runtime `net10.0`, the broker, database or service it needs, and a runnable example or guide link); `tools/check_nuget_readmes.py` requires the Requirements and Install headings (as real level-2 headings) and has unit tests. CI now also runs the first-use fixture drift tests (#281).
 - The website quickstart now leads with the four first-use samples (language tabs, version-pinned, with a development-only warning for the no-authentication fixture), and the .NET, Python, TypeScript and Go package READMEs and the Docker Hub overview link to them (#279).
 
 ### Fixed

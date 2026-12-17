@@ -12,6 +12,12 @@ The SQL Server transactional outbox for PolyTransit .NET: messages are written i
 
 A transactional outbox writes the message as a row in the same database transaction as your business change; a dispatcher publishes committed rows afterwards and retries until the broker confirms. Delivery is at-least-once under a stable message id, so consumers should deduplicate (see `PolyTransit.Inbox.Postgres`).
 
+## Requirements
+
+- Runtime: .NET 10 (`net10.0`).
+- A SQL Server database for the outbox table, and `PolyTransit.Client` with a transport.
+- Guide: [Transactional outbox](https://tomlazelle.github.io/PolyTransitProject/guide/outbox).
+
 ## Install
 
 ```bash
