@@ -512,7 +512,7 @@
         "go/transport_adapter_test.go",
         "go/azureservicebus/reliability_test.go"
       ],
-      "note": "Separate Go module github.com/tomlazelle/PolyTransitProject/go/azureservicebus (the core module lists no Azure SDK): contract-governed events over Service Bus topics and subscriptions with the .NET entity names and wire format, one copy per subscribed application, competing workers per application, VerifyExisting and CreateIfMissing, publish-outcome classification, health, lock renewal and basic settlement (retry, dead-letter with diagnostics as properties). Tested against the Service Bus emulator in CI; the real-namespace CreateIfMissing test is gated and no real-cloud run is recorded. Point-to-point commands over queues `<endpoint>/<contract>._command` (PT-937): competing workers, EndpointNotFoundError for a missing queue, never created by a sender, tested against the emulator including the .NET wire format and a duplicate delivery. Request/reply, notifications and native scheduling are refused explicitly. Settlement of every disposition, lock renewal and loss, the broker's delivery limit, replay identity, a paused broker and the Go outbox dispatching through the adapter are tested against the emulator and PostgreSQL (PT-938); the .NET standalone outbox dispatcher is not run against it. The core inbox suppresses a duplicate delivery through the adapter (tested). Schema validation is the core's and is not exercised through this adapter in its tests (they use unvalidated contracts, so the matrix leaves validation unmarked)."
+      "note": "Separate Go module github.com/tomlazelle/PolyTransitProject/go/azureservicebus (the core module lists no Azure SDK): contract-governed events over Service Bus topics and subscriptions with the .NET entity names and wire format, one copy per subscribed application, competing workers per application, VerifyExisting and CreateIfMissing, publish-outcome classification, health, lock renewal and basic settlement (retry, dead-letter with diagnostics as properties). Tested against the Service Bus emulator in CI; the real-namespace CreateIfMissing test is gated and no real-cloud run is recorded. Point-to-point commands over queues `<endpoint>/<contract>._command` (PT-937): competing workers, EndpointNotFoundError for a missing queue, never created by a sender, tested against the emulator including the .NET wire format and a duplicate delivery. Request/reply, notifications and native scheduling are refused explicitly. Settlement of every disposition, lock renewal and loss, the broker's delivery limit, replay identity, a paused broker and the Go outbox dispatching through the adapter are tested against the emulator and PostgreSQL (PT-938); the .NET standalone outbox dispatcher is not run against it. The core inbox suppresses a duplicate delivery through the adapter (tested)."
     },
     "go-aws-events": {
       "sources": [
@@ -528,7 +528,29 @@
         "go/awssnssqs/reliability_test.go",
         "go/outbox_test.go"
       ],
-      "note": "Separate Go module github.com/tomlazelle/PolyTransitProject/go/awssnssqs (the core module lists no AWS SDK): contract-governed events over SNS topics fanned out to SQS queues with the .NET names, raw message delivery and polytransit-headers wire format, one copy per subscribed application, competing workers per queue, VerifyExisting and CreateIfMissing, publish-outcome classification, health, visibility extension and basic settlement (retry, parking queue). Tested against LocalStack 4.4 in CI; the real-AWS create-if-missing test is gated and no real-cloud run is recorded. Point-to-point commands over direct SQS queues `<prefix><endpoint>__<contract>__cmd` (PT-947): competing workers, EndpointNotFoundError for a missing queue, never created by a sender, never sent through SNS, an inbox-suppressed duplicate, the .NET wire format both ways, tested against LocalStack. Request/reply, notifications and scheduling are refused explicitly; settlement of every disposition, visibility extension and expiry, SQS redrive to the parking queue, replay identity, duplicates with the inbox, a paused LocalStack and the Go outbox dispatching through the adapter are tested against LocalStack and PostgreSQL (PT-948); the .NET standalone outbox dispatcher is not run against it. The core inbox suppresses a duplicate delivery through the adapter (tested). Schema validation is the core's and is not exercised through this adapter in its tests (they use unvalidated contracts)."
+      "note": "Separate Go module github.com/tomlazelle/PolyTransitProject/go/awssnssqs (the core module lists no AWS SDK): contract-governed events over SNS topics fanned out to SQS queues with the .NET names, raw message delivery and polytransit-headers wire format, one copy per subscribed application, competing workers per queue, VerifyExisting and CreateIfMissing, publish-outcome classification, health, visibility extension and basic settlement (retry, parking queue). Tested against LocalStack 4.4 in CI; the real-AWS create-if-missing test is gated and no real-cloud run is recorded. Point-to-point commands over direct SQS queues `<prefix><endpoint>__<contract>__cmd` (PT-947): competing workers, EndpointNotFoundError for a missing queue, never created by a sender, never sent through SNS, an inbox-suppressed duplicate, the .NET wire format both ways, tested against LocalStack. Request/reply, notifications and scheduling are refused explicitly; settlement of every disposition, visibility extension and expiry, SQS redrive to the parking queue, replay identity, duplicates with the inbox, a paused LocalStack and the Go outbox dispatching through the adapter are tested against LocalStack and PostgreSQL (PT-948); the .NET standalone outbox dispatcher is not run against it. The core inbox suppresses a duplicate delivery through the adapter (tested)."
+    },
+    "go-azure-validation": {
+      "sources": [
+        "go/client.go",
+        "go/publish.go",
+        "go/contracts.go"
+      ],
+      "tests": [
+        "go/azureservicebus/validation_test.go"
+      ],
+      "note": "The shared Go pipeline validates before sending and on receipt for any transport; the Service Bus tests prove a refused publish and a dead-lettered invalid delivery."
+    },
+    "go-aws-validation": {
+      "sources": [
+        "go/client.go",
+        "go/publish.go",
+        "go/contracts.go"
+      ],
+      "tests": [
+        "go/awssnssqs/validation_test.go"
+      ],
+      "note": "The shared Go pipeline validates before sending and on receipt for any transport; the SNS/SQS tests prove a refused publish and a parked invalid delivery."
     }
   },
   "rows": [
@@ -1528,9 +1550,9 @@
           ]
         },
         "validation": {
-          "implementation": "unsupported",
+          "implementation": "native",
           "evidence": [
-            "cloud-gaps"
+            "go-azure-validation"
           ]
         },
         "inbox": {
@@ -1634,9 +1656,9 @@
           ]
         },
         "validation": {
-          "implementation": "unsupported",
+          "implementation": "native",
           "evidence": [
-            "cloud-gaps"
+            "go-aws-validation"
           ]
         },
         "inbox": {
