@@ -60,6 +60,10 @@ Status: alpha. Node 20+, ESM only.
 
 **Scheduling.** `Scheduler` delivers an event or command later, at a UTC instant, through a pluggable `ScheduleProvider` (idempotent create, status, cancel, reschedule, explicit `tooLate` races, `AbortSignal` support). `FakeScheduleProvider` is the in-memory test double; the first-party PostgreSQL scheduler is reached through the scheduling gateway with `createProvider("native", { baseUrl })` ([`examples/scheduling-gateway.mjs`](examples/scheduling-gateway.mjs)); Hangfire is `createProvider("hangfire", { baseUrl })` against a gateway on the Hangfire backend; Quartz is `createProvider("quartz", { baseUrl })`. See [`examples/scheduling-fake.mjs`](examples/scheduling-fake.mjs) and the [Scheduling wiki](https://github.com/tomlazelle/PolyTransitProject/wiki/Scheduling).
 
+## Try it
+
+[`examples/first-use/ts`](https://github.com/tomlazelle/PolyTransitProject/tree/main/examples/first-use/ts) installs this package from npm and runs a validated publish, consume and refusal against RabbitMQ and the registry with one command (`bash run.sh`).
+
 ## Choosing a transport
 
 | Transport | Import | Optional peers | Supports |

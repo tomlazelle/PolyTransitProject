@@ -52,6 +52,10 @@ Commands: `m.sends("name:1.0")` / `await m.send("name", "endpoint", payload)` se
 Request/response: `m.requests("req:1.0", "resp:1.0")` then `await m.request("req", "endpoint", payload, timeout=30)` returns the response payload; `m.responds("req:1.0", "resp:1.0", handler)` answers
 (the handler returns the response; `raise RequestFailure("code", "text")` rejects on purpose). Errors: `RequestTimeoutError`, `RequestFailedError`, `InvalidResponseError`. See [`docs/request-response.md`](../docs/request-response.md).
 
+## Try it
+
+[`examples/first-use/python`](https://github.com/tomlazelle/PolyTransitProject/tree/main/examples/first-use/python) installs this package from PyPI and runs a validated publish, consume and refusal against RabbitMQ and the registry with one command (`bash run.sh`).
+
 ## Choosing a transport
 
 | Transport | Install | Supports |

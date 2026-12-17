@@ -22,6 +22,10 @@ curl -f http://localhost:5050/health
 
 Point your applications at `http://localhost:5050` (.NET: `Messaging:ContractRegistry:BaseUrl`; Python `registry_url`; TypeScript `registryUrl`; Go `RegistryURL`). Add `-e Catalog__Enabled=true` to browse the contracts at `http://localhost:5050/catalog/`.
 
+## Try it with a sample
+
+The [first-use fixture](https://github.com/tomlazelle/PolyTransitProject/tree/main/examples/first-use) runs this image with RabbitMQ and a seeded contract, and its samples for .NET, Python, TypeScript and Go each publish a validated message, consume it and show an invalid one refused.
+
 ## Tags
 
 | Tag | Meaning |

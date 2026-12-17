@@ -73,6 +73,7 @@ See [Contract registry](https://tomlazelle.github.io/PolyTransitProject/operatio
 ## Documentation
 
 - [RabbitMQ transport](https://tomlazelle.github.io/PolyTransitProject/transports/rabbitmq)
+- [Run the .NET first-use sample](https://github.com/tomlazelle/PolyTransitProject/tree/main/examples/first-use/dotnet) (validated publish, consume and refusal, one command)
 - [Getting started](https://tomlazelle.github.io/PolyTransitProject/getting-started/installation)
 - [Source and issues](https://github.com/tomlazelle/PolyTransitProject)
 

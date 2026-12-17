@@ -9,8 +9,10 @@
 - First-use sample for Python (`examples/first-use/python/`): the same validated publish, consume and refusal with the published `polytransit` package, pinned in `requirements.txt` and installed into a throwaway virtual environment by `run.sh` (#276).
 - First-use sample for TypeScript (`examples/first-use/ts/`): the same validated publish, consume and refusal with the published `polytransit` npm package (pinned exactly), compiled with `tsc` and run by `run.sh` in a throwaway copy of the folder (#277).
 - First-use sample for Go (`examples/first-use/go/`): the same validated publish, consume and refusal with the published Go module (pinned in `go.mod`, no `replace`), resolved from the public module proxy by `run.sh` (host Go or the `golang` image) in a throwaway copy of the folder (#278).
+- The website quickstart now leads with the four first-use samples (language tabs, version-pinned, with a development-only warning for the no-authentication fixture), and the .NET, Python, TypeScript and Go package READMEs and the Docker Hub overview link to them (#279).
 
 ### Fixed
+- The integration test `Scheduling_survives_a_scheduler_restart_because_state_lives_in_the_database` no longer fails intermittently: it waits for the worker to record `Dispatched` instead of asserting it the moment the consumer receives the message.
 - Feature matrix: Go `validation` on Azure Service Bus and AWS SNS/SQS was marked unsupported although the shared Go pipeline validates for every transport. New tests (`go/azureservicebus/validation_test.go`, `go/awssnssqs/validation_test.go`) prove a payload that breaks its contract is refused before sending and an invalid delivery is dead-lettered or parked as invalid; the cells are now `native` with that evidence (#282).
 
 ### Changed

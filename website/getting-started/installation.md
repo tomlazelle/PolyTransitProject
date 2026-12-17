@@ -50,7 +50,7 @@ docker run -d --name polytransit-registry -p 127.0.0.1:5050:8080 \
   tomlazellegmail/polytransit-registry:latest
 ```
 
-That is a development setup (no authentication). From a clone of the repository, `docker compose up -d rabbitmq contract-registry` starts the registry with RabbitMQ and seeds the sample contracts ([Local environment](/getting-started/local-environment)); for anything shared, see [Contract registry](/operations/registry).
+That is a development setup: no authentication, bound to `127.0.0.1` only, never to be exposed. For anything shared run the registry with `Auth__Mode=Jwt` behind TLS ([Contract registry](/operations/registry)). To see it work end to end first, [run a ready-made sample](/getting-started/quickstart#fastest-path-run-a-ready-made-sample). From a clone of the repository, `docker compose up -d rabbitmq contract-registry` starts the registry with RabbitMQ and seeds the sample contracts ([Local environment](/getting-started/local-environment)).
 
 You can opt out of the registry per contract, explicitly, for prototypes: nothing is fetched or validated and the registry URL becomes optional ([Quickstart](/getting-started/quickstart#without-a-registered-contract)).
 
