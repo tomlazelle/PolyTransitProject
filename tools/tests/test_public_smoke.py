@@ -169,3 +169,27 @@ class NuGetCheckTests(unittest.TestCase):
         bad = nuget.check_scenario(self.ctx({}, failing), "aws")
         self.assertEqual(bad.outcome, "fail")
         self.assertIn("restore or build", bad.detail)
+
+
+class NpmCheckTests(unittest.TestCase):
+    def test_a_core_only_install_must_have_no_cloud_sdk(self):
+        from tools.public_smoke.checks import npm
+        with tempfile.TemporaryDirectory() as d:
+            nm = Path(d)
+            (nm / "polytransit").mkdir()
+            self.assertEqual(npm.leaked_cloud_sdks(nm), [])
+            (nm / "@azure" / "service-bus").mkdir(parents=True)
+            (nm / "@aws-sdk" / "client-sqs").mkdir(parents=True)
+            (nm / "@types" / "node").mkdir(parents=True)
+            self.assertEqual(npm.leaked_cloud_sdks(nm), ["@aws-sdk/client-sqs", "@azure/service-bus"])
+
+    def test_provenance_needs_a_slsa_attestation_for_the_exact_version(self):
+        from tools.public_smoke.checks import npm
+        from tools.public_smoke.core import Context
+        url = "https://registry.npmjs.org/-/npm/v1/attestations/polytransit@0.1.0-alpha.2"
+        good = {url: (200, json.dumps({"attestations": [{"predicateType": "https://slsa.dev/provenance/v1"}]}).encode())}
+        none = {url: (200, json.dumps({"attestations": [{"predicateType": "https://github.com/npm/attestation/tree/main/specs/publish/v0.1"}]}).encode())}
+        make = lambda fx: Context(Versions.parse("0.1.0-alpha.2"), Path(tempfile.mkdtemp()), fx)
+        self.assertEqual(npm.check_provenance(make(good), "0.1.0-alpha.2").outcome, "pass")
+        self.assertEqual(npm.check_provenance(make(none), "0.1.0-alpha.2").outcome, "fail")
+        self.assertEqual(npm.check_provenance(make({}), "0.1.0-alpha.2").outcome, "fail")

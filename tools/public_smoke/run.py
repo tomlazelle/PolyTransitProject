@@ -6,7 +6,7 @@ from pathlib import Path
 
 from .core import FAIL, PASS, ROOT, Context, Result, Versions, write_report
 
-CHECKS = ["published", "nuget"]  # more are added by the per-ecosystem issues (npm, pypi, go, registry-image)
+CHECKS = ["published", "nuget", "npm"]  # more are added by the per-ecosystem issues (pypi, go, registry-image)
 
 
 def load(names):
@@ -39,7 +39,7 @@ def main(argv=None, fixture=None) -> int:
         except Exception as e:  # a crashing check is a failure with its reason, never a silent pass
             found = [Result(name, name, "-", versions.semver, FAIL, detail=f"the check crashed: {type(e).__name__}: {e}")]
         for r in found:
-            print(f"{'PASS' if r.outcome == PASS else 'FAIL'}  {r.ecosystem:7} {r.package} {r.version}" + ("" if r.outcome == PASS else f"  -- {r.detail}"), flush=True)
+            print(f"{'PASS' if r.outcome == PASS else 'FAIL'}  {r.ecosystem:7} {r.check}: {r.package} {r.version}" + ("" if r.outcome == PASS else f"  -- {r.detail}"), flush=True)
         results += found
     doc = write_report(out, args.version, versions, results)
     print(f"\nreport: {out / 'report.md'}\n{doc['overall'].upper()}: {sum(r.outcome == PASS for r in results)}/{len(results)} checks passed")
