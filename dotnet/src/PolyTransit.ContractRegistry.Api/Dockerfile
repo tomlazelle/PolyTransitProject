@@ -1,8 +1,9 @@
 # Contract Registry API image: the one way to build the registry (docker-compose.yml, docker-compose.registry.yml, CI and the docs all use it).
 # Build from the repository root:
 #   docker build -f dotnet/src/PolyTransit.ContractRegistry.Api/Dockerfile -t polytransit-registry .
+# The build stage runs on the build host's own architecture (the published output is portable: UseAppHost=false), so a multi-platform build needs no emulation of the compiler.
 # Optional build arguments feed the OCI labels: --build-arg VERSION=... --build-arg REVISION=$(git rev-parse HEAD) --build-arg CREATED=$(date -u +%FT%TZ)
-FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
+FROM --platform=$BUILDPLATFORM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 WORKDIR /src
 # Restore first, from the project files alone, so a source change does not invalidate the package layer.
 COPY dotnet/Directory.Build.props dotnet/Directory.Build.props
