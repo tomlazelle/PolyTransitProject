@@ -138,7 +138,7 @@ Real-cloud evidence: rabbitmq: **not-applicable**; azure-service-bus: **passed**
 
 Go has an Azure Service Bus adapter for events, commands and the outbox (PT-936, PT-937, PT-938, its own module) and an AWS SNS/SQS adapter for events, commands and the outbox (PT-946, PT-947, PT-948, its own module), TypeScript has an Azure Service Bus adapter for events, commands and the outbox, and an AWS SNS/SQS adapter for events, commands and the outbox, and Python's AWS adapter carries events and commands with the outbox. Protocol interoperability and a pluggable transport interface do not provide native cloud SDK parity. A real Azure Service Bus namespace (run 49862018507) and a real AWS account (run 49904207601) passed the live smoke tests for all four SDKs on 2026-12-16 (events and commands, plus the outbox message-id identity in .NET); a second run on both clouds (49916154018) also covered retry, poison/redrive, inbox duplicates and outbox redelivery for all four SDKs. The standalone .NET outbox worker against the Go adapters' rows has no real-cloud run.
 
-Sources: [docs/transports.md](../docs/transports.md), [docs/live-cloud.md](../docs/live-cloud.md).
+Sources: [docs/transports.md](../docs/transports.md), [docs/live-cloud.md](../docs/live-cloud.md), [docs/failed-messages.md](../docs/failed-messages.md).
 
 Tests: No shipped implementation to test.
 
@@ -146,7 +146,7 @@ Tests: No shipped implementation to test.
 
 Cloud adapters do not implement request/reply or registry notification listeners. SDK admin tooling is RabbitMQ-only; cloud operator replay recipes are not an SDK admin API.
 
-Sources: [docs/transports.md](../docs/transports.md).
+Sources: [docs/transports.md](../docs/transports.md), [docs/failed-messages.md](../docs/failed-messages.md).
 
 Tests: [dotnet/tests/PolyTransit.Client.Tests/TransportCapabilityTests.cs](../dotnet/tests/PolyTransit.Client.Tests/TransportCapabilityTests.cs).
 
