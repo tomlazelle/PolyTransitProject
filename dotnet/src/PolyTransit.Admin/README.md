@@ -12,6 +12,12 @@ The `polytransit-admin` operator tool for PolyTransit on RabbitMQ: inspect and r
 
 When a handler keeps failing, its message ends in `<queue>._error`; a message that breaks its contract ends in `<queue>._invalid`. After you fix the cause, this tool lists those messages and moves them back to the queue they failed in. It is a .NET tool, so it needs the .NET SDK or runtime on the machine that runs it.
 
+## Requirements
+
+- Runtime: .NET 10 (`net10.0`).
+- A RabbitMQ broker whose `_error` and `_invalid` queues you want to inspect or replay, installed as a .NET tool (the .NET SDK or runtime).
+- Guide: [Replay and the error queues](https://tomlazelle.github.io/PolyTransitProject/operations/replay).
+
 ## Install
 
 ```bash

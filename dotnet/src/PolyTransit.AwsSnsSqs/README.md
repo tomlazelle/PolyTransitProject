@@ -12,6 +12,12 @@ The AWS SNS/SQS transport for PolyTransit .NET (events and commands): SNS topics
 
 Use it when your events must travel over AWS instead of RabbitMQ. The wire format is the same as on RabbitMQ, so Python, TypeScript and Go services using their own AWS adapters interoperate with it. Request/reply, notifications and scheduling are not supported on this transport and fail with an explicit error rather than degrading.
 
+## Requirements
+
+- Runtime: .NET 10 (`net10.0`).
+- An AWS account (or LocalStack) with SNS and SQS, and `PolyTransit.Client` plus a reachable Contract Registry.
+- Guide: [AWS SNS/SQS](https://tomlazelle.github.io/PolyTransitProject/transports/aws-sns-sqs).
+
 ## Install
 
 ```bash

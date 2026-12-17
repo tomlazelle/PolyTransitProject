@@ -12,6 +12,12 @@ An Azure Blob Storage body store for PolyTransit scheduling: it keeps large sche
 
 A scheduled message's body is normally kept in the scheduling engine's tables. A body store keeps large bodies elsewhere and leaves only a reference in the engine, which keeps those tables small. Register it next to a scheduling provider (`PolyTransit.Scheduling.Postgres`, `.Hangfire` or `.Quartz`).
 
+## Requirements
+
+- Runtime: .NET 10 (`net10.0`).
+- An Azure Blob Storage container for large scheduled message bodies, used with one of the scheduling packages.
+- Guide: [Scheduled body storage](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/scheduling-body-storage.md).
+
 ## Install
 
 ```bash

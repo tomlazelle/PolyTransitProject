@@ -12,6 +12,12 @@ The MongoDB transactional outbox for PolyTransit .NET: messages are written in t
 
 A transactional outbox writes the message as a row in the same database transaction as your business change; a dispatcher publishes committed rows afterwards and retries until the broker confirms. Delivery is at-least-once under a stable message id, so consumers should deduplicate (see `PolyTransit.Inbox.Postgres`). MongoDB multi-document transactions need a replica set or a sharded cluster; the host fails to start with an actionable message on a standalone server.
 
+## Requirements
+
+- Runtime: .NET 10 (`net10.0`).
+- MongoDB as a replica set or sharded cluster (multi-document transactions; a standalone server is refused at startup), and `PolyTransit.Client` with a transport.
+- Guide: [Transactional outbox](https://tomlazelle.github.io/PolyTransitProject/guide/outbox).
+
 ## Install
 
 ```bash

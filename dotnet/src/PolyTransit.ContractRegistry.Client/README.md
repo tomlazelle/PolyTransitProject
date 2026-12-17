@@ -12,6 +12,12 @@ The HTTP client for the PolyTransit Contract Registry. It loads contracts once a
 
 `PolyTransit.Client` already references this package, so a service that uses `AddMessaging` does not install it separately. Reference it directly only for a tool or service that has to talk to the registry's HTTP API without the messaging runtime.
 
+## Requirements
+
+- Runtime: .NET 10 (`net10.0`).
+- A reachable Contract Registry (the published Docker image `tomlazellegmail/polytransit-registry`).
+- Runnable example: the [.NET first-use sample](https://github.com/tomlazelle/PolyTransitProject/tree/main/examples/first-use/dotnet) (validated publish, consume and refusal, one command).
+
 ## Install
 
 ```bash

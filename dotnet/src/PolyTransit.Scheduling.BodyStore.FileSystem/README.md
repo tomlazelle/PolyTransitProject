@@ -12,6 +12,12 @@ A server-storage body store for PolyTransit scheduling: it keeps large scheduled
 
 A scheduled message's body is normally kept in the scheduling engine's tables. A body store keeps large bodies elsewhere and leaves only a reference in the engine, which keeps those tables small. Register it next to a scheduling provider (`PolyTransit.Scheduling.Postgres`, `.Hangfire` or `.Quartz`). Every process that schedules or dispatches must see the same directory (a mounted volume).
 
+## Requirements
+
+- Runtime: .NET 10 (`net10.0`).
+- A directory on a disk that every scheduler and worker can read (a shared volume when they run on different machines), used with one of the scheduling packages.
+- Guide: [Scheduled body storage](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/scheduling-body-storage.md).
+
 ## Install
 
 ```bash

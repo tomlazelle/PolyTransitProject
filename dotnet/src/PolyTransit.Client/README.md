@@ -12,6 +12,12 @@ The PolyTransit runtime for .NET: contract cache, local JSON Schema validation, 
 
 This is the package every .NET service installs first. Add one transport package next to it (`PolyTransit.RabbitMQ`, `PolyTransit.AzureServiceBus` or `PolyTransit.AwsSnsSqs`). A transactional outbox, an inbox or scheduling are separate packages you add only when you need them.
 
+## Requirements
+
+- Runtime: .NET 10 (`net10.0`).
+- A broker through one transport package (for example `PolyTransit.RabbitMQ`) and a reachable Contract Registry (see "Before you run it").
+- Runnable example: the [.NET first-use sample](https://github.com/tomlazelle/PolyTransitProject/tree/main/examples/first-use/dotnet) (validated publish, consume and refusal, one command).
+
 ## Install
 
 ```bash

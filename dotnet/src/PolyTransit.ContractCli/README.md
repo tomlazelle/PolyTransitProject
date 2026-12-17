@@ -12,6 +12,12 @@ The `polytransit-contracts` command-line tool for CI: lint, validate, diff, chec
 
 Contracts are JSON Schema files laid out as `<domain>/<message-name>/<version>.json`. This tool checks them offline, asks the registry whether a change is compatible, and publishes new versions, so a breaking change fails a pull request instead of production. It is a .NET tool, so it needs the .NET SDK or runtime on the machine that runs it.
 
+## Requirements
+
+- Runtime: .NET 10 (`net10.0`).
+- Installed as a .NET tool, so the .NET SDK or runtime; `compatibility` and `publish` also need a reachable Contract Registry.
+- Guide: [Contract CI](https://tomlazelle.github.io/PolyTransitProject/tooling/contract-ci).
+
 ## Install
 
 ```bash

@@ -12,6 +12,12 @@ The Quartz.NET scheduling provider for PolyTransit .NET: schedule events and com
 
 Scheduling lets you publish an event or send a command at a future time. In .NET you register one scheduling provider next to your transport; `IMessageScheduler` then schedules, reads the status of, cancels and reschedules messages. Scheduling needs a transport that supports it (RabbitMQ). Choose this when you already run Quartz.NET; Quartz never drops a missed or past-due schedule and dispatches it as soon as a node is back.
 
+## Requirements
+
+- Runtime: .NET 10 (`net10.0`).
+- A durable Quartz job store, and `PolyTransit.Client` with a transport.
+- Guide: [Scheduling](https://tomlazelle.github.io/PolyTransitProject/guide/scheduling).
+
 ## Install
 
 ```bash

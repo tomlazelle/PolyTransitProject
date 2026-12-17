@@ -12,6 +12,12 @@ The PostgreSQL inbox store for PolyTransit .NET: durable duplicate suppression f
 
 Delivery is at-least-once, so a handler can see the same message id twice. The inbox records processed message ids so a duplicate is dropped before your handler runs, and survives a restart. Use it with any transport and pair it with an outbox on the publishing side.
 
+## Requirements
+
+- Runtime: .NET 10 (`net10.0`).
+- A PostgreSQL database for the inbox table, and `PolyTransit.Client` with a transport.
+- Guide: [Idempotency and the inbox](https://tomlazelle.github.io/PolyTransitProject/guide/idempotency).
+
 ## Install
 
 ```bash

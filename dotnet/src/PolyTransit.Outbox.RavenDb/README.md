@@ -12,6 +12,12 @@ The RavenDB transactional outbox for PolyTransit .NET: messages are written in t
 
 A transactional outbox writes the message as a row in the same database transaction as your business change; a dispatcher publishes committed rows afterwards and retries until the broker confirms. Delivery is at-least-once under a stable message id, so consumers should deduplicate (see `PolyTransit.Inbox.Postgres`). Everything one `SaveChangesAsync` sends commits as one transaction on one database; use one session per unit of work.
 
+## Requirements
+
+- Runtime: .NET 10 (`net10.0`).
+- A RavenDB server, and `PolyTransit.Client` with a transport.
+- Guide: [Transactional outbox](https://tomlazelle.github.io/PolyTransitProject/guide/outbox).
+
 ## Install
 
 ```bash
