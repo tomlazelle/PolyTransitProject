@@ -79,7 +79,7 @@ jobs:
             | curl -fsS -H 'Content-Type: application/json' -d @- https://hub.docker.com/v2/auth/token | jq -r .access_token)" || jwt=""
           if [ -z "$jwt" ] || [ "$jwt" = null ]; then echo "::warning::could not authenticate to Docker Hub to update the overview"; exit 0; fi
           body="$(jq -n --rawfile d dotnet/src/PolyTransit.ContractRegistry.Api/DOCKERHUB.md \
-            '{full_description:$d, description:"PolyTransit Contract Registry: stores the JSON Schema contracts that PolyTransit apps validate against."}')"
+            '{full_description:$d, description:"PolyTransit Contract Registry: the JSON Schema contracts PolyTransit apps validate against."}')"
           code="$(curl -sS -o /tmp/hub.out -w '%{http_code}' -X PATCH -H "Authorization: JWT $jwt" -H 'Content-Type: application/json' \
             -d "$body" "https://hub.docker.com/v2/repositories/$USER_NAME/polytransit-registry/")"
           if [ "$code" = 200 ]; then echo "Docker Hub overview updated"; else echo "::warning::Docker Hub refused the overview update (HTTP $code): the token needs Read, Write & Delete"; cat /tmp/hub.out; fi
