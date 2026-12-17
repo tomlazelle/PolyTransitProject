@@ -14,7 +14,7 @@ automatic retries, error queues) but changes where the source of truth lives.
 | Cross-language wire format | not a goal | the point: one documented protocol, one conformance suite |
 | Validation | not described here | against the schema, locally, before publish and before your handler |
 | Contract governance | not described here | registry, compatibility checks, CI tooling, change notifications |
-| Maturity | see its own documentation | alpha (`0.1.0-alpha.1`) |
+| Maturity | see its own documentation | alpha (`0.1.0-alpha.2`) |
 
 What PolyTransit does **not** do:
 
