@@ -1,0 +1,28 @@
+# First-use fixture
+
+RabbitMQ and the Contract Registry from **published images**, with the sample contract `orders.order-submitted:1.0` already registered.
+The language samples and the public-feed smoke checks share it, so the registry setup exists once. Nothing here builds the PolyTransit repository.
+
+```sh
+docker compose -f examples/first-use/compose.yaml up -d --wait
+# Registry:  http://127.0.0.1:5050   (contract catalog at /catalog/)
+# RabbitMQ:  amqp://guest:guest@127.0.0.1:5672/   (management UI http://127.0.0.1:15672)
+docker compose -f examples/first-use/compose.yaml down -v     # teardown, deletes the data
+```
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `POLYTRANSIT_VERSION` | `0.1.0-alpha.2` | The registry image tag. Pin the release your SDK packages come from. |
+| `POLYTRANSIT_REGISTRY_PORT` | `5050` | Host port of the registry (loopback only). |
+| `POLYTRANSIT_AMQP_PORT`, `POLYTRANSIT_RABBITMQ_UI_PORT` | `5672`, `15672` | Host ports of RabbitMQ (loopback only). |
+
+**Development only.** The registry runs with `Auth__Mode=Disabled` (the registry refuses that outside the `Development` environment) and RabbitMQ keeps its
+default `guest` account, so every port is bound to `127.0.0.1`. Never expose this configuration. For a shared deployment use `Auth__Mode=Jwt` behind TLS
+and a RabbitMQ user of your own ([registry security](../../docs/registry-security.md), [running the registry](../../docs/registry-docker.md)).
+
+To add a contract, put `<domain>/<name>/<version>.json` under `contracts/` and restart the registry (`docker compose ... restart registry`). A published
+version is immutable: changing an existing version file makes the registry refuse to start, so add a new version file, or `down -v` to start from empty data.
+
+`bash examples/first-use/check.sh` starts a separate copy of the fixture (its own project name and ports, so it never touches yours), proves it is healthy and
+seeded, and tears it down. `tools/tests/test_first_use_fixture.py` keeps `contracts/orders/order-submitted/1.0.json` identical to the repository contract and the
+default image tag equal to the current release version.

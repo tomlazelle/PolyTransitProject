@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Added
+- `examples/first-use/`: a shared Compose fixture with RabbitMQ and the Contract Registry from published images (version pinned by `POLYTRANSIT_VERSION`, loopback ports, development-only authentication warning) and the sample contract `orders.order-submitted:1.0` seeded from its own folder. The language samples (#275 to #278) and the registry-image smoke check will build on it. A CI test keeps its sample contract and default image tag in step with the repository (#274).
 - A local-only public-feed smoke harness, `bash tools/public-smoke/run.sh <version>`: pins one release, spells its version per ecosystem and writes a Markdown and JSON report. Its first check confirms that all 19 NuGet packages, the npm and PyPI packages, the three Go module tags and the registry image tag are served (#268).
 
 ### Fixed

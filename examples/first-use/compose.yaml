@@ -1,0 +1,39 @@
+# First-use fixture: RabbitMQ and the Contract Registry, from published images only (nothing is built from this repository).
+#   docker compose -f examples/first-use/compose.yaml up -d --wait     # start and wait until both are healthy
+#   docker compose -f examples/first-use/compose.yaml down -v          # stop and delete the data
+# DEVELOPMENT ONLY: the registry runs with authentication disabled (Auth__Mode=Disabled, allowed only in the Development environment) and
+# RabbitMQ keeps its default guest account, so every port is bound to 127.0.0.1. Do not expose this configuration. For anything shared use
+# Auth__Mode=Jwt behind TLS (docs/registry-security.md).
+name: polytransit-first-use
+
+services:
+  rabbitmq:
+    image: rabbitmq:4-management-alpine
+    ports:
+      - "127.0.0.1:${POLYTRANSIT_AMQP_PORT:-5672}:5672"
+      - "127.0.0.1:${POLYTRANSIT_RABBITMQ_UI_PORT:-15672}:15672"
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 10s
+      retries: 20
+
+  registry:
+    # Pin a released version; the default is the release this fixture was written for.
+    image: tomlazellegmail/polytransit-registry:${POLYTRANSIT_VERSION:-0.1.0-alpha.2}
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      Auth__Mode: Disabled
+      Catalog__Enabled: "true"
+      Registry__Storage__Provider: sqlite
+      Registry__Storage__ConnectionString: "Data Source=/data/contracts.db"
+      # The sample contract is registered at startup from ./contracts (domain/name/version.json), not from the repository's contracts/.
+      Seeding__Directory: /contracts
+    volumes:
+      - registry-data:/data
+      - ./contracts:/contracts:ro
+    ports:
+      - "127.0.0.1:${POLYTRANSIT_REGISTRY_PORT:-5050}:8080"
+
+volumes:
+  registry-data:
