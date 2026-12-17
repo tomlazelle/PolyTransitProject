@@ -4,6 +4,8 @@ Python SDK for [PolyTransit](https://github.com/tomlazelle/PolyTransitProject): 
 It speaks protocol v1 ([`docs/protocol.md`](../docs/protocol.md)) and passes the shared [`conformance/`](../conformance/README.md) suite,
 so it interoperates with the .NET SDK.
 
+> **Needs a running Contract Registry.** The SDK is one half of the setup: contracts are fetched from the Contract Registry, a separate service you run (a container built from the repository; it is not a package), once at startup, and a service whose contract cannot be fetched does not start. For development run `docker compose up -d rabbitmq contract-registry` from a clone of the repository. A contract can opt out explicitly for prototypes (below).
+
 ```python
 import asyncio
 from polytransit import Messaging

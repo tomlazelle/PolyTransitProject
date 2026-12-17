@@ -2,7 +2,7 @@
 
 After this page you have defined a message, published it and consumed it, in the language of your choice, using the `orders.order-submitted:1.0` contract. Because every SDK uses the same contract, a message published by one language is consumed by any other.
 
-Prerequisites: [install the SDK](/getting-started/installation) and start the [local environment](/getting-started/local-environment) (`docker compose up -d rabbitmq contract-registry`).
+Prerequisites: [install the SDK](/getting-started/installation) and start the [local environment](/getting-started/local-environment) (`docker compose up -d rabbitmq contract-registry`). **The Contract Registry must be running**: it is a separate service, not part of the SDK package, and the services below fetch their contract from it at startup (see [what you also need to run](/getting-started/installation#what-you-also-need-to-run)).
 
 ## 1. The contract
 
