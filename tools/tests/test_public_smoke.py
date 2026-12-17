@@ -49,7 +49,7 @@ class RunTests(unittest.TestCase):
         self.assertEqual(len(ids), 19)
         fixture = {f"https://api.nuget.org/v3-flatcontainer/{i.lower()}/0.1.0-alpha.2/{i.lower()}.nuspec": (200, b"<package/>") for i in ids}
         fixture["https://registry.npmjs.org/polytransit/0.1.0-alpha.2"] = (200, json.dumps({"dist": {"integrity": "sha512-x"}}).encode())
-        fixture["https://pypi.org/pypi/polytransit/0.1.0a2/json"] = (200, json.dumps({"urls": [{"digests": {"sha256": "ab"}}]}).encode())
+        fixture["https://pypi.org/pypi/polytransit/0.1.0a2/json"] = (200, json.dumps({"urls": [{"filename": "x.whl", "digests": {"sha256": "ab"}}]}).encode())
         for mod in published.GO_MODULES:
             fixture[f"https://proxy.golang.org/{go_proxy_escape(mod)}/@v/v0.1.0-alpha.2.info"] = (200, json.dumps({"Version": "v0.1.0-alpha.2"}).encode())
         fixture["https://hub.docker.com/v2/repositories/tomlazellegmail/polytransit-registry/tags/0.1.0-alpha.2"] = (200, json.dumps({"digest": "sha256:cd"}).encode())
@@ -59,11 +59,17 @@ class RunTests(unittest.TestCase):
         self.assertEqual(len(doc["results"]), 19 + 1 + 1 + 3 + 1)
         for key in SCHEMA["required"]:
             self.assertIn(key, doc)
+        item = SCHEMA["properties"]["results"]["items"]["properties"]
+        self.assertIn(doc["overall"], SCHEMA["properties"]["overall"]["enum"])
         for r in doc["results"]:
-            for key in SCHEMA["properties"]["results"]["items"]["required"]:
-                self.assertIn(key, r)
-        digests = {r["ecosystem"]: r["digest"] for r in doc["results"] if r["ecosystem"] != "nuget"}
-        self.assertEqual((digests["npm"], digests["pypi"], digests["docker"]), ("sha512-x", "sha256:ab", "sha256:cd"))
+            self.assertEqual(set(r), set(SCHEMA["properties"]["results"]["items"]["required"]))
+            self.assertIn(r["outcome"], item["outcome"]["enum"])
+            self.assertIsInstance(r["commands"], list)
+            for key in ("ecosystem", "check", "package", "version", "url", "digest", "detail", "log"):
+                self.assertIsInstance(r[key], str, key)
+        digests = {r["ecosystem"]: r["digest"] for r in doc["results"] if r["ecosystem"] not in ("nuget", "go")}
+        self.assertEqual((digests["npm"], digests["pypi"], digests["docker"]), ("sha512-x", "x.whl=sha256:ab", "sha256:cd"))
+        self.assertTrue(all(r["digest"] == "" for r in doc["results"] if r["ecosystem"] == "go"))
 
     def test_a_crashing_check_is_a_failure_not_a_pass(self):
         orig = published.run
@@ -74,6 +80,17 @@ class RunTests(unittest.TestCase):
             published.run = orig
         self.assertEqual(code, 1)
         self.assertIn("boom", doc["results"][0]["detail"])
+
+    def test_a_non_json_answer_is_one_failed_result_and_the_other_results_survive(self):
+        ids = published.nuget_ids()
+        fixture = {f"https://api.nuget.org/v3-flatcontainer/{i.lower()}/0.1.0-alpha.2/{i.lower()}.nuspec": (200, b"<package/>") for i in ids}
+        fixture["https://registry.npmjs.org/polytransit/0.1.0-alpha.2"] = (200, b"<html>captive portal</html>")
+        code, doc, _ = self.run_with("0.1.0-alpha.2", fixture)
+        self.assertEqual(code, 1)
+        self.assertEqual(sum(r["outcome"] == "pass" for r in doc["results"] if r["ecosystem"] == "nuget"), 19)
+        npm = [r for r in doc["results"] if r["ecosystem"] == "npm"][0]
+        self.assertEqual(npm["outcome"], "fail")
+        self.assertIn("502", npm["detail"])
 
     def test_a_bad_version_is_a_usage_error(self):
         self.assertEqual(smoke.main(["latest"]), 2)

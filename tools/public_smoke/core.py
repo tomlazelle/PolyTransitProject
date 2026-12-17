@@ -76,20 +76,34 @@ class Context:
         return Path(tempfile.mkdtemp(prefix=f"polytransit-smoke-{name}-"))
 
     def http_json(self, url: str):
+        """(status, parsed JSON or None). A 200 whose body is not JSON (an HTML error page) is reported as status 502."""
         status, body = self.http(url)
-        return status, (json.loads(body) if status == 200 and body else None)
-
-    def http(self, url: str, timeout: int = 30):
-        if self.fixture is not None:
-            return self.fixture.get(url, (404, b""))[0], self.fixture.get(url, (404, b""))[1]
-        req = urllib.request.Request(url, headers={"User-Agent": "polytransit-public-smoke"})
+        if status != 200 or not body:
+            return status, None
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as r:
-                return r.status, r.read()
-        except urllib.error.HTTPError as e:
-            return e.code, b""
-        except OSError:
-            return 0, b""
+            return status, json.loads(body)
+        except ValueError:
+            return 502, None
+
+    def http(self, url: str, timeout: int = 30, attempts: int = 4):
+        """(status, body). 404 and 410 mean 'not served'; 0, 429 and 5xx are retried with backoff because the public registries flake."""
+        if self.fixture is not None:
+            return self.fixture.get(url, (404, b""))
+        status, body = 0, b""
+        for attempt in range(attempts):
+            req = urllib.request.Request(url, headers={"User-Agent": "polytransit-public-smoke"})
+            try:
+                with urllib.request.urlopen(req, timeout=timeout) as r:
+                    return r.status, r.read()
+            except urllib.error.HTTPError as e:
+                status, body = e.code, b""
+            except OSError:
+                status, body = 0, b""
+            if status not in (0, 429) and status < 500:
+                return status, body
+            if attempt + 1 < attempts:
+                time.sleep(2 ** attempt)
+        return status, body
 
     def run(self, argv: list[str], cwd: Path, name: str, env: dict | None = None, timeout: int = 900) -> tuple[int, Path]:
         """Run a command, keep its full output in logs/<name>.log and return (exit code, log path)."""
@@ -128,13 +142,17 @@ def report_json(version: str, versions: Versions, results: list[Result]) -> dict
     }
 
 
+def _cell(value) -> str:
+    return str(value).replace("|", "/").replace("\n", " ")
+
+
 def report_markdown(doc: dict) -> str:
     lines = [f"# Public-feed smoke report: {doc['release']}", "",
              f"Generated {doc['generated']}. Overall: **{doc['overall'].upper()}**.", "",
              "| Ecosystem | Check | Package | Version | Outcome | Digest | Detail |", "| --- | --- | --- | --- | --- | --- | --- |"]
     for r in doc["results"]:
-        pkg = f"[{r['package']}]({r['url']})" if r["url"] else r["package"]
-        lines.append(f"| {r['ecosystem']} | {r['check']} | {pkg} | {r['version']} | {r['outcome'].upper()} | {r['digest'] or ''} | {r['detail'].replace('|', '/')} |")
+        pkg = f"[{_cell(r['package'])}]({_cell(r['url'])})" if r["url"] else _cell(r["package"])
+        lines.append(f"| {_cell(r['ecosystem'])} | {_cell(r['check'])} | {pkg} | {_cell(r['version'])} | {r['outcome'].upper()} | {_cell(r['digest'])} | {_cell(r['detail'])} |")
     cmds = [(r, c) for r in doc["results"] for c in r["commands"]]
     if cmds:
         lines += ["", "## Commands", ""]

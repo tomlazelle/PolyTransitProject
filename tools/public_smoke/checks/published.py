@@ -14,8 +14,10 @@ GO_MODULES = ["github.com/tomlazelle/PolyTransitProject/go", "github.com/tomlaze
 def nuget_ids() -> list[str]:
     ids = []
     for proj in sorted((ROOT / "dotnet" / "src").glob("*/*.csproj")):
-        if re.search(r"<IsPackable>\s*true\s*</IsPackable>", proj.read_text(encoding="utf-8-sig")):
-            ids.append(proj.parent.name)
+        text = re.sub(r"<!--.*?-->", "", proj.read_text(encoding="utf-8-sig"), flags=re.S)  # a commented-out line is not a setting
+        if re.search(r"<IsPackable>\s*true\s*</IsPackable>", text):
+            ident = re.search(r"<PackageId>\s*([^<\s]+)\s*</PackageId>", text)
+            ids.append(ident.group(1) if ident else proj.parent.name)
     return ids
 
 
@@ -32,15 +34,16 @@ def run(ctx):
     out.append(Result("npm", "published", "polytransit", v.semver, PASS if status == 200 else FAIL, f"https://www.npmjs.com/package/polytransit/v/{v.semver}",
                       digest=(doc or {}).get("dist", {}).get("integrity", ""), detail="" if status == 200 else f"registry.npmjs.org does not serve polytransit {v.semver} (HTTP {status})"))
     status, doc = ctx.http_json(f"https://pypi.org/pypi/polytransit/{v.pypi}/json")
-    sha = ((doc or {}).get("urls") or [{}])[0].get("digests", {}).get("sha256", "")
+    files = (doc or {}).get("urls") or []
+    sha = ", ".join(f"{f.get('filename', '?')}=sha256:{f.get('digests', {}).get('sha256', '')}" for f in files)
     out.append(Result("pypi", "published", "polytransit", v.pypi, PASS if status == 200 else FAIL, f"https://pypi.org/project/polytransit/{v.pypi}/",
-                      digest=("sha256:" + sha) if sha else "", detail="" if status == 200 else f"pypi.org does not serve polytransit {v.pypi} (HTTP {status})"))
+                      digest=sha, detail="" if status == 200 else f"pypi.org does not serve polytransit {v.pypi} (HTTP {status})"))
     for mod in GO_MODULES:
         url = f"https://proxy.golang.org/{go_proxy_escape(mod)}/@v/{v.go}.info"
-        # the tag of a nested module carries its directory: go/v..., go/azureservicebus/v...
+        # the proxy knows a nested module by its path (.../go/azureservicebus); the git tag go/azureservicebus/v... is the proxy's business. No digest: .info carries only the version.
         status, doc = ctx.http_json(url)
         out.append(Result("go", "published", mod, v.go, PASS if status == 200 else FAIL, f"https://pkg.go.dev/{mod}@{v.go}",
-                          digest=(doc or {}).get("Version", "") if doc else "", detail="" if status == 200 else f"proxy.golang.org does not serve {mod}@{v.go} (HTTP {status})"))
+                          detail="" if status == 200 else f"proxy.golang.org does not serve {mod}@{v.go} (HTTP {status})"))
     url = f"https://hub.docker.com/v2/repositories/{DOCKER_IMAGE}/tags/{urllib.parse.quote(v.semver)}"
     status, doc = ctx.http_json(url)
     out.append(Result("docker", "published", f"{DOCKER_IMAGE}:{v.semver}", v.semver, PASS if status == 200 else FAIL, f"https://hub.docker.com/r/{DOCKER_IMAGE}/tags",
