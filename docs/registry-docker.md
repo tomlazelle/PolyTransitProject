@@ -33,7 +33,7 @@ docker run -d --name polytransit-registry -p 127.0.0.1:5050:8080 \
 curl -f http://localhost:5050/health
 ```
 
-For anything shared, configure authentication and storage as described in [registry-security.md](registry-security.md); the image holds no storage or auth default. The image is published by the workflow `publish-registry-image.yml` (on every GitHub Release, or by hand from the Actions tab) after `packaging/verify-registry-image.sh` has passed; it needs the `release` environment's secret `DOCKERHUB_PUSH_TOKEN` (a Docker Hub token with Read & Write) and variable `DOCKERHUB_USERNAME`.
+For anything shared, configure authentication and storage as described in [registry-security.md](registry-security.md); the image holds no storage or auth default. The image is published by the workflow `publish-registry-image.yml` (on every GitHub Release, or by hand from the Actions tab) after `packaging/verify-registry-image.sh` has passed; its Docker Hub overview page is [`DOCKERHUB.md`](../dotnet/src/PolyTransit.ContractRegistry.Api/DOCKERHUB.md), synced by the same workflow (that step needs a token with Read, Write & Delete; with a Read & Write token it warns and you can paste the file into the repository's Overview on hub.docker.com). It needs the `release` environment's secret `DOCKERHUB_PUSH_TOKEN` (a Docker Hub token with Read, Write & Delete; Read & Write is enough for the image alone) and variable `DOCKERHUB_USERNAME`.
 
 ## Build and run without Compose
 
