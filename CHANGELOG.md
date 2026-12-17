@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Fixed
+- Feature matrix: Go `validation` on Azure Service Bus and AWS SNS/SQS was marked unsupported although the shared Go pipeline validates for every transport. New tests (`go/azureservicebus/validation_test.go`, `go/awssnssqs/validation_test.go`) prove a payload that breaks its contract is refused before sending and an invalid delivery is dead-lettered or parked as invalid; the cells are now `native` with that evidence (#282).
+
 ## 0.1.0-alpha.2
 
 Documentation release: every NuGet package now has its own README as its package page, and the registry image has a Docker Hub overview. No API changes.

@@ -107,7 +107,7 @@ Real-cloud evidence: rabbitmq: **not-applicable**; azure-service-bus: **passed**
 | pubsub | native ([go-pubsub](#evidence-go-pubsub)) | native ([go-azure-events](#evidence-go-azure-events)) | native ([go-aws-events](#evidence-go-aws-events)) |
 | commands | native ([go-commands](#evidence-go-commands)) | native ([go-azure-events](#evidence-go-azure-events)) | native ([go-aws-events](#evidence-go-aws-events)) |
 | replies | native ([go-replies](#evidence-go-replies)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
-| validation | native ([go-validation](#evidence-go-validation)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
+| validation | native ([go-validation](#evidence-go-validation)) | native ([go-azure-validation](#evidence-go-azure-validation)) | native ([go-aws-validation](#evidence-go-aws-validation)) |
 | inbox | native ([go-inbox](#evidence-go-inbox)) | native ([go-azure-events](#evidence-go-azure-events)) | native ([go-aws-events](#evidence-go-aws-events)) |
 | outbox | native ([go-outbox](#evidence-go-outbox)) | native ([go-azure-events](#evidence-go-azure-events), [go-outbox](#evidence-go-outbox)) | native ([go-aws-events](#evidence-go-aws-events), [go-outbox](#evidence-go-outbox)) |
 | scheduling | gateway ([go-scheduling](#evidence-go-scheduling)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
@@ -555,6 +555,22 @@ Separate Go module github.com/tomlazelle/PolyTransitProject/go/awssnssqs (the co
 Sources: [go/awssnssqs/transport.go](../go/awssnssqs/transport.go), [go/transport_adapter.go](../go/transport_adapter.go), [docs/aws-sns-sqs-go.md](../docs/aws-sns-sqs-go.md), [docs/aws-sns-sqs.md](../docs/aws-sns-sqs.md).
 
 Tests: [go/awssnssqs/transport_test.go](../go/awssnssqs/transport_test.go), [go/transport_adapter_test.go](../go/transport_adapter_test.go), [go/awssnssqs/commands_test.go](../go/awssnssqs/commands_test.go), [go/awssnssqs/reliability_test.go](../go/awssnssqs/reliability_test.go), [go/outbox_test.go](../go/outbox_test.go).
+
+### Evidence go-azure-validation
+
+The shared Go pipeline validates before sending and on receipt for any transport; the Service Bus tests prove a refused publish and a dead-lettered invalid delivery.
+
+Sources: [go/client.go](../go/client.go), [go/publish.go](../go/publish.go), [go/contracts.go](../go/contracts.go).
+
+Tests: [go/azureservicebus/validation_test.go](../go/azureservicebus/validation_test.go).
+
+### Evidence go-aws-validation
+
+The shared Go pipeline validates before sending and on receipt for any transport; the SNS/SQS tests prove a refused publish and a parked invalid delivery.
+
+Sources: [go/client.go](../go/client.go), [go/publish.go](../go/publish.go), [go/contracts.go](../go/contracts.go).
+
+Tests: [go/awssnssqs/validation_test.go](../go/awssnssqs/validation_test.go).
 
 ## Maintenance gate
 
