@@ -1,0 +1,48 @@
+# PolyTransit.Scheduling.BodyStore.Aws
+
+An AWS S3 body store for PolyTransit scheduling: it keeps large scheduled message bodies in an S3 (or S3-compatible) bucket instead of the scheduling engine's tables.
+
+> **Pre-release.** PolyTransit is at version 0.1 (alpha); APIs can still change before 1.0.
+
+## About PolyTransit
+
+[PolyTransit](https://github.com/tomlazelle/PolyTransitProject) is a language-neutral messaging SDK over RabbitMQ for .NET, Python, TypeScript and Go, with optional Azure Service Bus and AWS SNS/SQS adapters. Messages are defined by JSON Schema contracts held in a Contract Registry, so a message published from one language is validated and consumed by any other.
+
+## What this package is for
+
+A scheduled message's body is normally kept in the scheduling engine's tables. A body store keeps large bodies elsewhere and leaves only a reference in the engine, which keeps those tables small. Register it next to a scheduling provider (`PolyTransit.Scheduling.Postgres`, `.Hangfire` or `.Quartz`).
+
+## Install
+
+```bash
+dotnet add package PolyTransit.Client --prerelease
+dotnet add package PolyTransit.Scheduling.Postgres --prerelease
+dotnet add package PolyTransit.Scheduling.BodyStore.Aws --prerelease
+```
+
+## Quick start
+
+```csharp
+using PolyTransit.Scheduling.BodyStore.Aws;
+
+services.AddAwsS3BodyStore(o =>
+{
+    o.Bucket = "my-schedule-bodies";
+    o.Prefix = "polytransit/";
+    o.Region = "eu-west-1";          // credentials come from the default AWS chain unless AccessKey/SecretKey are set
+});
+```
+
+## Good to know
+
+- For an S3-compatible service set `ServiceUrl` (and `ForcePathStyle` where the service needs it). The identity needs `s3:PutObject`, `s3:GetObject`, `s3:DeleteObject` and `s3:ListBucket` on the bucket and prefix.
+
+## Documentation
+
+- [Scheduled body storage](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/scheduling-body-storage.md)
+- [Getting started](https://tomlazelle.github.io/PolyTransitProject/getting-started/installation)
+- [Source and issues](https://github.com/tomlazelle/PolyTransitProject)
+
+## License
+
+Apache-2.0. Copyright (c) PolyTransit contributors.

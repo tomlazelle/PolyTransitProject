@@ -30,8 +30,11 @@ for path in sorted(glob.glob("artifacts/*.nupkg")):
     name = path.split("/")[-1][:-len(f".{version}.nupkg")]
     with zipfile.ZipFile(path) as z:
         nuspec = z.read(next(n for n in z.namelist() if n.endswith(".nuspec"))).decode()
+        names = z.namelist()
     for field in ("license", "description", "repository", "projectUrl"):
         if f"<{field}" not in nuspec: bad.append(f"{name}: no <{field}>")
+    # The README is the package page on nuget.org; a published version cannot be fixed afterwards.
+    if "<readme>README.md</readme>" not in nuspec or "README.md" not in names: bad.append(f"{name}: no README.md in the package")
     tags = re.search(r"<tags>(.*?)</tags>", nuspec).group(1).split() if "<tags>" in nuspec else []
     deps = re.findall(r'<dependency id="([^"]+)"', nuspec)
     # Only the RabbitMQ transport and its tool may advertise RabbitMQ; anything with a cloud SDK must not.
