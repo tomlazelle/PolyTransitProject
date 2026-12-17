@@ -9,7 +9,7 @@ using Microsoft.Extensions.Logging;
 namespace PolyTransit.Client.Publishing;
 
 /// <summary>
-/// The callers waiting for a response (docs/adr/003-request-response.md): one entry per outstanding request, added before the request is sent and
+/// The callers waiting for a response (ADR 003): one entry per outstanding request, added before the request is sent and
 /// removed on every exit. A reply that matches no entry (late, duplicate, unknown) is dropped.
 /// </summary>
 public sealed class RequestCorrelator(ILogger<RequestCorrelator> logger)

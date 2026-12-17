@@ -1,4 +1,4 @@
-// Scheduling the future first delivery of an event or a command (docs/adr/008-scheduling-abstraction.md, wiki: Scheduling).
+// Scheduling the future first delivery of an event or a command (ADR 008, wiki: Scheduling).
 //
 // This is the portable abstraction only: `Scheduler` (what application code calls), `ScheduleProvider` (what a scheduling backend implements), the value types
 // and the error taxonomy, and an in-memory `FakeScheduleProvider` for tests. It stores and times nothing itself. Concrete providers (the HTTP scheduling

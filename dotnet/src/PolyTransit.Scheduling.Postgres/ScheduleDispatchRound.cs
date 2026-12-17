@@ -4,7 +4,7 @@ using PolyTransit.Transport;
 namespace PolyTransit.Scheduling.Postgres;
 
 /// <summary>
-/// One claim-dispatch-record round (docs/adr/009-native-postgres-scheduler.md), separate from the polling loop so it can be driven directly.
+/// One claim-dispatch-record round (ADR 009), separate from the polling loop so it can be driven directly.
 /// The broker confirm (the dispatcher returning) is the success signal; every attempt publishes the stored message id.
 /// At-least-once: a crash between the confirm and the "dispatched" mark dispatches the schedule again after its lease expires.
 /// </summary>

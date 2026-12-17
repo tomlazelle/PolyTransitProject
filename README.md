@@ -22,7 +22,7 @@ call per message); invalid messages are never published and never reach handlers
 
 ## Documentation
 
-There are two documentation sets. The **[developer documentation](https://tomlazelle.github.io/PolyTransitProject/)** (`website/`, published with GitHub Pages) is for people who use PolyTransit: concepts, task-based guides with .NET, Python, TypeScript and Go examples, transports, operations and tooling. The documents in [`docs/`](docs) are the **implementation documentation**: the wire protocol, delivery semantics, per-transport mappings, ADRs and conformance. Build the site locally with `cd website && npm ci && npm run dev`.
+There are two documentation sets. The **[developer documentation](https://tomlazelle.github.io/PolyTransitProject/)** (`website/`, published with GitHub Pages) is for people who use PolyTransit: concepts, task-based guides with .NET, Python, TypeScript and Go examples, transports, operations and tooling. The documents in [`docs/`](docs) are the **implementation documentation**: the wire protocol, delivery semantics, per-transport mappings and conformance. Build the site locally with `cd website && npm ci && npm run dev`.
 
 ## Quickstart: define, publish, consume
 
@@ -121,7 +121,7 @@ The target framework, version and shared package metadata are set in one place, 
 | TypeScript / Node 20+ | [`typescript/`](typescript/README.md) | `npm ci && npm run build` in `typescript/` (amqplib, ajv) | alpha |
 | Go 1.26+ | [`go/`](go/README.md) | `go get github.com/tomlazelle/PolyTransitProject/go` (amqp091-go, jsonschema) | alpha |
 
-All four pass the same conformance suite and are tested against each other ([ADR 006](docs/adr/006-fourth-language-go.md) for Go). They are **not** at feature parity.
+All four pass the same conformance suite and are tested against each other (ADR 006 for Go). They are **not** at feature parity.
 
 The [SDK feature matrix](docs/feature-matrix.md) lists every SDK × transport × feature combination, limitations, source/test references and separate real-cloud evidence.
 Its [JSON source](docs/feature-matrix.json) is validated in CI and generates the documentation, so capability claims have one maintained inventory.
@@ -193,7 +193,7 @@ Behaviour options (all also settable from configuration):
 | --- | --- | --- |
 | `OnConsumerFailure` | `Retry` | `Retry` parks a failed message in a wait queue, then redelivers it with `x-retry-count`, up to `MaxConsumerAttempts`, then moves it to `<queue>._error`; `Discard` drops it |
 | `MaxConsumerAttempts` | `5` | Total delivery attempts before the error queue |
-| `RetryInitialDelay` / `RetryMaxDelay` | `1s` / `1m` | Delay before the first retry and its cap. The wait happens in broker queues `<queue>._retry.<ms>` ([ADR 001](docs/adr/001-delayed-retry-topology.md)); `0` retries immediately |
+| `RetryInitialDelay` / `RetryMaxDelay` | `1s` / `1m` | Delay before the first retry and its cap. The wait happens in broker queues `<queue>._retry.<ms>` (ADR 001); `0` retries immediately |
 | `RetryBackoffFactor` / `RetryJitter` | `2.0` / `true` | Growth per retry; jitter waits the delay or half of it |
 | `StartupRetryTimeout` | `0` (fail fast) | Window in which an unreachable registry or broker is retried at startup |
 | `RabbitMq:ConsumerConcurrency` | `1` | Messages handled in parallel per queue (at least 1, at most the prefetch) |
@@ -233,7 +233,7 @@ One repository, one language-neutral core, one folder per language SDK. `contrac
 | `docs/request-response.md` | Request/response: typed answers over commands, timeouts, failures, reply addresses |
 | [Topology (wiki)](https://github.com/tomlazelle/PolyTransitProject/wiki/Topology) | Queue-type policies (classic/quorum), prefetch and concurrency validation, safe handling of existing queues |
 | [Benchmarks (wiki)](https://github.com/tomlazelle/PolyTransitProject/wiki/Benchmarks) | The benchmark harness: what it measures, how to run it, how to read a report (and why it is not a capacity claim) |
-| [Scheduling (wiki)](https://github.com/tomlazelle/PolyTransitProject/wiki/Scheduling) | Scheduling an event or command for a UTC instant (.NET, [ADR 008](docs/adr/008-scheduling-abstraction.md)): API, outcomes, races, at-least-once; native PostgreSQL scheduler ([ADR 009](docs/adr/009-native-postgres-scheduler.md)), Hangfire provider ([ADR 010](docs/adr/010-hangfire-scheduling-provider.md)) Quartz.NET provider ([ADR 011](docs/adr/011-quartz-scheduling-provider.md)) and the HTTP scheduling gateway for other languages ([ADR 012](docs/adr/012-scheduling-gateway.md), [guide](docs/scheduling-gateway.md)); large message bodies in a body store ([ADR 013](docs/adr/013-scheduled-body-storage.md), [guide](docs/scheduling-body-storage.md)) |
+| [Scheduling (wiki)](https://github.com/tomlazelle/PolyTransitProject/wiki/Scheduling) | Scheduling an event or command for a UTC instant (.NET, ADR 008): API, outcomes, races, at-least-once; native PostgreSQL scheduler (ADR 009), Hangfire provider (ADR 010) Quartz.NET provider (ADR 011) and the HTTP scheduling gateway for other languages (ADR 012, [guide](docs/scheduling-gateway.md)); large message bodies in a body store (ADR 013, [guide](docs/scheduling-body-storage.md)) |
 | `docs/outbox.md` | Transactional outbox (.NET, PostgreSQL): messages stored with your business change, dispatched with retries and leases |
 | `docs/outbox-python.md` | Transactional outbox for Python (PostgreSQL): enqueue in your asyncpg transaction, scoped dispatcher with leases, retries and poison |
 | `docs/outbox-go.md` | Transactional outbox for Go (PostgreSQL): enqueue in your `database/sql` (or pgx) transaction, the same table and stored functions, scoped dispatcher |

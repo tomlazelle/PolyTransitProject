@@ -8,7 +8,7 @@ using Quartz;
 namespace PolyTransit.Scheduling.Quartz;
 
 /// <summary>
-/// Maps PolyTransit schedules onto Quartz (docs/adr/011-quartz-scheduling-provider.md).
+/// Maps PolyTransit schedules onto Quartz (ADR 011).
 /// <para>One <b>durable job</b> per schedule (group <c>polytransit</c>, name = schedule id) holds the frozen message as flat string entries in its
 /// JobDataMap (the data contract below, not a serialized .NET object), and one <b>one-shot SimpleTrigger</b> holds the due time.</para>
 /// <para>The trigger row is the compare-and-swap: the dispatching job, cancel and reschedule all remove or replace it inside Quartz's own

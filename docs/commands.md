@@ -1,8 +1,7 @@
 # Commands: point-to-point messages to a named endpoint
 
 An **event** is published to everyone who subscribed; a **command** is sent to one logical endpoint and handled by exactly one of
-its workers. Both use the same contracts, envelope, validation, retry, error queue and tracing. The decision and the broker
-details are in [ADR 002](adr/002-command-routing.md).
+its workers. Both use the same contracts, envelope, validation, retry, error queue and tracing. The broker details are below.
 
 | | Event (`publish` / `consumes`) | Command (`send` / `handles`) |
 | --- | --- | --- |

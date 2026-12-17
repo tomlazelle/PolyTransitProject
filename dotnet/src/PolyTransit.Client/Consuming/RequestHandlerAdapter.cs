@@ -10,7 +10,7 @@ using Microsoft.Extensions.Logging;
 namespace PolyTransit.Client.Consuming;
 
 /// <summary>
-/// Runs a request handler as a command consumer and sends its result back (docs/adr/003-request-response.md): checks the reply address, skips a
+/// Runs a request handler as a command consumer and sends its result back (ADR 003): checks the reply address, skips a
 /// request nobody waits for any more, turns <see cref="RequestFailureException"/> into an error response, validates the response before it is sent.
 /// </summary>
 public sealed class RequestHandlerAdapter<TRequest, TResponse, THandler>(

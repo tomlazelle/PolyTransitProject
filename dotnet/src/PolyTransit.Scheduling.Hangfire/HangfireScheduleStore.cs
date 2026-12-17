@@ -11,7 +11,7 @@ namespace PolyTransit.Scheduling.Hangfire;
 /// <summary>
 /// PolyTransit's own record of each schedule, kept as a Hangfire <b>hash</b> in whatever storage Hangfire uses (any storage supports hashes), and the
 /// one Hangfire job per schedule that carries only the schedule id. The frozen message is never a Hangfire job argument. State changes use Hangfire's
-/// <c>ChangeState(expectedState)</c>, which is atomic: that is what makes cancel and reschedule race-safe (docs/adr/010-hangfire-scheduling-provider.md).
+/// <c>ChangeState(expectedState)</c>, which is atomic: that is what makes cancel and reschedule race-safe (ADR 010).
 /// </summary>
 public class HangfireScheduleStore(JobStorage storage, IBackgroundJobClient client, HangfireSchedulingOptions options, TimeProvider? timeProvider = null)
 {

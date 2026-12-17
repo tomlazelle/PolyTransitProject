@@ -885,13 +885,11 @@ async def test_the_worker_role_needs_only_execute_on_the_dispatcher_functions(sc
 
 
 def test_the_python_functions_are_the_migration_script():
-    """The embedded functions equal docs/outbox-postgres-functions.sql, and the ADR documents every one of them."""
+    """The embedded functions equal docs/outbox-postgres-functions.sql, and there are the eleven versioned functions."""
     sql = (ROOT / "docs" / "outbox-postgres-functions.sql").read_text()
     assert ob.FUNCTIONS == sql
     names = sorted(set(re.findall(r"CREATE OR REPLACE FUNCTION (polytransit_outbox_\w+_v1)", sql)))
     assert len(names) == 11 and all(name.endswith("_v1") for name in names)
-    adr = (ROOT / "docs" / "adr" / "018-outbox-stored-functions.md").read_text()
-    assert [name for name in names if name not in adr] == []
 
 
 def test_the_python_module_has_no_sql_of_its_own_against_the_outbox_table():

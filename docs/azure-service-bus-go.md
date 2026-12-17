@@ -1,7 +1,7 @@
 # Azure Service Bus transport (Go)
 
 Contract-governed **events** over Azure Service Bus topics and subscriptions (PT-936) and point-to-point **commands** over queues (PT-937) for the Go SDK. It uses the same entity names, message properties and settlement behaviour as the
-.NET adapter ([Azure Service Bus (.NET)](azure-service-bus.md), [ADR 016](adr/016-azure-service-bus-events.md)) and the [Python](azure-service-bus-python.md) and [TypeScript](azure-service-bus-typescript.md) adapters, so a Go producer and a .NET, Python or
+.NET adapter ([Azure Service Bus (.NET)](azure-service-bus.md), ADR 016) and the [Python](azure-service-bus-python.md) and [TypeScript](azure-service-bus-typescript.md) adapters, so a Go producer and a .NET, Python or
 TypeScript consumer (or the reverse) exchange real Service Bus messages. **Request/response, registry notifications and native scheduling are not supported** here and fail
 explicitly (`*polytransit.UnsupportedCapabilityError`); settlement, lock renewal and loss, redelivery, dead-lettering and the PostgreSQL outbox through this adapter are described under [Reliability](#reliability-how-settlement-maps-to-service-bus) (PT-938).
 

@@ -1,7 +1,7 @@
 # Scheduling conformance
 
 Language-neutral scenarios for the scheduling gateway's HTTP/JSON API v1 ([`dotnet/src/PolyTransit.SchedulingGateway/openapi.v1.json`](../../dotnet/src/PolyTransit.SchedulingGateway/openapi.v1.json),
-[ADR 012](../../docs/adr/012-scheduling-gateway.md)). The .NET gateway runs every scenario against each backend (native PostgreSQL, Hangfire, Quartz)
+ADR 012). The .NET gateway runs every scenario against each backend (native PostgreSQL, Hangfire, Quartz)
 in [`SchedulingGatewayTests.cs`](../../dotnet/tests/PolyTransit.IntegrationTests/SchedulingGatewayTests.cs). The Python, TypeScript and Go scheduling
 clients must pass the same files: either against a running gateway, or by replaying each step's `request`/`expect` pair against a mock HTTP server and
 checking that the client sends that request and parses that response. Plain JSON, so a runner is a few dozen lines in any language.

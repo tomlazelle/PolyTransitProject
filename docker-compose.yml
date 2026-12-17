@@ -143,7 +143,7 @@ services:
   # Dispatches the schedules that sample-producer stores. Start the producer with the connection set:
   #   POLYTRANSIT_SCHEDULING_CONNECTION="Host=postgres;Username=polytransit;Password=polytransit;Database=polytransit" \
   #     docker compose --profile scheduler up -d --build --wait
-  # Run several workers with: --scale scheduler-worker=3. Producers and consumers do not need this service (docs/adr/009).
+  # Run several workers with: --scale scheduler-worker=3. Producers and consumers do not need this service (ADR 009).
   scheduler-worker:
     profiles: [scheduler]
     build:

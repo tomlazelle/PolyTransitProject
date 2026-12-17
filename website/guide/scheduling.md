@@ -220,4 +220,3 @@ By default a scheduled message is stored whole in the engine. In .NET you can re
 
 - [Scheduling gateway](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/scheduling-gateway.md)
 - [Scheduled message body storage](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/scheduling-body-storage.md)
-- [ADR 008, the scheduling abstraction](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/adr/008-scheduling-abstraction.md)

@@ -1,7 +1,7 @@
 # Authoring guide for the developer documentation
 
 This site (`website/`, VitePress) is for people who **use** PolyTransit. The implementation documents in `../docs/`
-(protocol, ADRs, per-transport mapping, conformance, releasing) are a separate set for people who build or change it.
+(protocol, per-transport mapping, conformance, releasing) are a separate set for people who build or change it.
 Do not copy them here; link to them from the pages' "Going deeper" lists using the absolute GitHub URL
 `https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/<file>.md`.
 

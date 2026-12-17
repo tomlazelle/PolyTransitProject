@@ -186,4 +186,3 @@ Request and response, registry notifications, native scheduling and FIFO topics 
 
 - [AWS SNS/SQS (.NET)](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/aws-sns-sqs.md)
 - [Python](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/aws-sns-sqs-python.md), [TypeScript](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/aws-sns-sqs-typescript.md), [Go](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/aws-sns-sqs-go.md)
-- [ADR 017](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/adr/017-aws-sns-sqs-events.md)

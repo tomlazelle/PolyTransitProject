@@ -1,7 +1,7 @@
 # Scheduling gateway
 
 An authenticated HTTP/JSON service that lets services in any language schedule canonical PolyTransit events and commands through the .NET scheduling providers
-(native PostgreSQL scheduler, Hangfire or Quartz.NET). Design and decisions: [ADR 012](adr/012-scheduling-gateway.md). The API is described by
+(native PostgreSQL scheduler, Hangfire or Quartz.NET). Design and decisions: ADR 012. The API is described by
 [`openapi.v1.json`](../dotnet/src/PolyTransit.SchedulingGateway/openapi.v1.json) (also served at `GET /v1/openapi.json`).
 
 ## Deploy
@@ -23,8 +23,8 @@ Messaging__RabbitMq__Host=...
 ```
 
 * **Workers.** The gateway only stores and manages schedules. Run the engine's dispatchers separately, exactly as for .NET services: `Scheduler.Worker`
-  ([ADR 009](adr/009-native-postgres-scheduler.md)), a Hangfire server ([ADR 010](adr/010-hangfire-scheduling-provider.md)) or Quartz nodes
-  ([ADR 011](adr/011-quartz-scheduling-provider.md)), against the same database. `Gateway__Dispatch=true` runs the engine inside the gateway as well (small deployments).
+  (ADR 009), a Hangfire server (ADR 010) or Quartz nodes
+  (ADR 011), against the same database. `Gateway__Dispatch=true` runs the engine inside the gateway as well (small deployments).
 * **Hangfire and Quartz tables.** Quartz's schema is created by the gateway (`ProvisionSchema`) or from [`scheduling-quartz-postgres.sql`](scheduling-quartz-postgres.sql); the
   native tables are created at startup; Hangfire prepares its own.
 * **Try it:** `docker compose --profile gateway up -d --build --wait` (default backend Quartz; `POLYTRANSIT_GATEWAY_BACKEND=postgres|hangfire`), then

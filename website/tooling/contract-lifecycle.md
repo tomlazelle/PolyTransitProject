@@ -143,5 +143,4 @@ There is no registry UI for editing or approval, no contract deletion or mutatio
 
 ## Going deeper
 
-- [ADR 007: schema-first contract lifecycle](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/adr/007-schema-first-contract-lifecycle.md)
 - [Compatibility rules](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/compatibility.md)

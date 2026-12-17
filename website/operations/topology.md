@@ -110,4 +110,3 @@ Startup is all-or-nothing: every queue is declared before any consumer starts.
 
 - [Protocol, section 4](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/protocol.md)
 - [Queue topology policies (wiki)](https://github.com/tomlazelle/PolyTransitProject/wiki/Topology)
-- [ADR 001: delayed retry topology](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/adr/001-delayed-retry-topology.md)

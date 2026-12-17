@@ -132,7 +132,7 @@ class Messaging:
         self._transport = transport
         self._max_attempts, self._discard = max_consumer_attempts, discard_on_failure
         self._startup_retry, self._shutdown_timeout = startup_retry_timeout, shutdown_timeout
-        # Delay before each retry, waited out inside the broker (docs/adr/001): initial * factor^(n-1), capped, optional jitter.
+        # Delay before each retry, waited out inside the broker (ADR 001): initial * factor^(n-1), capped, optional jitter.
         # retry_initial_delay=0 redelivers immediately.
         self._schedule = RetrySchedule(max_consumer_attempts, retry_initial_delay, retry_max_delay, retry_backoff_factor, retry_jitter)
         # Opt-in duplicate suppression by message id (docs/idempotency.md).

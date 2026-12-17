@@ -203,4 +203,3 @@ Request and response, registry notifications and native scheduling are not suppo
 
 - [Azure Service Bus (.NET)](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/azure-service-bus.md)
 - [Python](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/azure-service-bus-python.md), [TypeScript](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/azure-service-bus-typescript.md), [Go](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/azure-service-bus-go.md)
-- [ADR 016](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/adr/016-azure-service-bus-events.md)

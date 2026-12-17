@@ -19,7 +19,7 @@ updated: 2026-12-13
 Inspected the .NET `PostgresOutboxStore`, the Python `outbox.py`, the shared schema and the compose `outbox` profile. Real PostgreSQL 17 and RabbitMQ from `docker compose`.
 
 ## Test Scenarios
-- AC-1: documentation review of `docs/adr/018-outbox-stored-functions.md` against the function list in the migration (a test compares the function names).
+- AC-1: documentation review of ADR 018 (kept privately, not in the repository) against the function list in the migration (a test compares the function names).
 - AC-2: apply the migration twice and onto a table holding direct-SQL rows; table DDL and rows unchanged; each function's behavior (enqueue idempotency and conflict, claim, complete, fail, release, purge, failed, counts).
 - AC-3: real roles with `EXECUTE` only; the writer cannot `SELECT` or `INSERT` the table; the worker claims and completes.
 - AC-4: the PT-920 suite (`python/tests/test_outbox.py`) unchanged in intent, plus a test that `outbox.py` contains no SQL against the table.
@@ -60,7 +60,7 @@ Commands: `python -m pytest python/tests/test_outbox.py python/tests/test_outbox
 - **Kind:** manual
 - **Result:** passed
 - **Criteria:** AC-1
-- **Command:** read `docs/adr/018-outbox-stored-functions.md` against `docs/outbox-postgres-functions.sql`
+- **Command:** read `ADR 018` against `docs/outbox-postgres-functions.sql`
 - **Environment:** repository working tree
 - **Performed by:** agent (Claude Code)
 - **Observed:** the ADR's table lists all nine functions with their arguments and results as the script defines them, and it states the claim, fencing and ordering semantics, the `_v1` versioning rule, the failure-accounting decision (not-sent is not charged) and the trade-offs. The automated names check in VR-1 confirms every function name appears in the ADR. No human has reviewed the ADR's wording.
@@ -95,7 +95,7 @@ Commands: `python -m pytest python/tests/test_outbox.py python/tests/test_outbox
 - **Kind:** manual
 - **Result:** passed
 - **Criteria:** AC-1
-- **Command:** read `docs/adr/018-outbox-stored-functions.md` against `docs/outbox-postgres-functions.sql`
+- **Command:** read `ADR 018` against `docs/outbox-postgres-functions.sql`
 - **Environment:** repository working tree
 - **Performed by:** agent (Claude Code)
 - **Observed:** the ADR's table lists all nine functions with their arguments and results as the script defines them (claim with its `reap` argument), and states the claim, fencing and ordering semantics, the schema pinning, the `_v1` versioning rule, the failure-accounting decision (not-sent is not charged; permanent wins over not-sent), the unauthenticated scope and the trade-offs. The automated names check in VR-4 confirms every function name appears in the ADR. No human has reviewed the ADR's wording.

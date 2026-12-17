@@ -1,7 +1,7 @@
 # Azure Service Bus transport (TypeScript)
 
 Contract-governed **events** over Azure Service Bus topics and subscriptions (PT-933) and point-to-point **commands** over queues (PT-934) for the TypeScript SDK. It uses the same entity names, message properties and settlement behaviour as the
-.NET adapter ([Azure Service Bus (.NET)](azure-service-bus.md), [ADR 016](adr/016-azure-service-bus-events.md)) and the [Python adapter](azure-service-bus-python.md), so a TypeScript producer and a .NET or
+.NET adapter ([Azure Service Bus (.NET)](azure-service-bus.md), ADR 016) and the [Python adapter](azure-service-bus-python.md), so a TypeScript producer and a .NET or
 Python consumer (or the reverse) exchange real Service Bus messages. **Request/response, registry notifications and native scheduling are not supported** here and fail
 explicitly (`UnsupportedTransportCapabilityError`); settlement, retry, dead-lettering and the PostgreSQL outbox through this adapter are covered below (PT-935).
 

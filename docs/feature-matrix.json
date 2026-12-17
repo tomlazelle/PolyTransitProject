@@ -11,9 +11,7 @@
     },
     "net-cloud-limits": {
       "sources": [
-        "docs/transports.md",
-        "docs/adr/016-azure-service-bus-events.md",
-        "docs/adr/017-aws-sns-sqs-events.md"
+        "docs/transports.md"
       ],
       "tests": [
         "dotnet/tests/PolyTransit.Client.Tests/TransportCapabilityTests.cs"
@@ -25,8 +23,7 @@
         "python/src/polytransit/outbox.py",
         "docs/outbox-python.md",
         "docs/outbox-postgres.sql",
-        "docs/outbox-postgres-functions.sql",
-        "docs/adr/018-outbox-stored-functions.md"
+        "docs/outbox-postgres-functions.sql"
       ],
       "tests": [
         "python/tests/test_outbox.py",
@@ -40,8 +37,7 @@
         "typescript/src/outbox-sql.ts",
         "docs/outbox-typescript.md",
         "docs/outbox-postgres.sql",
-        "docs/outbox-postgres-functions.sql",
-        "docs/adr/018-outbox-stored-functions.md"
+        "docs/outbox-postgres-functions.sql"
       ],
       "tests": [
         "typescript/test/outbox.test.ts"
@@ -54,8 +50,7 @@
         "go/outbox_sql.go",
         "docs/outbox-go.md",
         "docs/outbox-postgres.sql",
-        "docs/outbox-postgres-functions.sql",
-        "docs/adr/018-outbox-stored-functions.md"
+        "docs/outbox-postgres-functions.sql"
       ],
       "tests": [
         "go/outbox_test.go"
@@ -461,8 +456,7 @@
         "docs/azure-service-bus-python.md",
         "docs/azure-service-bus.md",
         "docker-compose.servicebus.yml",
-        "conformance/servicebus/emulator-config.json",
-        "docs/adr/016-azure-service-bus-events.md"
+        "conformance/servicebus/emulator-config.json"
       ],
       "tests": [
         "python/tests/test_azure_servicebus.py",
@@ -486,8 +480,7 @@
       "sources": [
         "typescript/src/azure-servicebus.ts",
         "docs/azure-service-bus-typescript.md",
-        "docs/azure-service-bus.md",
-        "docs/adr/016-azure-service-bus-events.md"
+        "docs/azure-service-bus.md"
       ],
       "tests": [
         "typescript/test/azure-servicebus.test.ts",
@@ -499,8 +492,7 @@
       "sources": [
         "typescript/src/aws-sns-sqs.ts",
         "docs/aws-sns-sqs-typescript.md",
-        "docs/aws-sns-sqs.md",
-        "docs/adr/017-aws-sns-sqs-events.md"
+        "docs/aws-sns-sqs.md"
       ],
       "tests": [
         "typescript/test/aws-sns-sqs.test.ts",
@@ -513,8 +505,7 @@
         "go/azureservicebus/transport.go",
         "go/transport_adapter.go",
         "docs/azure-service-bus-go.md",
-        "docs/azure-service-bus.md",
-        "docs/adr/016-azure-service-bus-events.md"
+        "docs/azure-service-bus.md"
       ],
       "tests": [
         "go/azureservicebus/transport_test.go",

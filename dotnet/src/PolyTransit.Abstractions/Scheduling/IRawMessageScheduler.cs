@@ -1,6 +1,6 @@
 namespace PolyTransit.Scheduling;
 
-/// <summary>A schedule request whose payload is already JSON and whose owner is stated per call (the scheduling gateway, docs/adr/012).</summary>
+/// <summary>A schedule request whose payload is already JSON and whose owner is stated per call (the scheduling gateway, ADR 012).</summary>
 public sealed record RawScheduleRequest(
     ScheduleKind Kind, string Contract, string ContractVersion, string? Endpoint, DateTimeOffset DueAtUtc, ReadOnlyMemory<byte> Payload,
     string Owner, string? IdempotencyKey = null, string? CorrelationId = null, string? CausationId = null);

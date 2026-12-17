@@ -16,7 +16,7 @@ public sealed record OutboundTransportMessage(
 public interface ICommandTransport : IMessageTransport { }
 
 /// <summary>
-/// A transport that can also carry request/response (docs/adr/003-request-response.md): a private reply queue per process, and replies published to
+/// A transport that can also carry request/response (ADR 003): a private reply queue per process, and replies published to
 /// a caller's reply address. Requires <see cref="ICommandTransport"/> (a request is a command that sets <see cref="OutboundTransportMessage.Expiration"/>).
 /// </summary>
 public interface IRequestTransport : ICommandTransport

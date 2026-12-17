@@ -1,7 +1,7 @@
 namespace PolyTransit.Scheduling;
 
 /// <summary>
-/// Schedules the future <b>first delivery</b> of an event or a command (docs/adr/008-scheduling-abstraction.md). Unrelated to consumer retry queues.
+/// Schedules the future <b>first delivery</b> of an event or a command (ADR 008). Unrelated to consumer retry queues.
 /// The message is validated against its contract and frozen (envelope, headers, message id, trace context) at submission; the stored bytes are
 /// what is eventually published. Delivery is at-least-once.
 /// </summary>

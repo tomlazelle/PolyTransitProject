@@ -16,7 +16,7 @@ public static class MessageHeaders
     public const string Endpoint = "x-endpoint";
     public const string CommandKind = "command";
 
-    // Request/response (docs/request-response.md, docs/adr/003-request-response.md).
+    // Request/response (docs/request-response.md, ADR 003).
     public const string RequestKind = "request";
     public const string ResponseKind = "response";
     public const string ReplyTo = "x-reply-to";

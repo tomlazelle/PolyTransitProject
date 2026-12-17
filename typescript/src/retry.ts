@@ -1,4 +1,4 @@
-/** Retry schedule (docs/adr/001-delayed-retry-topology.md). Pure and identical across SDKs; see conformance/retry. */
+/** Retry schedule (ADR 001). Pure and identical across SDKs; see conformance/retry. */
 export class RetrySchedule {
   constructor(
     readonly maxAttempts: number,

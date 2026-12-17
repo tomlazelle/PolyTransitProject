@@ -1,4 +1,4 @@
-// Scheduling abstraction demo (docs/adr/008-scheduling-abstraction.md). Runs with no broker and no database:
+// Scheduling abstraction demo (ADR 008). Runs with no broker and no database:
 //   * contracts come from the repository's contracts/ directory (still validated at submission),
 //   * the transport prints what it would publish,
 //   * the provider is the in-memory FakeScheduleProvider, polled here by a stand-in worker.

@@ -3,7 +3,7 @@
 Go SDK for [PolyTransit](https://github.com/tomlazelle/PolyTransitProject): contract-governed, language-neutral messaging over
 RabbitMQ. It speaks protocol v1 ([`docs/protocol.md`](../docs/protocol.md)), passes the shared
 [`conformance/`](../conformance/README.md) suite and is part of the 4 x 4 interop matrix, so it interoperates with the .NET,
-Python and TypeScript SDKs. Why Go: [ADR 006](../docs/adr/006-fourth-language-go.md).
+Python and TypeScript SDKs.
 
 ```go
 import polytransit "github.com/tomlazelle/PolyTransitProject/go"

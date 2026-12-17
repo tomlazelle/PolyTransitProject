@@ -1,4 +1,4 @@
-// The native scheduler's dispatch worker (docs/adr/009-native-postgres-scheduler.md). Run one or several: they share one PostgreSQL database and
+// The native scheduler's dispatch worker (ADR 009). Run one or several: they share one PostgreSQL database and
 // never dispatch the same schedule twice while a claim holds. It declares no message types: it publishes the frozen messages other services
 // scheduled, creating the event route on first use. Configuration (environment variables use __ for ':'):
 //   Messaging:ApplicationName, Messaging:RabbitMq:*          the broker

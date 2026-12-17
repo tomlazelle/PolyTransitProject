@@ -2,8 +2,8 @@
 
 A service that writes to its database and then publishes can crash between the two, or find the broker down: the change committed and the message
 is lost. The outbox stores the message **in the same PostgreSQL transaction as the change**; a dispatcher publishes committed messages afterwards and
-retries until the broker confirms. This is the Python counterpart of the [.NET outbox](outbox.md) (ADR [004](adr/004-transactional-outbox.md),
-[014](adr/014-outbox-storage-providers.md)); the wire message is identical to a normal `publish` / `send`, so no consumer changes.
+retries until the broker confirms. This is the Python counterpart of the [.NET outbox](outbox.md) (ADR 004,
+014); the wire message is identical to a normal `publish` / `send`, so no consumer changes.
 
 > **What this is and is not.** Atomic: your business rows and the outbox row, because they share one PostgreSQL transaction. Not atomic: the database
 > and the broker. The guarantee is **at-least-once**: a committed change eventually produces its message, possibly more than once, always under the
@@ -135,7 +135,7 @@ Rules:
 ## Stored functions (PT-954)
 
 Every operation the Python writer and store perform is a call to a versioned PostgreSQL function, installed by [outbox-postgres-functions.sql](outbox-postgres-functions.sql)
-after the table script (`create_schema()` applies both; a test keeps the embedded copy identical to the file). The functions are described in [ADR 018](adr/018-outbox-stored-functions.md):
+after the table script (`create_schema()` applies both; a test keeps the embedded copy identical to the file). The functions are:
 enqueue, claim, complete, fail, release, purge, plus `reap` (abandoned rows), `failed` and `counts`. The table is unchanged, so an older .NET release that still writes and claims with direct SQL
 keeps working on the same rows (an older .NET release that still writes direct SQL does too; the cross-SDK tests ran exactly that).
 

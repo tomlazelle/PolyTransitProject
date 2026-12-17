@@ -158,4 +158,3 @@ RabbitMQ carries events, commands, [request and response](/guide/request-respons
 ## Going deeper
 
 - [Protocol, section 4: RabbitMQ topology](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/protocol.md)
-- [ADR 005: queue policies](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/adr/005-queue-policies.md)

@@ -1,7 +1,7 @@
 # Transports
 
 A transport carries prepared messages between applications and a broker. PolyTransit keeps the broker behind a small neutral contract
-([ADR 015](adr/015-transport-providers.md)); each broker is a separate, isolated package.
+(ADR 015); each broker is a separate, isolated package.
 
 | Package | Status |
 | --- | --- |
@@ -140,7 +140,7 @@ amqp091 stay in it (the same documented exception as Python and TypeScript). Clo
 
 ## Outbox and scheduling
 
-The outbox dispatcher and the scheduler publish through `IMessageTransport` only ([outbox](outbox.md), [scheduling](adr/008-scheduling-abstraction.md)); they work with any transport that
+The outbox dispatcher and the scheduler publish through `IMessageTransport` only ([outbox](outbox.md), scheduling); they work with any transport that
 supports what they carry (commands need `Commands`).
 
 The dispatcher refuses a command row (one with an endpoint) on a transport without `Commands`: nothing is published, and the row retries and then becomes poison with the capability error as its reason.

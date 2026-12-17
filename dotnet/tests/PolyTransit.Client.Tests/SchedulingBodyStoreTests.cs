@@ -15,7 +15,7 @@ using PolyTransit.Scheduling.BodyStore.FileSystem;
 
 namespace PolyTransit.Client.Tests;
 
-/// <summary>Scheduled body storage (docs/adr/013-scheduled-body-storage.md): inline below the threshold, a stored body and a reference above it.</summary>
+/// <summary>Scheduled body storage (ADR 013): inline below the threshold, a stored body and a reference above it.</summary>
 public class SchedulingBodyStoreTests : IDisposable
 {
     private readonly string _dir = Path.Combine(Path.GetTempPath(), "pt-bodystore-" + Guid.NewGuid().ToString("N"));

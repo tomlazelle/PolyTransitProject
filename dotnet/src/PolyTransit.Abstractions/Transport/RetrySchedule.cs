@@ -2,7 +2,7 @@ namespace PolyTransit.Transport;
 
 /// <summary>
 /// The retry policy for a failing consumer: how long to wait before each retry. Transport-neutral and pure, so every SDK
-/// can compute the identical ladder (see docs/adr/001-delayed-retry-topology.md and conformance/retry).
+/// can compute the identical ladder (see ADR 001 and conformance/retry).
 /// </summary>
 /// <remarks>
 /// <para>delay(n) = min(max, round(initial * factor^(n-1))) milliseconds, where n is the failed attempt (1 = first try failed).

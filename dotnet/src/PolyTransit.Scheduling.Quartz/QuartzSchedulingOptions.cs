@@ -1,6 +1,6 @@
 namespace PolyTransit.Scheduling.Quartz;
 
-/// <summary>Settings for the Quartz scheduling provider (docs/adr/011-quartz-scheduling-provider.md).</summary>
+/// <summary>Settings for the Quartz scheduling provider (ADR 011).</summary>
 public sealed class QuartzSchedulingOptions
 {
     /// <summary>Dispatch attempts (each claim counts) before a schedule becomes <c>failed</c>.</summary>

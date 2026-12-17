@@ -5,7 +5,7 @@ using System.Text.RegularExpressions;
 namespace PolyTransit.Scheduling;
 
 /// <summary>
-/// Portable, opaque identifier of a schedule (docs/adr/008-scheduling-abstraction.md). 1-128 characters of <c>[A-Za-z0-9._:-]</c>, so it is safe in a URL path,
+/// Portable, opaque identifier of a schedule (ADR 008). 1-128 characters of <c>[A-Za-z0-9._:-]</c>, so it is safe in a URL path,
 /// a log line and a database key, and means the same thing to every provider and every language SDK.
 /// </summary>
 [JsonConverter(typeof(ScheduleIdJsonConverter))]

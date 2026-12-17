@@ -60,7 +60,7 @@ public sealed class RequestFailureException : Exception
     public string Reason { get; }
 }
 
-/// <summary>Reply addresses and error codes (conformance/requests/reply-address.json, docs/adr/003-request-response.md).</summary>
+/// <summary>Reply addresses and error codes (conformance/requests/reply-address.json, ADR 003).</summary>
 public static partial class ReplyAddresses
 {
     public const string HandlerFailed = "handler-failed";

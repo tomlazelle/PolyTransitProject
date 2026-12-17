@@ -61,29 +61,6 @@ is the source of truth when the two disagree. Everything below is on GitHub.
 | [Feature matrix](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/feature-matrix.md) | every SDK by transport by feature, with evidence (see also [the site version](/reference/feature-matrix)) |
 | [Roadmap](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/ROADMAP.md) | the order of the backlog |
 
-## Architecture decision records
-
-| ADR | Decision |
-| --- | --- |
-| [001](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/adr/001-delayed-retry-topology.md) | delayed consumer retry through broker wait queues |
-| [002](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/adr/002-command-routing.md) | point-to-point commands to a named endpoint |
-| [003](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/adr/003-request-response.md) | request/response with correlation and timeout |
-| [004](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/adr/004-transactional-outbox.md) | transactional outbox (.NET, PostgreSQL) |
-| [005](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/adr/005-queue-policies.md) | queue-type policies |
-| [006](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/adr/006-fourth-language-go.md) | the fourth SDK is Go |
-| [007](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/adr/007-schema-first-contract-lifecycle.md) | schema-first contract registration and publication |
-| [008](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/adr/008-scheduling-abstraction.md) | scheduling abstraction |
-| [009](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/adr/009-native-postgres-scheduler.md) | native PostgreSQL scheduler |
-| [010](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/adr/010-hangfire-scheduling-provider.md) | Hangfire scheduling provider |
-| [011](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/adr/011-quartz-scheduling-provider.md) | Quartz.NET scheduling provider |
-| [012](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/adr/012-scheduling-gateway.md) | scheduling gateway (HTTP/JSON) |
-| [013](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/adr/013-scheduled-body-storage.md) | configurable storage for scheduled message bodies |
-| [014](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/adr/014-outbox-storage-providers.md) | standalone outbox with pluggable storage |
-| [015](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/adr/015-transport-providers.md) | provider-neutral transport contract and capabilities |
-| [016](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/adr/016-azure-service-bus-events.md) | Azure Service Bus event transport |
-| [017](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/adr/017-aws-sns-sqs-events.md) | AWS SNS/SQS event transport |
-| [018](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/adr/018-outbox-stored-functions.md) | PostgreSQL outbox operations as versioned stored functions |
-
 ## Conformance suite and other resources
 
 - [Conformance suite](https://github.com/tomlazelle/PolyTransitProject/blob/main/conformance/README.md): language-neutral test vectors every SDK passes. Another language can interoperate by following the protocol and passing it.

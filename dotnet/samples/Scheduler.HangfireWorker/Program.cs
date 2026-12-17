@@ -1,4 +1,4 @@
-// A Hangfire server that dispatches PolyTransit schedules (docs/adr/010-hangfire-scheduling-provider.md). This is an ordinary Hangfire setup (your storage,
+// A Hangfire server that dispatches PolyTransit schedules (ADR 010). This is an ordinary Hangfire setup (your storage,
 // your server); PolyTransit only adds AddHangfireScheduling(). The server needs messaging because it publishes the stored messages. Configuration
 // (environment variables use __ for ':'):
 //   Messaging:ApplicationName, Messaging:RabbitMq:*          the broker

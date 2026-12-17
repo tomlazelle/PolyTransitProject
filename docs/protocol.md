@@ -90,10 +90,10 @@ All names come from one function each in the reference implementation (`RabbitMq
 | Consumer queue | `<application>.<contract-name>` | durable; bound to the exchange (routing key empty); `classic` (no `x-queue-type`) or `quorum` per the [queue policy](https://github.com/tomlazelle/PolyTransitProject/wiki/Topology) |
 | Invalid queue | `<application>.<contract-name>._invalid` | durable; reached via the default exchange; queue policy as the consumer queue |
 | Error queue | `<application>.<contract-name>._error` | durable; reached via the default exchange; queue policy as the consumer queue |
-| Command queue | `<endpoint>.<contract-name>._command` | durable; **not** bound to any exchange; reached through the default exchange with the queue name as routing key ([ADR 002](adr/002-command-routing.md)). Its invalid, error and retry queues are named from it by the rules in this table |
-| Retry wait queue | `<application>.<contract-name>._retry.<delay-ms>` | durable quorum queue, one per distinct retry delay; `x-dead-letter-strategy=at-least-once`, `x-overflow=reject-publish`, `x-message-ttl=<delay-ms>`, `x-dead-letter-exchange=""`, `x-dead-letter-routing-key=<consumer queue>`; declared by the consumer at start ([ADR 001](adr/001-delayed-retry-topology.md)) |
+| Command queue | `<endpoint>.<contract-name>._command` | durable; **not** bound to any exchange; reached through the default exchange with the queue name as routing key (ADR 002). Its invalid, error and retry queues are named from it by the rules in this table |
+| Retry wait queue | `<application>.<contract-name>._retry.<delay-ms>` | durable quorum queue, one per distinct retry delay; `x-dead-letter-strategy=at-least-once`, `x-overflow=reject-publish`, `x-message-ttl=<delay-ms>`, `x-dead-letter-exchange=""`, `x-dead-letter-routing-key=<consumer queue>`; declared by the consumer at start (ADR 001) |
 
-An existing queue is never deleted or altered; a declaration that conflicts with it (for example a different queue type) fails startup ([ADR 005](adr/005-queue-policies.md), [topology.md](https://github.com/tomlazelle/PolyTransitProject/wiki/Topology)).
+An existing queue is never deleted or altered; a declaration that conflicts with it (for example a different queue type) fails startup (ADR 005, [topology.md](https://github.com/tomlazelle/PolyTransitProject/wiki/Topology)).
 
 Each consuming application owns one queue per contract it consumes, so every application receives its own copy of
 each message (publish/subscribe). Two applications never compete for one queue unless they share an application name.
@@ -113,7 +113,7 @@ each message (publish/subscribe). Two applications never compete for one queue u
 
 ### 5.1 Commands (point-to-point)
 
-A **command** is sent to one logical endpoint instead of published to subscribers ([commands.md](commands.md), [ADR 002](adr/002-command-routing.md)).
+A **command** is sent to one logical endpoint instead of published to subscribers ([commands.md](commands.md), ADR 002).
 The producer obligations 1-4 above apply unchanged. Differences: the message goes **persistent, confirmed and `mandatory`** to the
 default exchange `""` with routing key `<endpoint>.<contract-name>._command`; it carries the extra headers `x-message-kind: command` and
 `x-endpoint: <endpoint>`; and a message the broker returns (the queue does not exist) is **endpoint not found**, a kind of
@@ -130,7 +130,7 @@ process and registers a pending entry (keyed by the request `messageId`) **befor
 with routing key `x-reply-to`, non-persistent and `mandatory`, with `x-message-kind: response`, `x-in-reply-to: <request messageId>`,
 `x-reply-status: ok|error`, `causationId` = the request `messageId`. A responder replies only to an address matching
 `^<endpoint>\._reply\.[0-9a-f]{32}\z` that is not `amq.`-prefixed (`conformance/requests/reply-address.json`). Full rules:
-[request-response.md](request-response.md), [ADR 003](adr/003-request-response.md).
+[request-response.md](request-response.md), ADR 003.
 
 ## 6. Consumer obligations
 

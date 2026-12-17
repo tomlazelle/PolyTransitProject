@@ -41,7 +41,7 @@ Each file gives a retry configuration, the expected action for every failed atte
 `<queue><queueSuffix>` after `delayMs`, `retry-immediate` back onto the consumer queue, or `error-queue` once attempts are
 exhausted), and `tiersMs`: the wait queues a consumer must declare at start. With jitter a retry waits either `delayMs` or half
 of it (random < 0.5 picks the full delay); both values must be in `tiersMs`. Rounding is half-up. See
-[ADR 001](../docs/adr/001-delayed-retry-topology.md).
+ADR 001.
 
 ## `compatibility/` – contract compatibility
 
