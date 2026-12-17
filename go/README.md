@@ -1,7 +1,7 @@
 # polytransit (Go)
 
 Go SDK for [PolyTransit](https://github.com/tomlazelle/PolyTransitProject): contract-governed, language-neutral messaging over
-RabbitMQ. It speaks protocol v1 ([`docs/protocol.md`](../docs/protocol.md)), passes the shared
+RabbitMQ, with optional Azure Service Bus and AWS SNS/SQS transports (separate modules). It speaks protocol v1 ([`docs/protocol.md`](../docs/protocol.md)), passes the shared
 [`conformance/`](../conformance/README.md) suite and is part of the 4 x 4 interop matrix, so it interoperates with the .NET,
 Python and TypeScript SDKs.
 
@@ -36,6 +36,16 @@ Requires Go 1.26 or newer. A runnable version is [`examples/quickstart`](example
 docker compose up -d --wait rabbitmq contract-registry   # from the repository root
 cd go && go run ./examples/quickstart
 ```
+
+## Choosing a transport
+
+| Transport | Module | Supports |
+| --- | --- | --- |
+| RabbitMQ (the default) | `github.com/tomlazelle/PolyTransitProject/go` | Events, commands, request/reply, notifications, scheduling through the gateway, admin and replay |
+| Azure Service Bus | `github.com/tomlazelle/PolyTransitProject/go/azureservicebus` (own module) | Events and commands; the rest returns `UnsupportedCapabilityError` ([guide](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/azure-service-bus-go.md)) |
+| AWS SNS/SQS | `github.com/tomlazelle/PolyTransitProject/go/awssnssqs` (own module) | Events and commands, same limits ([guide](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/aws-sns-sqs-go.md)) |
+
+The core module lists no Azure or AWS dependency; you add the adapter module you use. Requires Go 1.26 or newer. The exact capability per transport is in the [feature matrix](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/feature-matrix.md).
 
 ## What it does
 

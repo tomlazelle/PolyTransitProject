@@ -5,6 +5,9 @@
 ### Added
 - A local-only public-feed smoke harness, `bash tools/public-smoke/run.sh <version>`: pins one release, spells its version per ecosystem and writes a Markdown and JSON report. Its first check confirms that all 19 NuGet packages, the npm and PyPI packages, the three Go module tags and the registry image tag are served (#268).
 
+### Changed
+- The npm and PyPI descriptions and keywords no longer say "over RabbitMQ" only: they name the optional Azure Service Bus and AWS SNS/SQS transports. The Python, TypeScript and Go READMEs gain a "Choosing a transport" table and the minimum runtime, and point at the published registry image instead of a repository build. The NuGet READMEs use the same wording. Ships with the next prerelease (#280).
+
 ## 0.1.0-alpha.2
 
 Documentation release: every NuGet package now has its own README as its package page, and the registry image has a Docker Hub overview. No API changes.
