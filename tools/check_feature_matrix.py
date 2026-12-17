@@ -16,6 +16,7 @@ TRANSPORTS = ('rabbitmq', 'azure-service-bus', 'aws-sns-sqs')
 FEATURES = ('pubsub', 'commands', 'replies', 'validation', 'inbox', 'outbox',
             'scheduling', 'refresh', 'notifications', 'admin', 'generation')
 STATUSES = ('native', 'gateway', 'unsupported', 'shared-tooling')
+CLEANUPS = ('swept', 'manual', 'not-recorded')  # swept: the run's post-run sweep job passed; manual: leftovers were removed by hand
 
 
 def unique_object(pairs):
@@ -101,7 +102,7 @@ def validate(data, root=ROOT):
                 fail(where, 'passed real-cloud status requires scoped successful run evidence')
             else:
                 for run in runs:
-                    if not keys(run, ('url', 'date', 'commit', 'features'), where + '.real_cloud.run'):
+                    if not keys(run, ('url', 'date', 'commit', 'features', 'cleanup'), where + '.real_cloud.run'):
                         continue
                     if not isinstance(run['url'], str) or not re.fullmatch(r'https://github\.com/[^/]+/[^/]+/actions/runs/[0-9]+', run['url']):
                         fail(where, 'cloud run must link a GitHub Actions run, not test source')
@@ -111,13 +112,17 @@ def validate(data, root=ROOT):
                         fail(where, 'cloud run date must be an ISO date')
                     if not isinstance(run['commit'], str) or not re.fullmatch('[0-9a-f]{40}', run['commit']):
                         fail(where, 'cloud run requires full tested commit SHA')
+                    if run['cleanup'] not in CLEANUPS:
+                        fail(where, f'cloud run cleanup must be one of {CLEANUPS}')
                     if not isinstance(run['features'], list) or not run['features'] or any(f not in FEATURES for f in run['features']):
                         fail(where, 'cloud run must name the features actually exercised')
-                    elif isinstance(row['features'], dict):
-                        for feature in run['features']:
+                    else:
+                        if len(set(run['features'])) != len(run['features']):
+                            fail(where, 'cloud run lists a feature twice')
+                        for feature in (run['features'] if isinstance(row['features'], dict) else []):
                             cell = row['features'].get(feature)
-                            if isinstance(cell, dict) and cell.get('implementation') in ('unsupported', 'shared-tooling'):
-                                fail(where, f'cloud run cannot verify {feature}: no transport implementation')
+                            if isinstance(cell, dict) and cell.get('implementation') != 'native':
+                                fail(where, f'cloud run cannot verify {feature}: the cell is not native on this transport')
         features = row['features']
         if not keys(features, FEATURES, where + '.features'):
             continue
@@ -159,6 +164,8 @@ def render(data):
              '**native** = implemented in the SDK (including its in-process providers); '
              '**gateway** = scheduling through the .NET HTTP gateway; **unsupported** = no shipped SDK path; '
              '**shared-tooling** = the .NET contract CLI generates models for that language, independently of transport.', '',
+             'A cell ends with **live YYYY-MM-DD** only when a recorded real-cloud run (listed under the SDK) exercised that feature on that transport; no marker means no real-cloud run, whatever the implementation or emulator coverage. '
+             'Each run records its date, commit, features exercised and cleanup result (`swept` = the run\'s post-run sweep job passed).', '',
              'Scheduling uses a provider/worker, not broker-native delayed delivery. A gateway does not supply a native cloud adapter. '
              'The shipped gateway selects RabbitMQ; cloud scheduling through that service is not currently offered. Native .NET providers use the neutral dispatcher, independently of the gateway.', '',
              'Source and test links show implementation and coverage, **not execution results**. '
@@ -173,12 +180,13 @@ def render(data):
             for transport in TRANSPORTS:
                 cell = rows[sdk, transport]['features'][feature]
                 refs = ', '.join(f'[{ref}](#evidence-{ref})' for ref in cell['evidence'])
-                cells.append(f'{cell["implementation"]} ({refs})')
+                live = sorted(run['date'] for run in rows[sdk, transport]['real_cloud']['runs'] if feature in run['features'])
+                cells.append(f'{cell["implementation"]} ({refs})' + (f' · **live {live[-1]}**' if live else ''))
             lines.append('| ' + ' | '.join([feature] + cells) + ' |')
         lines += ['', 'Real-cloud evidence: ' + '; '.join(f'{t}: **{rows[sdk, t]["real_cloud"]["status"]}**' for t in TRANSPORTS) + '.', '']
         for t in TRANSPORTS:
             for run in rows[sdk, t]['real_cloud']['runs']:
-                lines += [f'- {t}: [{run["date"]}]({run["url"]}), commit `{run["commit"]}`, exercised: {", ".join(run["features"])}.', '']
+                lines += [f'- {t}: [{run["date"]}]({run["url"]}), commit `{run["commit"]}`, exercised: {", ".join(run["features"])}; cleanup: {run["cleanup"]}.', '']
     lines += ['## Evidence and limitations', '']
     for name, item in data['evidence'].items():
         lines += [f'### Evidence {name}', '', item['note'], '',

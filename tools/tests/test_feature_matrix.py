@@ -82,14 +82,14 @@ class FeatureMatrixTests(unittest.TestCase):
 
     def test_cloud_run_requires_date_commit_url_and_feature_scope(self):
         self.data['rows'][1]['real_cloud'] = {'status':'passed','runs':[
-            {'url':'dotnet/tests/test.cs','date':'yesterday','commit':'main','features':['everything']} ]}
+            {'url':'dotnet/tests/test.cs','date':'yesterday','commit':'main','features':['everything'],'cleanup':'swept'} ]}
         for message in ('GitHub Actions run', 'ISO date', 'full tested commit', 'features actually exercised'):
             self.assertError(message)
 
     def test_successful_cloud_record_is_feature_scoped(self):
         self.data['rows'][1]['real_cloud'] = {'status':'passed','runs':[
             {'url':'https://github.com/example/project/actions/runs/123',
-             'date':'2026-12-13','commit':'a'*40,'features':['pubsub']} ]}
+             'date':'2026-12-13','commit':'a'*40,'features':['pubsub'],'cleanup':'swept'} ]}
         self.assertEqual([], validate(self.data))
         self.assertIn('exercised: pubsub', render(self.data))
 
@@ -121,8 +121,37 @@ class FeatureMatrixTests(unittest.TestCase):
     def test_cloud_execution_cannot_verify_an_unsupported_feature(self):
         self.data['rows'][1]['real_cloud'] = {'status':'passed','runs':[
             {'url':'https://github.com/example/project/actions/runs/123',
-             'date':'2026-12-13','commit':'a'*40,'features':['replies']} ]}
+             'date':'2026-12-13','commit':'a'*40,'features':['replies'],'cleanup':'swept'} ]}
         self.assertError('cloud run cannot verify replies')
+
+    def cloud_run(self, **override):
+        base = {'url': 'https://github.com/example/project/actions/runs/123', 'date': '2026-12-13', 'commit': 'a' * 40, 'features': ['pubsub'], 'cleanup': 'swept'}
+        return {**base, **override}
+
+    def test_cloud_run_must_record_a_known_cleanup_result(self):
+        for bad in ('maybe', '', None):
+            with self.subTest(cleanup=bad):
+                self.data['rows'][1]['real_cloud'] = {'status': 'passed', 'runs': [self.cloud_run(cleanup=bad)]}
+                self.assertError('cleanup must be one of')
+        no_field = self.cloud_run(); no_field.pop('cleanup')
+        self.data['rows'][1]['real_cloud'] = {'status': 'passed', 'runs': [no_field]}
+        self.assertError('expected fields')
+
+    def test_cloud_run_cannot_list_a_feature_twice_or_one_that_is_not_native(self):
+        self.data['rows'][1]['real_cloud'] = {'status': 'passed', 'runs': [self.cloud_run(features=['pubsub', 'pubsub'])]}
+        self.assertError('lists a feature twice')
+        # a cell that is not native (here: forced to gateway) must never be marked live
+        self.data['rows'][1]['features']['pubsub']['implementation'] = 'gateway'
+        self.data['rows'][1]['real_cloud'] = {'status': 'passed', 'runs': [self.cloud_run()]}
+        self.assertError('the cell is not native on this transport')
+
+    def test_the_document_marks_live_cells_and_only_those(self):
+        self.data['rows'][1]['real_cloud'] = {'status': 'passed', 'runs': [self.cloud_run(date='2026-12-01'), self.cloud_run(date='2026-12-13', features=['pubsub', 'commands'])]}
+        doc = render(self.data)
+        row = next(l for l in doc.splitlines() if l.startswith('| pubsub |'))
+        self.assertIn('**live 2026-12-13**', row)                                  # the most recent run that exercised the feature
+        self.assertNotIn('live', next(l for l in doc.splitlines() if l.startswith('| outbox |')).split('|')[3])   # outbox on this transport was not exercised here
+        self.assertIn('cleanup: swept', doc)
 
     def test_stale_document_is_rejected_and_can_be_regenerated(self):
         with tempfile.TemporaryDirectory() as tmp:
