@@ -10,6 +10,9 @@ Documentation release: every NuGet package now has its own README as its package
 - Each of the 19 NuGet packages now ships its own `README.md` as its package page (what it is for, install, a quick start, caveats, documentation links), instead of a one-line description. `tools/check_nuget_readmes.py` runs in CI and fails when a packable project has none. The published `0.1.0-alpha.1` pages keep the short description; the readmes appear with the next version, because a published NuGet version cannot be changed.
 - Architecture decision records are no longer published in the repository (`docs/adr/` is untracked and git-ignored; they remain in earlier history). Links to them from the docs, the website, the SDK sources and the SQL scripts were replaced by plain "ADR NNN" mentions, and the website's decision-record list was removed.
 
+### Added
+- A local-only public-feed smoke harness, `bash tools/public-smoke/run.sh <version>`: pins one release, spells its version per ecosystem and writes a Markdown and JSON report. Its first check confirms that all 19 NuGet packages, the npm and PyPI packages, the three Go module tags and the registry image tag are served (#268).
+
 ### Fixed
 - The release workflow (first release attempt, v0.1.0-alpha.1): `dotnet pack` no longer uses `--no-build` (it failed on the Admin tool), the npm job installs npm 11.5.1 or newer for trusted publishing, and the PyPI step skips a version that already exists so a partial release can be repeated.
 

@@ -27,3 +27,6 @@ interop/outbox/go/interop-outbox-go
 
 # Architecture decision records are kept private (local only)
 docs/adr/
+
+# Public-feed smoke reports (tools/public-smoke)
+/public-smoke-reports/

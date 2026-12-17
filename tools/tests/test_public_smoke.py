@@ -1,0 +1,90 @@
+"""The public-feed smoke harness: version mapping, failure reporting and the report format. No network."""
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from tools.public_smoke import run as smoke
+from tools.public_smoke.checks import published
+from tools.public_smoke.core import Result, Versions, go_proxy_escape, report_json, report_markdown
+
+SCHEMA = json.loads((Path(__file__).resolve().parent.parent / "public_smoke" / "report.schema.json").read_text())
+
+
+class VersionTests(unittest.TestCase):
+    def test_maps_a_prerelease_to_each_ecosystem(self):
+        v = Versions.parse("0.1.0-alpha.2")
+        self.assertEqual((v.semver, v.pypi, v.go), ("0.1.0-alpha.2", "0.1.0a2", "v0.1.0-alpha.2"))
+        self.assertEqual(Versions.parse("v1.2.3").pypi, "1.2.3")
+        self.assertEqual(Versions.parse("1.0.0-rc.1").pypi, "1.0.0rc1")
+        self.assertEqual(Versions.parse("0.2.0-beta.4").pypi, "0.2.0b4")
+
+    def test_refuses_anything_that_is_not_one_exact_release(self):
+        for bad in ["latest", "^0.1.0", "0.1", "0.1.0-alpha", "1.x", ""]:
+            with self.assertRaises(ValueError, msg=bad):
+                Versions.parse(bad)
+
+    def test_go_proxy_escapes_capitals(self):
+        self.assertEqual(go_proxy_escape("github.com/tomlazelle/PolyTransitProject/go"), "github.com/tomlazelle/!poly!transit!project/go")
+
+
+class RunTests(unittest.TestCase):
+    def run_with(self, version, fixture):
+        with tempfile.TemporaryDirectory() as out:
+            code = smoke.main([version, "--out", out], fixture=fixture)
+            return code, json.loads((Path(out) / "report.json").read_text()) if (Path(out) / "report.json").exists() else None, (Path(out) / "report.md").read_text() if (Path(out) / "report.md").exists() else ""
+
+    def test_a_version_nobody_published_fails_and_names_each_missing_artifact(self):
+        code, doc, md = self.run_with("9.9.9-alpha.1", {})
+        self.assertEqual(code, 1)
+        self.assertEqual(doc["overall"], "fail")
+        failed = [r for r in doc["results"] if r["outcome"] == "fail"]
+        self.assertEqual(len(failed), len(doc["results"]))
+        self.assertTrue(all("does not serve" in r["detail"] or "no tag" in r["detail"] for r in failed))
+        self.assertIn("api.nuget.org", failed[0]["detail"])  # names the registry URL
+        self.assertIn("FAIL", md)
+
+    def test_everything_served_passes_and_the_report_validates_against_the_documented_shape(self):
+        ids = published.nuget_ids()
+        self.assertEqual(len(ids), 19)
+        fixture = {f"https://api.nuget.org/v3-flatcontainer/{i.lower()}/0.1.0-alpha.2/{i.lower()}.nuspec": (200, b"<package/>") for i in ids}
+        fixture["https://registry.npmjs.org/polytransit/0.1.0-alpha.2"] = (200, json.dumps({"dist": {"integrity": "sha512-x"}}).encode())
+        fixture["https://pypi.org/pypi/polytransit/0.1.0a2/json"] = (200, json.dumps({"urls": [{"digests": {"sha256": "ab"}}]}).encode())
+        for mod in published.GO_MODULES:
+            fixture[f"https://proxy.golang.org/{go_proxy_escape(mod)}/@v/v0.1.0-alpha.2.info"] = (200, json.dumps({"Version": "v0.1.0-alpha.2"}).encode())
+        fixture["https://hub.docker.com/v2/repositories/tomlazellegmail/polytransit-registry/tags/0.1.0-alpha.2"] = (200, json.dumps({"digest": "sha256:cd"}).encode())
+        code, doc, _ = self.run_with("0.1.0-alpha.2", fixture)
+        self.assertEqual(code, 0)
+        self.assertEqual(doc["overall"], "pass")
+        self.assertEqual(len(doc["results"]), 19 + 1 + 1 + 3 + 1)
+        for key in SCHEMA["required"]:
+            self.assertIn(key, doc)
+        for r in doc["results"]:
+            for key in SCHEMA["properties"]["results"]["items"]["required"]:
+                self.assertIn(key, r)
+        digests = {r["ecosystem"]: r["digest"] for r in doc["results"] if r["ecosystem"] != "nuget"}
+        self.assertEqual((digests["npm"], digests["pypi"], digests["docker"]), ("sha512-x", "sha256:ab", "sha256:cd"))
+
+    def test_a_crashing_check_is_a_failure_not_a_pass(self):
+        orig = published.run
+        published.run = lambda ctx: (_ for _ in ()).throw(RuntimeError("boom"))
+        try:
+            code, doc, _ = self.run_with("0.1.0-alpha.2", {})
+        finally:
+            published.run = orig
+        self.assertEqual(code, 1)
+        self.assertIn("boom", doc["results"][0]["detail"])
+
+    def test_a_bad_version_is_a_usage_error(self):
+        self.assertEqual(smoke.main(["latest"]), 2)
+
+    def test_report_with_no_results_is_not_a_pass(self):
+        self.assertEqual(report_json("x", Versions.parse("0.1.0-alpha.1"), [])["overall"], "fail")
+
+    def test_markdown_escapes_table_separators(self):
+        doc = report_json("0.1.0-alpha.1", Versions.parse("0.1.0-alpha.1"), [Result("npm", "c", "p", "1", "fail", detail="a|b")])
+        self.assertNotIn("a|b", report_markdown(doc))
+
+
+if __name__ == "__main__":
+    unittest.main()
