@@ -18,6 +18,12 @@ class FirstUseFixtureTests(unittest.TestCase):
         self.assertEqual(tag, version, "bump the default in examples/first-use/compose.yaml and the README with every release")
         self.assertIn(f"`{version}`", (FIXTURE / "README.md").read_text())
 
+    def test_the_dotnet_sample_defaults_follow_the_release(self):
+        version = re.search(r"<Version>([^<]+)</Version>", (ROOT / "dotnet" / "Directory.Build.props").read_text()).group(1)
+        csproj = (FIXTURE / "dotnet" / "FirstUse.csproj").read_text()
+        self.assertIn(f">{version}</PolyTransitVersion>", csproj, "bump the sample's PolyTransitVersion default with every release")
+        self.assertIn(f"POLYTRANSIT_VERSION:-{version}}}", (FIXTURE / "dotnet" / "run.sh").read_text(), "bump the run.sh default with every release")
+
     def test_every_port_is_bound_to_loopback(self):
         ports = re.findall(r'-\s*"([^"]*:\d+)"', (FIXTURE / "compose.yaml").read_text())
         self.assertTrue(ports)
