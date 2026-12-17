@@ -4,7 +4,7 @@ After this page you know how PolyTransit is versioned and where to read what cha
 
 ## Versioning
 
-All SDKs ship from one tag and share one version: `0.1.0-alpha.1` (Python writes it as `0.1.0a1`). The version is set in
+All SDKs ship from one tag and share one version: `0.1.0-alpha.2` (Python writes it as `0.1.0a2`). The version is set in
 `dotnet/Directory.Build.props`, `python/pyproject.toml` and `typescript/package.json`; the Go module is released by a `go/vX.Y.Z` tag.
 
 ::: warning Alpha
