@@ -1,3 +1,5 @@
+<p align="center"><img src="website/public/logo.png" alt="PolyTransitProject: contract first messaging" width="480"></p>
+
 # PolyTransit: a contract-governed, language-neutral messaging framework
 
 [Apache-2.0](LICENSE)
