@@ -3,7 +3,7 @@
 ## Unreleased
 
 ### Added
-- `examples/first-use/`: a shared Compose fixture with RabbitMQ and the Contract Registry from published images (version pinned by `POLYTRANSIT_VERSION`, loopback ports, development-only authentication warning) and the sample contract `orders.order-submitted:1.0` seeded from its own folder. The language samples and the smoke checks build on it (#274).
+- `examples/first-use/`: a shared Compose fixture with RabbitMQ and the Contract Registry from published images (version pinned by `POLYTRANSIT_VERSION`, loopback ports, development-only authentication warning) and the sample contract `orders.order-submitted:1.0` seeded from its own folder. The language samples (#275 to #278) and the registry-image smoke check will build on it. A CI test keeps its sample contract and default image tag in step with the repository (#274).
 
 ## 0.1.0-alpha.2
 

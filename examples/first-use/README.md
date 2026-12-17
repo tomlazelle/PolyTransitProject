@@ -20,5 +20,9 @@ docker compose -f examples/first-use/compose.yaml down -v     # teardown, delete
 default `guest` account, so every port is bound to `127.0.0.1`. Never expose this configuration. For a shared deployment use `Auth__Mode=Jwt` behind TLS
 and a RabbitMQ user of your own ([registry security](../../docs/registry-security.md), [running the registry](../../docs/registry-docker.md)).
 
-To add a contract, put `<domain>/<name>/<version>.json` under `contracts/` and restart the registry (`docker compose ... restart registry`).
-`bash examples/first-use/check.sh` starts the fixture, proves it is healthy and seeded, and tears it down.
+To add a contract, put `<domain>/<name>/<version>.json` under `contracts/` and restart the registry (`docker compose ... restart registry`). A published
+version is immutable: changing an existing version file makes the registry refuse to start, so add a new version file, or `down -v` to start from empty data.
+
+`bash examples/first-use/check.sh` starts a separate copy of the fixture (its own project name and ports, so it never touches yours), proves it is healthy and
+seeded, and tears it down. `tools/tests/test_first_use_fixture.py` keeps `contracts/orders/order-submitted/1.0.json` identical to the repository contract and the
+default image tag equal to the current release version.
