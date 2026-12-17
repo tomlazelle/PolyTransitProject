@@ -1,10 +1,10 @@
 # polytransit (Python)
 
-Python SDK for [PolyTransit](https://github.com/tomlazelle/PolyTransitProject): contract-governed, language-neutral messaging over RabbitMQ.
+Python SDK for [PolyTransit](https://github.com/tomlazelle/PolyTransitProject): contract-governed, language-neutral messaging over RabbitMQ, with optional Azure Service Bus and AWS SNS/SQS transports.
 It speaks protocol v1 ([`docs/protocol.md`](../docs/protocol.md)) and passes the shared [`conformance/`](../conformance/README.md) suite,
 so it interoperates with the .NET SDK.
 
-> **Needs a running Contract Registry.** The SDK is one half of the setup: contracts are fetched from the Contract Registry, a separate service you run (a container built from the repository; it is not a package), once at startup, and a service whose contract cannot be fetched does not start. For development run `docker compose up -d rabbitmq contract-registry` from a clone of the repository. A contract can opt out explicitly for prototypes (below).
+> **Needs a running Contract Registry.** The SDK is one half of the setup: contracts are fetched from the Contract Registry, a separate service you run (a Docker image, `tomlazellegmail/polytransit-registry`; it is not a package), once at startup, and a service whose contract cannot be fetched does not start. Start it with the `docker run` command in the [installation guide](https://tomlazelle.github.io/PolyTransitProject/getting-started/installation#what-you-also-need-to-run), or from a clone with `docker compose up -d rabbitmq contract-registry`. A contract can opt out explicitly for prototypes (below).
 
 ```python
 import asyncio
@@ -51,6 +51,16 @@ Commands: `m.sends("name:1.0")` / `await m.send("name", "endpoint", payload)` se
 
 Request/response: `m.requests("req:1.0", "resp:1.0")` then `await m.request("req", "endpoint", payload, timeout=30)` returns the response payload; `m.responds("req:1.0", "resp:1.0", handler)` answers
 (the handler returns the response; `raise RequestFailure("code", "text")` rejects on purpose). Errors: `RequestTimeoutError`, `RequestFailedError`, `InvalidResponseError`. See [`docs/request-response.md`](../docs/request-response.md).
+
+## Choosing a transport
+
+| Transport | Install | Supports |
+| --- | --- | --- |
+| RabbitMQ (the default, in the core install) | `pip install polytransit` | Events, commands, request/reply, notifications, scheduling through the gateway, admin and replay |
+| Azure Service Bus | `pip install "polytransit[azure]"` | Events and commands; request/reply, notifications and scheduling raise `UnsupportedTransportCapabilityError` ([guide](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/azure-service-bus-python.md)) |
+| AWS SNS/SQS | `pip install "polytransit[aws]"` | Events and commands, same limits ([guide](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/aws-sns-sqs-python.md)) |
+
+Core installs pull no cloud SDK. The transactional outbox and the inbox use PostgreSQL: `pip install "polytransit[postgres]"`. Requires Python 3.11 or newer. The exact capability per transport is in the [feature matrix](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/feature-matrix.md).
 
 ## Transactional outbox (optional)
 
