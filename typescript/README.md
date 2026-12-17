@@ -1,10 +1,10 @@
 # polytransit (TypeScript / Node)
 
 TypeScript SDK for [PolyTransit](https://github.com/tomlazelle/PolyTransitProject): contract-governed, language-neutral messaging over
-RabbitMQ. It speaks protocol v1 ([`docs/protocol.md`](../docs/protocol.md)) and passes the shared
+RabbitMQ, with optional Azure Service Bus and AWS SNS/SQS transports. It speaks protocol v1 ([`docs/protocol.md`](../docs/protocol.md)) and passes the shared
 [`conformance/`](../conformance/README.md) suite, so it interoperates with the .NET and Python SDKs.
 
-> **Needs a running Contract Registry.** The SDK is one half of the setup: contracts are fetched from the Contract Registry, a separate service you run (a container built from the repository; it is not a package), once at startup, and a service whose contract cannot be fetched does not start. For development run `docker compose up -d rabbitmq contract-registry` from a clone of the repository. A contract can opt out explicitly for prototypes (below).
+> **Needs a running Contract Registry.** The SDK is one half of the setup: contracts are fetched from the Contract Registry, a separate service you run (a Docker image, `tomlazellegmail/polytransit-registry`; it is not a package), once at startup, and a service whose contract cannot be fetched does not start. Start it with the `docker run` command in the [installation guide](https://tomlazelle.github.io/PolyTransitProject/getting-started/installation#what-you-also-need-to-run), or from a clone with `docker compose up -d rabbitmq contract-registry`. A contract can opt out explicitly for prototypes (below).
 
 ```ts
 import { Messaging } from "polytransit";
@@ -59,6 +59,16 @@ handling (at-least-once, same message id). Same table and stored functions as th
 Status: alpha. Node 20+, ESM only.
 
 **Scheduling.** `Scheduler` delivers an event or command later, at a UTC instant, through a pluggable `ScheduleProvider` (idempotent create, status, cancel, reschedule, explicit `tooLate` races, `AbortSignal` support). `FakeScheduleProvider` is the in-memory test double; the first-party PostgreSQL scheduler is reached through the scheduling gateway with `createProvider("native", { baseUrl })` ([`examples/scheduling-gateway.mjs`](examples/scheduling-gateway.mjs)); Hangfire is `createProvider("hangfire", { baseUrl })` against a gateway on the Hangfire backend; Quartz is `createProvider("quartz", { baseUrl })`. See [`examples/scheduling-fake.mjs`](examples/scheduling-fake.mjs) and the [Scheduling wiki](https://github.com/tomlazelle/PolyTransitProject/wiki/Scheduling).
+
+## Choosing a transport
+
+| Transport | Import | Optional peers | Supports |
+| --- | --- | --- | --- |
+| RabbitMQ (the default) | `polytransit` | none | Events, commands, request/reply, notifications, scheduling through the gateway, admin and replay |
+| Azure Service Bus | `polytransit/azure-servicebus` | `@azure/service-bus` | Events and commands; the rest throws `UnsupportedTransportCapabilityError` ([guide](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/azure-service-bus-typescript.md)) |
+| AWS SNS/SQS | `polytransit/aws-sns-sqs` | `@aws-sdk/client-sns`, `client-sqs`, `client-sts` | Events and commands, same limits ([guide](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/aws-sns-sqs-typescript.md)) |
+
+A core install requires no Azure or AWS package. The transactional outbox and inbox use PostgreSQL (`polytransit/outbox`, `polytransit/inbox`, peer `pg`). Requires Node.js 20 or newer. The exact capability per transport is in the [feature matrix](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/feature-matrix.md).
 
 ## Azure Service Bus (optional, events and commands)
 
