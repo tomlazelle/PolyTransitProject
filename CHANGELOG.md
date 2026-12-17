@@ -5,6 +5,9 @@
 ### Added
 - `examples/first-use/`: a shared Compose fixture with RabbitMQ and the Contract Registry from published images (version pinned by `POLYTRANSIT_VERSION`, loopback ports, development-only authentication warning) and the sample contract `orders.order-submitted:1.0` seeded from its own folder. The language samples (#275 to #278) and the registry-image smoke check will build on it. A CI test keeps its sample contract and default image tag in step with the repository (#274).
 
+### Changed
+- The npm and PyPI descriptions and keywords no longer say "over RabbitMQ" only: they name the optional Azure Service Bus and AWS SNS/SQS transports. The Python, TypeScript and Go READMEs gain a "Choosing a transport" table and the minimum runtime, and point at the published registry image instead of a repository build. The NuGet READMEs use the same wording. Ships with the next prerelease (#280).
+
 ## 0.1.0-alpha.2
 
 Documentation release: every NuGet package now has its own README as its package page, and the registry image has a Docker Hub overview. No API changes.

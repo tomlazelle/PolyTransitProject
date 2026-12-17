@@ -6,7 +6,7 @@ The Quartz.NET scheduling provider for PolyTransit .NET: schedule events and com
 
 ## About PolyTransit
 
-[PolyTransit](https://github.com/tomlazelle/PolyTransitProject) is a language-neutral messaging SDK over RabbitMQ for .NET, Python, TypeScript and Go, with optional Azure Service Bus and AWS SNS/SQS adapters. Messages are defined by JSON Schema contracts held in a Contract Registry, so a message published from one language is validated and consumed by any other.
+[PolyTransit](https://github.com/tomlazelle/PolyTransitProject) is a language-neutral, contract-first messaging SDK for .NET, Python, TypeScript and Go: RabbitMQ, with optional Azure Service Bus and AWS SNS/SQS transports. Messages are defined by JSON Schema contracts held in a Contract Registry, so a message published from one language is validated and consumed by any other.
 
 ## What this package is for
 
