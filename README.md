@@ -285,9 +285,9 @@ One repository, one language-neutral core, one folder per language SDK. `contrac
 * **Interop matrix:** [`interop/run.py`](interop/run.py), 4 producers x 4 consumers x 2 contracts, plus commands and request/response.
 * **Coffee shop:** [`samples/coffee-shop/smoke.py`](samples/coffee-shop/smoke.py), the full order flow across the services,
   a declined payment, and contract rejection.
-* **Wire interoperability (section 43):** a message hand-written like a foreign producer is consumed; a framework
+* **Wire interoperability:** a message hand-written like a foreign producer is consumed; a framework
   message is verified using only raw JSON and the schema file, with an exact header whitelist and a scan for any .NET
-  identity (found and fixed a leaked `x-dotnet-pub-seq-no` header this way).
+  identity.
 * **Transports:** one shared conformance suite (28 scenarios) runs against RabbitMQ, the Azure Service Bus emulator and LocalStack; outbox storage providers pass their own conformance suite ([docs/transport-conformance.md](docs/transport-conformance.md)).
 
 ## Decisions worth knowing
