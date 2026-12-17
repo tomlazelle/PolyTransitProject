@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Added
+- `examples/first-use/`: a shared Compose fixture with RabbitMQ and the Contract Registry from published images (version pinned by `POLYTRANSIT_VERSION`, loopback ports, development-only authentication warning) and the sample contract `orders.order-submitted:1.0` seeded from its own folder. The language samples and the smoke checks build on it (#274).
+
 ## 0.1.0-alpha.2
 
 Documentation release: every NuGet package now has its own README as its package page, and the registry image has a Docker Hub overview. No API changes.
