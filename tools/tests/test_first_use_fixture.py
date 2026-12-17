@@ -24,6 +24,15 @@ class FirstUseFixtureTests(unittest.TestCase):
         self.assertIn(f">{version}</PolyTransitVersion>", csproj, "bump the sample's PolyTransitVersion default with every release")
         self.assertIn(f"POLYTRANSIT_VERSION:-{version}}}", (FIXTURE / "dotnet" / "run.sh").read_text(), "bump the run.sh default with every release")
 
+    def test_the_python_sample_pins_the_current_release(self):
+        version = re.search(r"<Version>([^<]+)</Version>", (ROOT / "dotnet" / "Directory.Build.props").read_text()).group(1)
+        m = re.fullmatch(r"(\d+\.\d+\.\d+)(?:-(alpha|beta|rc)\.(\d+))?", version)
+        self.assertIsNotNone(m, f"teach this test the spelling of {version}")
+        pep440 = m.group(1) + ({"alpha": "a", "beta": "b", "rc": "rc"}[m.group(2)] + m.group(3) if m.group(2) else "")  # 0.1.0-alpha.2 -> 0.1.0a2
+        pins = [l.strip() for l in (FIXTURE / "python" / "requirements.txt").read_text().splitlines() if l.strip() and not l.startswith("#")]
+        self.assertEqual(pins, [f"polytransit=={pep440}"], "bump the sample's pin with every release")
+        self.assertIn(f"POLYTRANSIT_VERSION:-{version}}}", (FIXTURE / "python" / "run.sh").read_text())
+
     def test_every_port_is_bound_to_loopback(self):
         ports = re.findall(r'-\s*"([^"]*:\d+)"', (FIXTURE / "compose.yaml").read_text())
         self.assertTrue(ports)

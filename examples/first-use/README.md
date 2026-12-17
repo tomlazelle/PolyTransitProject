@@ -34,3 +34,4 @@ Each sample uses only the **published** packages (no project references, no repo
 | Sample | Run | Shows |
 | --- | --- | --- |
 | [`dotnet/`](dotnet/) | `bash examples/first-use/dotnet/run.sh` (Docker, bash and the .NET 10 SDK) | A validated publish (the broker's confirmation), the consumer processing it (a separate line), and a payload that breaks the contract refused before it is sent. `run.sh` starts its own copy of the fixture on free ports, asserts the three lines and tears it down. |
+| [`python/`](python/) | `bash examples/first-use/python/run.sh` (Docker, bash and Python 3.11+) | The same three outcomes with the published `polytransit` package from PyPI, installed into a throwaway virtual environment. |
