@@ -40,6 +40,13 @@ class FirstUseFixtureTests(unittest.TestCase):
         self.assertEqual(deps, {"polytransit": version}, "bump the sample's pin (exact, no range) with every release")
         self.assertIn(f"POLYTRANSIT_VERSION:-{version}}}", (FIXTURE / "ts" / "run.sh").read_text())
 
+    def test_the_go_sample_pins_the_current_release(self):
+        version = re.search(r"<Version>([^<]+)</Version>", (ROOT / "dotnet" / "Directory.Build.props").read_text()).group(1)
+        mod = (FIXTURE / "go" / "go.mod").read_text()
+        self.assertIn(f"github.com/tomlazelle/PolyTransitProject/go v{version}\n", mod, "bump the sample's pin with every release")
+        self.assertNotIn("replace", mod)
+        self.assertIn(f"POLYTRANSIT_VERSION:-{version}}}", (FIXTURE / "go" / "run.sh").read_text())
+
     def test_every_port_is_bound_to_loopback(self):
         ports = re.findall(r'-\s*"([^"]*:\d+)"', (FIXTURE / "compose.yaml").read_text())
         self.assertTrue(ports)
