@@ -54,7 +54,10 @@ func TestAPayloadThatBreaksItsContractIsRefusedBeforeSendingAndAValidOneIsDelive
 	g := &got{}
 	consumer := validatedBus(t, "azapp1", topic, registry, func(_ context.Context, msg *polytransit.Message) error { g.add(msg); return nil }, false)
 	producer := validatedBus(t, "azproducer", topic, registry, nil, true)
-	start(t, consumer, producer)
+	// A second consumer that does not validate sees whatever really reached the broker: a leaked invalid payload would show up here.
+	leak := &got{}
+	spy, _ := bus(t, "azapp2", topic, func(_ context.Context, msg *polytransit.Message) error { leak.add(msg); return nil }, false, nil)
+	start(t, consumer, spy, producer)
 
 	_, err := producer.Publish(context.Background(), topic, map[string]any{"orderId": "not-a-uuid", "total": -1})
 	var cv *polytransit.ContractValidationError
@@ -63,10 +66,10 @@ func TestAPayloadThatBreaksItsContractIsRefusedBeforeSendingAndAValidOneIsDelive
 	}
 	_, err = producer.Publish(context.Background(), topic, map[string]any{"orderId": "6f1d7c1e-3c3a-4b6e-9a55-0d2f7b1c9a11", "total": 12.5})
 	must(t, err)
-	until(t, "the valid message", 30*time.Second, func() bool { return g.len() >= 1 })
+	until(t, "the valid message", 30*time.Second, func() bool { return g.len() >= 1 && leak.len() >= 1 })
 	time.Sleep(2 * time.Second)
-	if g.len() != 1 { // the refused payload never reached the topic
-		t.Fatalf("consumer got %d messages, want 1", g.len())
+	if g.len() != 1 || leak.len() != 1 { // the refused payload never reached the topic
+		t.Fatalf("validated consumer got %d, unvalidated consumer got %d messages, want 1 each", g.len(), leak.len())
 	}
 }
 
