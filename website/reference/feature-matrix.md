@@ -31,8 +31,8 @@ Be careful how you read it. Each cell describes the shipped SDK path for that tr
 | Feature | Transport | .NET | Python | TypeScript | Go |
 | --- | --- | --- | --- | --- | --- |
 | Local schema validation | RabbitMQ | native | native | native | native |
-| Local schema validation | Azure Service Bus | native | native | native | none (4) |
-| Local schema validation | AWS SNS/SQS | native | native | native | none (4) |
+| Local schema validation | Azure Service Bus | native | native | native | native |
+| Local schema validation | AWS SNS/SQS | native | native | native | native |
 | Contract refresh | RabbitMQ | native | native | native | native (1) |
 | Contract refresh | Azure Service Bus | native | none | none | none |
 | Contract refresh | AWS SNS/SQS | native | none | none | none |
@@ -68,7 +68,6 @@ Be careful how you read it. Each cell describes the shipped SDK path for that tr
 1. **Go contract refresh.** Go supports manual refresh but not accepted versions or the periodic refresh timer. .NET, Python and TypeScript have version policies and periodic refresh as well.
 2. **Scheduling through the gateway.** Python, TypeScript and Go schedule through the shipped .NET scheduling gateway, which currently selects RabbitMQ. They have no native durable scheduling engine, and the gateway is not an outbox substitute because it does not join your business transaction. .NET has native in-process providers that dispatch through the neutral transport, so it is the only SDK with scheduling on the cloud transports. Even there, the linked tests do not establish cloud end-to-end verification, and scheduling is not broker-native delayed delivery.
 3. **Code generation** is shared tooling: the .NET `polytransit-contracts` tool generates models for all four languages from your schemas, independently of the transport. It supports a small subset of JSON Schema and refuses the rest. See [Code generation](/tooling/codegen).
-4. **Go validation on cloud adapters.** Schema validation lives in the Go core, but the Azure and AWS adapters' tests use unvalidated contracts, so the matrix leaves validation unmarked rather than claiming it.
 
 ## What is not in the table
 
