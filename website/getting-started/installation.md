@@ -39,7 +39,18 @@ An SDK package is only one half. PolyTransit needs these running next to your se
 | A broker (RabbitMQ, or Azure Service Bus or AWS SNS/SQS on the transports that support them) | Yes | it carries the messages |
 | The **Contract Registry** (a service, not a package) | Yes, for validated contracts (the default) | each service fetches its contracts from it once at startup and validates locally; with no registry reachable, startup fails |
 
-The registry is a small HTTP service (a container built from the repository, SQLite storage). It is not installed from NuGet, PyPI, npm or Go: you run it, and every service is pointed at it with the registry URL setting. For development, `docker compose up -d rabbitmq contract-registry` starts both and seeds the sample contracts ([Local environment](/getting-started/local-environment)); for anything shared, see [Contract registry](/operations/registry).
+The registry is a small HTTP service published as a Docker image. It is not installed from NuGet, PyPI, npm or Go: you run it, and every service is pointed at it with the registry URL setting.
+
+```bash
+docker volume create polytransit-registry-data
+docker run -d --name polytransit-registry -p 127.0.0.1:5050:8080 \
+  -e ASPNETCORE_ENVIRONMENT=Development -e Auth__Mode=Disabled \
+  -e Registry__Storage__Provider=sqlite -e Registry__Storage__ConnectionString="Data Source=/data/contracts.db" \
+  -v polytransit-registry-data:/data \
+  tomlazellegmail/polytransit-registry:latest
+```
+
+That is a development setup (no authentication). From a clone of the repository, `docker compose up -d rabbitmq contract-registry` starts the registry with RabbitMQ and seeds the sample contracts ([Local environment](/getting-started/local-environment)); for anything shared, see [Contract registry](/operations/registry).
 
 You can opt out of the registry per contract, explicitly, for prototypes: nothing is fetched or validated and the registry URL becomes optional ([Quickstart](/getting-started/quickstart#without-a-registered-contract)).
 
