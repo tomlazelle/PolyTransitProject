@@ -22,6 +22,7 @@ jobs:
       - name: Validate SDK feature parity and documentation
         run: |
           python3 tools/check_feature_matrix.py
+          python3 tools/check_nuget_readmes.py
           python3 -m unittest discover -s tools/tests -p 'test_feature_matrix.py' -v
       - name: Lint workflow files (YAML and expression syntax)
         run: |

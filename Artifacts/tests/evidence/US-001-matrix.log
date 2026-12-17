@@ -1,5 +1,0 @@
-2026-12-14T02:26:05Z
-$ python3 tools/check_feature_matrix.py
-Feature matrix valid: 12 SDK/transport rows, 132 cells; documentation current.
-
-Exit code: 0

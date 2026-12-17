@@ -23,6 +23,8 @@ The registry API and the scheduling gateway are services, not packages. A packag
 2. `ci-gate`: the CI workflow has a **successful run on the released commit**. Release a commit on `main` whose CI is green; a red or missing run stops the release with the commit named.
 3. `nuget` also re-runs the full test suite; each ecosystem job then publishes with OIDC trusted publishing (no long-lived keys).
 
+Each NuGet package carries its own `README.md` (in its project folder, packed through `PackageReadmeFile` from `dotnet/Directory.Build.props`); it is the package page on nuget.org, so a new packable project needs one (`tools/check_nuget_readmes.py` checks it in CI). NuGet versions are immutable: a README fix appears only with the next version.
+
 The ecosystems publish independently, so a failure in one leaves the others published. All four publish jobs are safe to run again for the same version (NuGet `--skip-duplicate`, PyPI `skip-existing`, npm checks the registry first, Go skips tags that exist), so after a workflow defect fix the workflow and repeat the release for the ecosystems that did not publish. A skipped version is never overwritten: if the content of a published version was wrong, fix forward with the next version. The first release (`v0.1.0-alpha.1`) hit two defects only a real release shows: `dotnet pack --no-build` failed on the Admin tool, and npm trusted publishing needs npm 11.5.1 or newer (Node 22 ships npm 10).
 
 ## Package verification (`packaging/`)

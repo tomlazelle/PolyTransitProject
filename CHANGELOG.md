@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Changed
+- Each of the 19 NuGet packages now ships its own `README.md` as its package page (what it is for, install, a quick start, caveats, documentation links), instead of a one-line description. `tools/check_nuget_readmes.py` runs in CI and fails when a packable project has none. The published `0.1.0-alpha.1` pages keep the short description; the readmes appear with the next version, because a published NuGet version cannot be changed.
 - Architecture decision records are no longer published in the repository (`docs/adr/` is untracked and git-ignored; they remain in earlier history). Links to them from the docs, the website, the SDK sources and the SQL scripts were replaced by plain "ADR NNN" mentions, and the website's decision-record list was removed.
 
 ### Fixed
