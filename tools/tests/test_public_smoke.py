@@ -103,6 +103,26 @@ class RunTests(unittest.TestCase):
         self.assertNotIn("a|b", report_markdown(doc))
 
 
+
+class RegistryImageTests(unittest.TestCase):
+    def test_jwt_shape_and_signature(self):
+        import base64, hashlib, hmac, json
+        from tools.public_smoke.checks import registry_image as ri
+        tok = ri.mint_jwt("contracts:read", "smoke")
+        h, b, sig = tok.split(".")
+        pad = lambda x: x + "=" * (-len(x) % 4)
+        claims = json.loads(base64.urlsafe_b64decode(pad(b)))
+        self.assertEqual((claims["iss"], claims["aud"], claims["scope"], claims["namespaces"]), (ri.ISSUER, ri.AUDIENCE, "contracts:read", "smoke"))
+        self.assertGreater(claims["exp"], 0)
+        want = base64.urlsafe_b64encode(hmac.new(ri.KEY.encode(), f"{h}.{b}".encode(), hashlib.sha256).digest()).rstrip(b"=").decode()
+        self.assertEqual(sig, want)
+        self.assertGreaterEqual(len(ri.KEY.encode()), 32)
+
+    def test_platforms_parsed(self):
+        from tools.public_smoke.checks import registry_image as ri
+        text = "Manifests:\n  Platform:    linux/amd64\n  Platform:    linux/arm64\n  Platform:    unknown/unknown\n"
+        self.assertEqual(ri.parse_platforms(text), {"linux/amd64", "linux/arm64"})
+
 if __name__ == "__main__":
     unittest.main()
 
