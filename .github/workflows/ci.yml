@@ -24,6 +24,7 @@ jobs:
           python3 tools/check_feature_matrix.py
           python3 tools/check_nuget_readmes.py
           python3 -m unittest discover -s tools/tests -p 'test_feature_matrix.py' -v
+          python3 -m unittest tools.tests.test_public_smoke -v
       - name: Lint workflow files (YAML and expression syntax)
         run: |
           set -euo pipefail
