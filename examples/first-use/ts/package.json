@@ -1,0 +1,10 @@
+{
+  "name": "polytransit-first-use-ts",
+  "private": true,
+  "type": "module",
+  "description": "First-use sample: a validated publish and consume with the PUBLISHED polytransit package.",
+  "engines": { "node": ">=20" },
+  "scripts": { "build": "tsc", "start": "node dist/app.js" },
+  "dependencies": { "polytransit": "0.1.0-alpha.2" },
+  "devDependencies": { "@types/node": "22.20.8", "typescript": "5.9.3" }
+}

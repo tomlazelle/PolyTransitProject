@@ -33,6 +33,13 @@ class FirstUseFixtureTests(unittest.TestCase):
         self.assertEqual(pins, [f"polytransit=={pep440}"], "bump the sample's pin with every release")
         self.assertIn(f"POLYTRANSIT_VERSION:-{version}}}", (FIXTURE / "python" / "run.sh").read_text())
 
+    def test_the_typescript_sample_pins_the_current_release(self):
+        import json
+        version = re.search(r"<Version>([^<]+)</Version>", (ROOT / "dotnet" / "Directory.Build.props").read_text()).group(1)
+        deps = json.loads((FIXTURE / "ts" / "package.json").read_text())["dependencies"]
+        self.assertEqual(deps, {"polytransit": version}, "bump the sample's pin (exact, no range) with every release")
+        self.assertIn(f"POLYTRANSIT_VERSION:-{version}}}", (FIXTURE / "ts" / "run.sh").read_text())
+
     def test_every_port_is_bound_to_loopback(self):
         ports = re.findall(r'-\s*"([^"]*:\d+)"', (FIXTURE / "compose.yaml").read_text())
         self.assertTrue(ports)
