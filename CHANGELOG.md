@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Fixed
+- The release workflow (first release attempt, v0.1.0-alpha.1): `dotnet pack` no longer uses `--no-build` (it failed on the Admin tool), the npm job installs npm 11.5.1 or newer for trusted publishing, and the PyPI step skips a version that already exists so a partial release can be repeated.
+
 ### Added
 - Real-cloud evidence for the cross-SDK outbox (PT-957, #231, [run](https://github.com/tomlazelle/PolyTransitProject/actions/runs/49928091889), 2026-12-16): every SDK's writer against every SDK's dispatcher, 16 of 16 pairs on real Azure Service Bus and 16 of 16 on real AWS SNS/SQS, including the sample .NET `Outbox.Worker` against the Go rows; the matrix records the run for the outbox on all eight cloud rows. Both clouds were deleted afterwards.
 - A second real-cloud run (PT-957, #231, [run](https://github.com/tomlazelle/PolyTransitProject/actions/runs/49916154018), 2026-12-16): Azure Service Bus and AWS SNS/SQS, all four SDKs, every job passed with the new reliability tests (retry, poison/redrive, inbox duplicates, outbox redelivery); the matrix evidence now lists inbox and outbox as exercised. The sample .NET `Outbox.Worker` against the Go adapters' rows stays unrun (it publishes over RabbitMQ only).
