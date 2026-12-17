@@ -166,7 +166,15 @@ public class SchedulerEndToEndTests(TestRegistry registry, RabbitMqFixture rabbi
             o.ConfigureServices(s => s.AddPostgresScheduling(connection, configureScheduling: x => x.Owner = "orders-service", runWorker: false));
         }));
         await using var __ = again;
-        Assert.Equal(ScheduleStatus.Dispatched, (await again.Services.GetRequiredService<IMessageScheduler>().GetStatusAsync(result.Id))!.Status);
+        // The consumer can receive the message a moment before the worker records "Dispatched" (it is "Dispatching" in between), so wait for the state.
+        var scheduler2 = again.Services.GetRequiredService<IMessageScheduler>();
+        var status = (await scheduler2.GetStatusAsync(result.Id))!.Status;
+        for (var i = 0; i < 100 && status != ScheduleStatus.Dispatched; i++)
+        {
+            await Task.Delay(100);
+            status = (await scheduler2.GetStatusAsync(result.Id))!.Status;
+        }
+        Assert.Equal(ScheduleStatus.Dispatched, status);
     }
 
     [Fact]
