@@ -2,6 +2,43 @@
 
 After this page you have defined a message, published it and consumed it, in the language of your choice, using the `orders.order-submitted:1.0` contract. Because every SDK uses the same contract, a message published by one language is consumed by any other.
 
+## Fastest path: run a ready-made sample
+
+Each sample uses only the **published** package for its language, publishes one validated message, shows the consumer processing it as a separate step, and shows a payload that breaks the contract being refused before it is sent. They share one fixture (RabbitMQ and the Contract Registry from the published image, with `orders.order-submitted:1.0` already registered). You need Docker, bash and the language toolchain; you do not need the whole repository, only the `examples/first-use` folder:
+
+```bash
+git clone --depth 1 --filter=blob:none --sparse https://github.com/tomlazelle/PolyTransitProject.git
+cd PolyTransitProject && git sparse-checkout set examples/first-use
+```
+
+::: code-group
+
+```bash [.NET]
+bash examples/first-use/dotnet/run.sh      # needs the .NET 10 SDK
+```
+
+```bash [Python]
+bash examples/first-use/python/run.sh      # needs Python 3.11+ with venv (Debian/Ubuntu: apt install python3-venv)
+```
+
+```bash [TypeScript]
+bash examples/first-use/ts/run.sh          # needs Node 20+ and npm
+```
+
+```bash [Go]
+bash examples/first-use/go/run.sh          # Go 1.26+, or the golang Docker image on Linux
+```
+
+:::
+
+Each `run.sh` starts its own copy of the fixture on free loopback ports, runs the sample against the pinned release (`0.1.0-alpha.2`; the SDK version is pinned in the sample itself: `FirstUse.csproj`, `requirements.txt`, `package.json` or `go.mod`, and `POLYTRANSIT_VERSION` selects the registry image, and for .NET and Go the package too), asserts that it saw `PUBLISHED`, `CONSUMED` and `REFUSED`, and removes everything again. The sources are in [`examples/first-use`](https://github.com/tomlazelle/PolyTransitProject/tree/main/examples/first-use).
+
+::: warning Development only
+The fixture runs the registry with `Auth__Mode=Disabled` (the registry refuses that outside the `Development` environment) and RabbitMQ with its default `guest` account, so every port is bound to `127.0.0.1`. Never expose this configuration. For a shared deployment run the registry with `Auth__Mode=Jwt` behind TLS and give RabbitMQ a user of your own ([Contract registry](/operations/registry)).
+:::
+
+The rest of this page builds the same thing step by step.
+
 Prerequisites: [install the SDK](/getting-started/installation) and start the [local environment](/getting-started/local-environment) (`docker compose up -d rabbitmq contract-registry`). **The Contract Registry must be running**: it is a separate service, not part of the SDK package, and the services below fetch their contract from it at startup (see [what you also need to run](/getting-started/installation#what-you-also-need-to-run)).
 
 ## 1. The contract

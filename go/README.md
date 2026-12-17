@@ -37,6 +37,10 @@ docker compose up -d --wait rabbitmq contract-registry   # from the repository r
 cd go && go run ./examples/quickstart
 ```
 
+## Try it
+
+[`examples/first-use/go`](https://github.com/tomlazelle/PolyTransitProject/tree/main/examples/first-use/go) fetches this module from the public module proxy and runs a validated publish, consume and refusal against RabbitMQ and the registry with one command (`bash run.sh`).
+
 ## Choosing a transport
 
 | Transport | Module | Supports |
