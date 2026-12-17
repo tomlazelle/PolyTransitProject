@@ -6,7 +6,7 @@ from pathlib import Path
 
 from .core import FAIL, PASS, ROOT, Context, Result, Versions, write_report
 
-CHECKS = ["published", "nuget", "npm", "pypi"]  # more are added by the per-ecosystem issues (go, registry-image)
+CHECKS = ["published", "nuget", "npm", "pypi", "go"]  # the registry-image check is added by its own issue
 
 
 def load(names):
