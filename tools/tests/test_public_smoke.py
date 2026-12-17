@@ -31,7 +31,7 @@ class VersionTests(unittest.TestCase):
 class RunTests(unittest.TestCase):
     def run_with(self, version, fixture):
         with tempfile.TemporaryDirectory() as out:
-            code = smoke.main([version, "--out", out], fixture=fixture)
+            code = smoke.main([version, "published", "--out", out], fixture=fixture)
             return code, json.loads((Path(out) / "report.json").read_text()) if (Path(out) / "report.json").exists() else None, (Path(out) / "report.md").read_text() if (Path(out) / "report.md").exists() else ""
 
     def test_a_version_nobody_published_fails_and_names_each_missing_artifact(self):
@@ -105,3 +105,67 @@ class RunTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NuGetCheckTests(unittest.TestCase):
+    """The README and consumer parts of the NuGet check, with a canned registry and a stubbed `dotnet`."""
+
+    def ctx(self, fixture, runner=None):
+        from tools.public_smoke.core import Context
+        out = Path(tempfile.mkdtemp())
+        c = Context(Versions.parse("0.1.0-alpha.2"), out, fixture)
+        if runner:
+            c.run = runner
+        return c
+
+    def readme_fixture(self, ids, broken=()):
+        fx = {}
+        for i in ids:
+            base = f"https://api.nuget.org/v3-flatcontainer/{i.lower()}/0.1.0-alpha.2"
+            fx[f"{base}/{i.lower()}.nuspec"] = (200, b"<package><readme>README.md</readme></package>")
+            fx[f"{base}/readme"] = (404, b"") if i in broken else (200, (f"# {i}\n" + "text " * 200).encode())
+        return fx
+
+    def test_every_package_page_needs_its_own_readme(self):
+        from tools.public_smoke.checks import nuget
+        ids = published.nuget_ids()
+        results = nuget.check_readmes(self.ctx(self.readme_fixture(ids, broken={"PolyTransit.Client"})))
+        failed = [r for r in results if r.outcome == "fail"]
+        self.assertEqual([r.package for r in failed], ["PolyTransit.Client"])
+        self.assertIn("HTTP 404", failed[0].detail)
+
+    def test_a_readme_that_belongs_to_another_package_fails(self):
+        from tools.public_smoke.checks import nuget
+        ids = published.nuget_ids()
+        fx = self.readme_fixture(ids)
+        fx["https://api.nuget.org/v3-flatcontainer/polytransit.admin/0.1.0-alpha.2/readme"] = (200, ("# Something else\n" + "x " * 400).encode())
+        failed = [r for r in nuget.check_readmes(self.ctx(fx)) if r.outcome == "fail"]
+        self.assertEqual([r.package for r in failed], ["PolyTransit.Admin"])
+
+    def test_the_consumer_builds_from_nuget_org_only_and_a_failed_restore_is_a_failure(self):
+        from tools.public_smoke.checks import nuget
+        seen = []
+
+        def runner(argv, cwd, name, env=None, timeout=900):
+            seen.append((argv, env))
+            log = Path(cwd) / "x.log"
+            log.write_text("isolation: ok\n" if argv[1].endswith(".dll") else "")
+            return (0 if argv[1].endswith(".dll") or argv[1] == "build" else 1), log
+
+        ok = nuget.check_scenario(self.ctx({}, runner), "azure")
+        self.assertEqual(ok.outcome, "pass")
+        build_argv, build_env = seen[0]
+        self.assertIn("-p:Scenario=azure", build_argv)
+        self.assertIn("-p:PolyTransitVersion=0.1.0-alpha.2", build_argv)
+        self.assertIn("NUGET_PACKAGES", build_env)  # a private cache
+        self.assertIn("nuget.org", nuget.NUGET_CONFIG)
+        self.assertNotIn("local", nuget.NUGET_CONFIG)
+
+        def failing(argv, cwd, name, env=None, timeout=900):
+            log = Path(cwd) / "y.log"
+            log.write_text("restore failed")
+            return 1, log
+
+        bad = nuget.check_scenario(self.ctx({}, failing), "aws")
+        self.assertEqual(bad.outcome, "fail")
+        self.assertIn("restore or build", bad.detail)
