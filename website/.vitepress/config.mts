@@ -1,11 +1,14 @@
 import { defineConfig } from "vitepress";
 
+// Normalised once: a leading and a trailing slash, so the favicon link (which VitePress does not rebase) is right for any SITE_BASE.
+const siteBase = `/${(process.env.SITE_BASE || "/PolyTransitProject/").replace(/^\/+|\/+$/g, "")}/`.replace(/^\/\/$/, "/");
 const repo = "https://github.com/tomlazelle/PolyTransitProject";
 
 export default defineConfig({
   title: "PolyTransit",
   description: "Contract-governed messaging for .NET, Python, TypeScript and Go, over one wire protocol.",
-  base: process.env.SITE_BASE ?? "/PolyTransitProject/",
+  base: siteBase,
+  head: [["link", { rel: "icon", type: "image/png", href: `${siteBase}favicon.png` }]],
   cleanUrls: true,
   lastUpdated: true,
   srcExclude: ["README.md", "AUTHORING.md", "node_modules/**"],

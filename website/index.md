@@ -3,6 +3,9 @@ layout: home
 hero:
   name: PolyTransit
   text: Messaging where the contract is the product
+  image:
+    src: /logo.png
+    alt: PolyTransitProject, contract first messaging
   tagline: One wire protocol and one set of JSON Schema contracts, shared by .NET, Python, TypeScript and Go services. RabbitMQ, Azure Service Bus and AWS SNS/SQS.
   actions:
     - theme: brand
