@@ -105,6 +105,17 @@ class Context:
                 time.sleep(2 ** attempt)
         return status, body
 
+    def request(self, method: str, url: str, headers: dict | None = None, body: bytes | None = None, timeout: int = 20):
+        """One HTTP call with any method, no retries: (status, body); status 0 when nothing answered."""
+        req = urllib.request.Request(url, data=body, method=method, headers={"User-Agent": "polytransit-public-smoke", **(headers or {})})
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                return r.status, r.read()
+        except urllib.error.HTTPError as e:
+            return e.code, e.read()
+        except OSError:
+            return 0, b""
+
     def run(self, argv: list[str], cwd: Path, name: str, env: dict | None = None, timeout: int = 900) -> tuple[int, Path]:
         """Run a command, keep its full output in logs/<name>.log and return (exit code, log path)."""
         log = self.logs / f"{re.sub(r'[^A-Za-z0-9._-]+', '_', name)}.log"

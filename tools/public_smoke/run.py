@@ -6,7 +6,7 @@ from pathlib import Path
 
 from .core import FAIL, PASS, ROOT, Context, Result, Versions, write_report
 
-CHECKS = ["published", "nuget", "npm", "pypi", "go"]  # the registry-image check is added by its own issue
+CHECKS = ["published", "nuget", "npm", "pypi", "go", "registry_image"]
 
 
 def load(names):
@@ -24,7 +24,7 @@ def main(argv=None, fixture=None) -> int:
     except ValueError as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
-    names = args.checks or CHECKS
+    names = [c.replace("-", "_") for c in args.checks] or CHECKS
     unknown = [n for n in names if n not in CHECKS]
     if unknown:
         print(f"error: unknown check(s) {', '.join(unknown)}; available: {', '.join(CHECKS)}", file=sys.stderr)
