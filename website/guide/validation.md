@@ -10,7 +10,7 @@ Validation is always local. At startup each SDK downloads the exact contract ver
 - **Checked both ways:** payloads are validated on publish and again before your handler runs.
 - **Invalid messages parked:** they are copied to `<application>.<contract-name>._invalid` with `x-invalid-*` diagnostics and are not retried.
 - **Strict start:** a declared contract missing from the registry stops startup and names the contract.
-- **Per-contract opt-out:** prototypes can skip validation for one contract; Go on Azure Service Bus and AWS SNS/SQS is listed as unsupported.
+- **Per-contract opt-out:** prototypes can skip validation for one contract; validation is native in every SDK on every transport.
 
 ## On publish: the payload is checked before anything is sent
 
@@ -181,7 +181,7 @@ _ = m.Consumes("scratch.note:1.0", onNote, polytransit.Unvalidated())
 Unvalidated contracts cannot use [accepted versions](/guide/versioning#consuming-more-than-one-version) or contract refresh, because there is no registry version to load. A contract declared both ways in one application is validated. The default stays strict: leave the opt-out out and registration is required.
 
 ::: warning Support
-Validation is native in all four SDKs on RabbitMQ and in .NET, Python and TypeScript on the cloud adapters. `docs/feature-matrix.json` lists validation as `unsupported` for Go on Azure Service Bus and AWS SNS/SQS; its evidence note is the general cloud-parity caveat, and the Go cloud adapters run the same core pipeline. Treat the matrix as the source of truth for what is claimed and tested. See the [feature matrix](/reference/feature-matrix).
+Validation is native in all four SDKs on RabbitMQ, Azure Service Bus and AWS SNS/SQS: the check lives in each SDK's shared pipeline, not in the transport. `docs/feature-matrix.json` is the source of truth for what is claimed and tested; the Go cloud adapters prove a refused publish and an invalid delivery that is dead-lettered or parked. See the [feature matrix](/reference/feature-matrix).
 :::
 
 ## What validation does not cover
