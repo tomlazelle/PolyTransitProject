@@ -446,4 +446,59 @@ public sealed class AwsSnsSqsReliabilityTests(LocalStackFixture localStack)
             Assert.Contains("source queue", gone.Message);
         });
     }
+
+    [Fact]
+    public async Task A_message_SNS_cannot_deliver_lands_in_the_subscription_dead_letter_queue_and_inspect_reports_that_stage_not_a_consumer_failure()
+    {
+        var contract = Unique("aws.subdlq"); var app = Unique("subapp");
+        var queue = AwsSnsSqsNames.QueueFor("pt-", app, contract);
+        var recorder = new Recorder();
+        var id = Guid.NewGuid();
+        await WithAsync(Transport(app, o => o.SubscriptionDeadLetterQueue = true), contract, new ScriptedHandler(recorder), async publisher =>
+        {
+            using var sqs = localStack.Sqs();
+            await sqs.DeleteQueueAsync((await sqs.GetQueueUrlAsync(queue)).QueueUrl);               // the destination of the subscription is gone: a delivery failure, not a consumer failure
+            await publisher.PublishAsync(Rich(contract, id), CancellationToken.None);
+            using var admin = new AwsFailedMessageAdmin(localStack.Options());
+            var deadline = DateTime.UtcNow + Wait;
+            while ((await admin.CountSubscriptionFailuresAsync(contract, app)).Count < 1 && DateTime.UtcNow < deadline) await Task.Delay(1000);
+
+            var failed = Assert.Single(await admin.InspectSubscriptionFailuresAsync(contract, app));
+            Assert.Equal(FailureStage.PublishToSubscription, failed.FailureStage);
+            Assert.Equal(id.ToString(), failed.MessageId);
+            Assert.Equal(AwsSnsSqsNames.SubscriptionDeadLetterQueueFor(queue), failed.NativeAddress);
+            Assert.Equal(0, recorder.Count);                                                       // the consumer never saw it
+        });
+    }
+
+    [Fact]
+    public async Task Verifying_a_subscription_without_the_dead_letter_queue_or_redrive_says_precisely_what_is_missing_and_changes_nothing()
+    {
+        var contract = Unique("aws.subverify"); var app = Unique("verifyapp");
+        var queue = AwsSnsSqsNames.QueueFor("pt-", app, contract);
+        var plain = Transport(app);   // creates the topology WITHOUT a subscription dead-letter queue
+        await plain.StartAsync(CancellationToken.None);
+        await plain.StartConsumingAsync([Endpoint(contract, new ScriptedHandler(new Recorder()))], CancellationToken.None);
+        await plain.StopAsync(CancellationToken.None);
+
+        var verifying = Transport(app, o => { o.ProvisioningMode = TransportProvisioningMode.VerifyExisting; o.SubscriptionDeadLetterQueue = true; });
+        await verifying.StartAsync(CancellationToken.None);
+        var noQueue = await Assert.ThrowsAsync<TransportResourceMissingException>(() => verifying.StartConsumingAsync([Endpoint(contract, new ScriptedHandler(new Recorder()))], CancellationToken.None));
+        Assert.Contains("subscription dead-letter queue", noQueue.Message);
+
+        using var sqs = localStack.Sqs();
+        await sqs.CreateQueueAsync(AwsSnsSqsNames.SubscriptionDeadLetterQueueFor(queue));        // the queue exists, the subscription still has no redrive policy
+        var noRedrive = await Assert.ThrowsAsync<TransportResourceMissingException>(() => verifying.StartConsumingAsync([Endpoint(contract, new ScriptedHandler(new Recorder()))], CancellationToken.None));
+        Assert.Contains("redrive policy", noRedrive.Message);
+        Assert.Contains("Nothing was changed", noRedrive.Message);
+
+        var creating = Transport(app, o => o.SubscriptionDeadLetterQueue = true);               // CreateIfMissing meets the same pre-existing subscription: it is not altered, and the start says so
+        await creating.StartAsync(CancellationToken.None);
+        var existing = await Assert.ThrowsAsync<TransportResourceMissingException>(() => creating.StartConsumingAsync([Endpoint(contract, new ScriptedHandler(new Recorder()))], CancellationToken.None));
+        Assert.Contains("never altered", existing.Message);
+        var off = Transport(app);                                                                // and turning the option off again is idempotent
+        await off.StartAsync(CancellationToken.None);
+        await off.StartConsumingAsync([Endpoint(contract, new ScriptedHandler(new Recorder()))], CancellationToken.None);
+        await off.StopAsync(CancellationToken.None);
+    }
 }

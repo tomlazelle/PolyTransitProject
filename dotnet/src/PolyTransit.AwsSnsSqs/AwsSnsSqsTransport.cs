@@ -272,12 +272,26 @@ public sealed class AwsSnsSqsTransport(
                     ["Policy"] = QueuePolicy(queueArn, topicArn),
                 }, cancellationToken);
                 queueArn = await QueueArnAsync(sqs, url, cancellationToken);
-                // Subscribing again with the same settings returns the existing subscription.
-                await sns.SubscribeAsync(new SubscribeRequest
+                string? sdlArn = null;
+                if (options.SubscriptionDeadLetterQueue)
                 {
-                    TopicArn = topicArn, Protocol = "sqs", Endpoint = queueArn, ReturnSubscriptionArn = true,
-                    Attributes = new Dictionary<string, string> { ["RawMessageDelivery"] = "true" },
-                }, cancellationToken);
+                    var sdlName = AwsSnsSqsNames.SubscriptionDeadLetterQueueFor(queueName);
+                    var sdlQueueArn = $"arn:{Partition}:sqs:{Region}:{await CallerAccountAsync(cancellationToken)}:{sdlName}";
+                    var sdlUrl = await CreateQueueAsync(sqs, sdlName, new Dictionary<string, string> { ["MessageRetentionPeriod"] = "1209600", ["Policy"] = QueuePolicy(sdlQueueArn, topicArn) }, cancellationToken);   // SNS must be allowed to write to it (an existing queue is used as it is)
+                    sdlArn = await QueueArnAsync(sqs, sdlUrl, cancellationToken);
+                }
+                // An existing subscription is never altered (and never subscribed again with other attributes, which SNS refuses): it is used as it is, and one that lacks the requested dead-letter queue is reported, not silently run without.
+                if (await ExistingSubscriptionAsync(sns, topicArn, queueArn, cancellationToken) is { } existing)
+                {
+                    if (sdlArn is not null && !RedrivesTo(existing, sdlArn))
+                        throw new TransportResourceMissingException(queueName, $"The existing SNS subscription of queue '{queueName}' to topic '{topicName}' has no redrive policy pointing at its dead-letter queue ({sdlArn}), and an existing subscription is never altered. Set its RedrivePolicy to {{\"deadLetterTargetArn\":\"{sdlArn}\"}}, or turn SubscriptionDeadLetterQueue off.");
+                }
+                else
+                {
+                    var subscription = new Dictionary<string, string> { ["RawMessageDelivery"] = "true" };
+                    if (sdlArn is not null) subscription["RedrivePolicy"] = JsonSerializer.Serialize(new { deadLetterTargetArn = sdlArn });
+                    await sns.SubscribeAsync(new SubscribeRequest { TopicArn = topicArn, Protocol = "sqs", Endpoint = queueArn, ReturnSubscriptionArn = true, Attributes = subscription }, cancellationToken);
+                }
                 logger.LogInformation("Topology ensured: queue {Queue} subscribed to topic {Topic}", queueName, topicName);
                 return new ConsumerQueues(queueName, url, parkingUrl);
             }
@@ -291,7 +305,13 @@ public sealed class AwsSnsSqsTransport(
             var parking = await QueueUrlAsync(sqs, parkingName, "parking queue", cancellationToken);
             var queueArn = await QueueArnAsync(sqs, url, cancellationToken);
             var topicArn = await TopicArnAsync(topicName, cancellationToken);
-            await VerifySubscriptionAsync(sns, topicArn, topicName, queueArn, queueName, cancellationToken);
+            string? sdlArn = null;
+            if (options.SubscriptionDeadLetterQueue)
+            {
+                var sdlName = AwsSnsSqsNames.SubscriptionDeadLetterQueueFor(queueName);
+                sdlArn = await QueueArnAsync(sqs, await QueueUrlAsync(sqs, sdlName, "subscription dead-letter queue", cancellationToken), cancellationToken);
+            }
+            await VerifySubscriptionAsync(sns, topicArn, topicName, queueArn, queueName, sdlArn, cancellationToken);
             _topicArns[topicName] = topicArn;
             return new ConsumerQueues(queueName, url, parking);
         }
@@ -348,7 +368,7 @@ public sealed class AwsSnsSqsTransport(
         (await sqs.GetQueueAttributesAsync(new GetQueueAttributesRequest { QueueUrl = url, AttributeNames = ["QueueArn"] }, cancellationToken)).QueueARN
         ?? throw new InvalidOperationException($"SQS returned no QueueArn for {url}.");
 
-    private static async Task VerifySubscriptionAsync(IAmazonSimpleNotificationService sns, string topicArn, string topic, string queueArn, string queue, CancellationToken cancellationToken)
+    private static async Task VerifySubscriptionAsync(IAmazonSimpleNotificationService sns, string topicArn, string topic, string queueArn, string queue, string? expectedDeadLetterArn, CancellationToken cancellationToken)
     {
         string? next = null;
         try
@@ -360,8 +380,11 @@ public sealed class AwsSnsSqsTransport(
                 {
                     var attributes = (await sns.GetSubscriptionAttributesAsync(subscription.SubscriptionArn, cancellationToken)).Attributes
                         ?? throw new InvalidOperationException($"SNS returned no attributes for subscription {subscription.SubscriptionArn}.");
-                    if (attributes.TryGetValue("RawMessageDelivery", out var raw) && string.Equals(raw, "true", StringComparison.OrdinalIgnoreCase)) return;
-                    throw new TransportResourceMissingException(queue, $"The SNS subscription of queue '{queue}' to topic '{topic}' does not use raw message delivery; PolyTransit needs RawMessageDelivery=true so the queue message is the canonical envelope.");
+                    if (!(attributes.TryGetValue("RawMessageDelivery", out var raw) && string.Equals(raw, "true", StringComparison.OrdinalIgnoreCase)))
+                        throw new TransportResourceMissingException(queue, $"The SNS subscription of queue '{queue}' to topic '{topic}' does not use raw message delivery; PolyTransit needs RawMessageDelivery=true so the queue message is the canonical envelope.");
+                    if (expectedDeadLetterArn is not null && !RedrivesTo(attributes, expectedDeadLetterArn))
+                        throw new TransportResourceMissingException(queue, $"The SNS subscription of queue '{queue}' to topic '{topic}' has no redrive policy pointing at its dead-letter queue ({expectedDeadLetterArn}), so messages SNS cannot deliver are lost. Set the subscription's RedrivePolicy to {{\"deadLetterTargetArn\":\"{expectedDeadLetterArn}\"}}; that queue's policy must let sns.amazonaws.com send to it (docs/aws-sns-sqs.md). Nothing was changed.");
+                    return;
                 }
                 next = page.NextToken;
             }
@@ -372,6 +395,28 @@ public sealed class AwsSnsSqsTransport(
             throw new TransportResourceMissingException(topic, $"The SNS topic '{topic}' ({topicArn}) does not exist. Create it, or set ProvisioningMode to CreateIfMissing.", ex);
         }
         throw new TransportResourceMissingException(queue, $"Queue '{queue}' is not subscribed to topic '{topic}'. Subscribe it with raw message delivery (docs/aws-sns-sqs.md), or set ProvisioningMode to CreateIfMissing.");
+    }
+
+    /// <summary>The attributes of this queue's subscription to the topic, or null if it has none.</summary>
+    private static async Task<IDictionary<string, string>?> ExistingSubscriptionAsync(IAmazonSimpleNotificationService sns, string topicArn, string queueArn, CancellationToken cancellationToken)
+    {
+        string? next = null;
+        do
+        {
+            var page = await sns.ListSubscriptionsByTopicAsync(new ListSubscriptionsByTopicRequest { TopicArn = topicArn, NextToken = next }, cancellationToken);
+            foreach (var subscription in (page.Subscriptions ?? []).Where(s => s.Protocol == "sqs" && s.Endpoint == queueArn))
+                return (await sns.GetSubscriptionAttributesAsync(subscription.SubscriptionArn, cancellationToken)).Attributes ?? new Dictionary<string, string>();
+            next = page.NextToken;
+        }
+        while (next is not null);
+        return null;
+    }
+
+    private static bool RedrivesTo(IDictionary<string, string> attributes, string arn)
+    {
+        if (!attributes.TryGetValue("RedrivePolicy", out var json) || string.IsNullOrWhiteSpace(json)) return false;
+        try { using var doc = JsonDocument.Parse(json); return doc.RootElement.TryGetProperty("deadLetterTargetArn", out var t) && string.Equals(t.GetString(), arn, StringComparison.Ordinal); }
+        catch (JsonException) { return false; }
     }
 
     private static string QueuePolicy(string queueArn, string topicArn) => JsonSerializer.Serialize(new

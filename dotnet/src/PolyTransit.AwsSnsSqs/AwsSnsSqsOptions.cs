@@ -54,6 +54,13 @@ public sealed class AwsSnsSqsOptions
     /// <summary>Receives of one message before SQS moves it to its parking queue, on queues this transport creates. Applies to infrastructure failures; handler results are settled explicitly.</summary>
     public int MaxReceiveCount { get; set; } = 10;
 
+    /// <summary>
+    /// Give each event subscription its own dead-letter queue (<c>&lt;queue&gt;__sdl</c>) for messages SNS could not deliver to the queue (a missing queue, a queue policy that no longer lets the topic write, a KMS
+    /// key SNS cannot use). It is a different place from the parking queue, which holds messages the <i>consumer</i> failed. Off by default: with <see cref="TransportProvisioningMode.CreateIfMissing"/> it creates the queue and attaches a redrive
+    /// policy to a subscription it creates (an existing subscription is never altered); with <see cref="TransportProvisioningMode.VerifyExisting"/> it checks that both exist and says precisely what is missing.
+    /// </summary>
+    public bool SubscriptionDeadLetterQueue { get; set; }
+
     /// <summary>How long SQS keeps a message, on queues this transport creates (1 minute to 14 days).</summary>
     public TimeSpan MessageRetention { get; set; } = TimeSpan.FromDays(4);
 
@@ -102,6 +109,7 @@ public sealed class AwsSnsSqsOptions
             ProvisioningMode = Enum.TryParse<TransportProvisioningMode>(mode, true, out var parsed) ? parsed
                 : throw new ArgumentException($"AwsSnsSqs:ProvisioningMode '{mode}' must be CreateIfMissing or VerifyExisting.");
         Bool(section, "VerifyTopics", v => VerifyTopics = v);
+        Bool(section, "SubscriptionDeadLetterQueue", v => SubscriptionDeadLetterQueue = v);
         Int(section, "MaxConcurrentCalls", v => MaxConcurrentCalls = v);
         Int(section, "WaitTimeSeconds", v => WaitTimeSeconds = v);
         Int(section, "MaxReceiveCount", v => MaxReceiveCount = v);
