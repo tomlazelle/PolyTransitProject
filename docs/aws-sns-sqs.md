@@ -108,6 +108,17 @@ SNS subscription     protocol sqs, endpoint <queue ARN>, attribute RawMessageDel
 
 **Parking queues.** Every consumed queue has a parking queue (`<queue>__dlq`, 14 days retention when this transport creates it). Reasons: `fault`, `invalid`, `unrecognized` (written by PolyTransit) or none (moved by SQS redrive, with the same body and headers). The `x-message-id` in `polytransit-headers` identifies the original in every case.
 
+**Inspect and count (.NET library).** `PolyTransit.AwsSnsSqs.Admin.AwsFailedMessageAdmin` lists and counts the parking queue (`<queue>__dlq`) as the normalized `FailedMessageRecord` of [failed-messages-design.md](failed-messages-design.md):
+
+```csharp
+using var admin = new AwsFailedMessageAdmin(options);   // the same AwsSnsSqsOptions as the transport
+IReadOnlyList<FailedMessageRecord> failed = await admin.InspectEventsAsync("orders.order-submitted", application: "shipping", limit: 20);
+IReadOnlyList<FailedMessageRecord> commands = await admin.InspectCommandsAsync(endpoint: "shipping", contract: "orders.ship");
+FailedMessageCount depth = await admin.CountEventsAsync("orders.order-submitted", "shipping");   // approximate: SQS gives no exact count
+```
+
+The parking queue holds both messages PolyTransit parked (`polytransit-parked-reason` `fault`, `invalid`, `unrecognized`) and messages SQS moved itself at `maxReceiveCount` (no reason attribute, `nativeReason` is `null`; the stage is reported as `ConsumerProcessing` because only a consumer that never finished can cause it). **SQS has no peek**, so inspecting is *not strictly read-only*: it receives the messages and makes them visible again at once (visibility timeout 30 seconds, then released), which raises SQS's `ApproximateReceiveCount` by one per inspection. That number is therefore shown only as a diagnostic (`sqs-approximate-receive-count`) and `Attempts` is `null`. Nothing is deleted, and a crash mid-call loses nothing (the messages reappear after 30 seconds). While one operator inspects, the messages are in flight for others, so a second inspection started at the same moment can come back short or empty: compare the list with the count. The body is only included with `showPayload: true`; for `invalid` messages the validation text shows only the failing paths unless the payload is asked for. Permissions on the parking queue: `sqs:GetQueueUrl`, `sqs:ReceiveMessage` and `sqs:ChangeMessageVisibility` (inspect), `sqs:GetQueueAttributes` (count); without them the call throws `UnsupportedTransportCapabilityException` naming the permission, and a missing queue is `TransportResourceMissingException`. The transport reports `FailedMessageInspect` and `FailedMessageCount`; replay and purge are not offered, and an SNS subscription's own delivery-failure DLQ is not covered (the SDK does not configure one).
+
 **Recovery and replay policy.**
 1. Alert on parking depth above zero: the `polytransit.aws.parking_depth{queue}` gauge (polled every `ParkingDepthInterval`, one minute by default, needs `sqs:GetQueueAttributes` on the parking queues), or the CloudWatch metric `ApproximateNumberOfMessagesVisible` of the parking queue.
 2. Read the reason and headers (SQS console *Poll for messages*, or `ReceiveMessage` with `MessageAttributeNames=["All"]`). For `invalid`, fix the producer or the contract; for `fault`, fix the consumer or its dependency.

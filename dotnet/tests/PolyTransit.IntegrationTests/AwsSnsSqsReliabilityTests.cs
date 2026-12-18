@@ -1,3 +1,4 @@
+using PolyTransit.AwsSnsSqs.Admin;
 using System.Text;
 using System.Text.Json;
 using Amazon.SQS.Model;
@@ -292,5 +293,81 @@ public sealed class AwsSnsSqsReliabilityTests(LocalStackFixture localStack)
             });
         }
         finally { await other.StopAsync(CancellationToken.None); }
+    }
+
+    [Theory]
+    [InlineData("invalid")]
+    [InlineData("fault")]
+    [InlineData("max-receive-count")]
+    public async Task The_admin_library_lists_failed_messages_with_the_native_reason_and_the_original_id_and_gives_them_back(string how)
+    {
+        var contract = Unique("aws.admin"); var app = Unique("adminapp");
+        var recorder = new Recorder();
+        var handler = new ScriptedHandler(recorder, (_, _, _) => how switch
+        {
+            "invalid" => Task.FromResult(new InboundResult(InboundDisposition.Invalid, "bad field", [new PolyTransit.Contracts.ValidationError("$.secret", "'hunter2' is not allowed")])),
+            "fault" => Task.FromResult(new InboundResult(InboundDisposition.Fault, "dependency down")),
+            _ => throw new InvalidOperationException("infrastructure failure"),
+        });
+        var id = Guid.NewGuid();
+        var queue = AwsSnsSqsNames.QueueFor("pt-", app, contract);
+        await WithAsync(Transport(app, o => o.MaxReceiveCount = 3), contract, handler, async publisher =>
+        {
+            await publisher.PublishAsync(Rich(contract, id), CancellationToken.None);
+            Assert.NotNull(await UntilParkedAsync(queue, how == "max-receive-count" ? TimeSpan.FromSeconds(90) : Wait));
+            using var admin = new AwsFailedMessageAdmin(localStack.Options());
+
+            var first = Assert.Single(await admin.InspectEventsAsync(contract, app));
+            var again = Assert.Single(await admin.InspectEventsAsync(contract, app));      // inspecting twice shows the same message
+            Assert.Equal(first.MessageId, again.MessageId);
+            Assert.NotNull(await UntilParkedAsync(queue, TimeSpan.FromSeconds(10)));         // and it is visible again at once: nothing was taken
+
+            Assert.Equal(id.ToString(), first.MessageId);
+            Assert.Equal("aws-sns-sqs", first.Provider);
+            Assert.Equal(queue, first.OriginalDestination);
+            Assert.Equal(AwsSnsSqsNames.ParkingQueueFor(queue), first.NativeAddress);
+            Assert.Equal("corr-" + id, first.CorrelationId);
+            Assert.Equal("cause-" + id, first.CausationId);
+            Assert.Equal("billing", first.SourceApplication);
+            Assert.Null(first.Payload);                                                    // hidden unless asked for
+            Assert.Equal(7, first.SizeBytes);
+            Assert.Null(first.Attempts);                                                   // SQS's receive count includes inspections: a diagnostic only
+            Assert.Contains("sqs-approximate-receive-count=", first.Diagnostics);
+            switch (how)
+            {
+                case "invalid":
+                    Assert.Equal("invalid", first.NativeReason);
+                    Assert.Equal(FailureStage.Validation, first.FailureStage);
+                    Assert.Equal("bad field", first.NativeDescription);
+                    Assert.Equal(app, first.ConsumerApplication);
+                    Assert.DoesNotContain("hunter2", first.Diagnostics);
+                    Assert.Contains("$.secret", first.Diagnostics);
+                    break;
+                case "fault":
+                    Assert.Equal("fault", first.NativeReason);
+                    Assert.Equal(FailureStage.ConsumerProcessing, first.FailureStage);
+                    Assert.Equal("dependency down", first.NativeDescription);
+                    break;
+                default:
+                    Assert.Null(first.NativeReason);                                       // SQS moved it: no PolyTransit reason attribute
+                    Assert.Equal(FailureStage.ConsumerProcessing, first.FailureStage);
+                    Assert.Null(first.ConsumerApplication);
+                    break;
+            }
+            var shown = Assert.Single(await admin.InspectEventsAsync(contract, app, showPayload: true));
+            Assert.Equal("{\"n\":1}", shown.Payload);
+            var count = await admin.CountEventsAsync(contract, app);
+            Assert.Equal(1, count.Count);
+            Assert.False(count.Exact);                                                     // SQS only approximates
+        });
+    }
+
+    [Fact]
+    public async Task Inspecting_a_queue_that_does_not_exist_says_so_and_a_limit_out_of_range_is_refused()
+    {
+        using var admin = new AwsFailedMessageAdmin(localStack.Options());
+        await Assert.ThrowsAsync<TransportResourceMissingException>(() => admin.InspectEventsAsync(Unique("aws.nothing"), Unique("noapp")));
+        await Assert.ThrowsAsync<TransportResourceMissingException>(() => admin.CountCommandsAsync(Unique("noendpoint"), Unique("aws.nothing")));
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => admin.InspectEventsAsync("a", "b", limit: 0));
     }
 }

@@ -3,6 +3,7 @@ using Amazon.Runtime;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using PolyTransit.AwsSnsSqs;
+using PolyTransit.AwsSnsSqs.Admin;
 using PolyTransit.Client.Configuration;
 using PolyTransit.Client.Hosting;
 using PolyTransit.Transport;
@@ -107,7 +108,7 @@ public class AwsSnsSqsUnitTests
         Assert.IsType<AwsSnsSqsTransport>(transport);
         Assert.Equal("aws-sns-sqs", transport.ProviderName());
         Assert.Equal(TransportCapabilities.Events | TransportCapabilities.Consuming | TransportCapabilities.Commands | TransportCapabilities.EventRouteProvisioning
-                     | TransportCapabilities.CreatesResources | TransportCapabilities.PreprovisionedResources, transport.GetCapabilities());
+                     | TransportCapabilities.CreatesResources | TransportCapabilities.PreprovisionedResources | TransportCapabilities.FailedMessageInspect | TransportCapabilities.FailedMessageCount, transport.GetCapabilities());
         Assert.True(transport.Supports(TransportCapabilities.Commands));         // point-to-point commands (PT-807)
         Assert.False(transport.Supports(TransportCapabilities.RequestReply));
         Assert.False(transport.Supports(TransportCapabilities.DelayedDelivery));
@@ -153,4 +154,53 @@ public class AwsSnsSqsUnitTests
         ConstructorInfo c => c.GetParameters().Select(p => p.ParameterType),
         _ => [],
     };
+
+    [Fact]
+    public void A_message_parked_by_polytransit_and_one_moved_by_sqs_map_to_the_normalized_record()
+    {
+        var headers = System.Text.Json.JsonSerializer.Serialize(new Dictionary<string, string>
+        {
+            [Messages.MessageHeaders.MessageId] = "canonical", [Messages.MessageHeaders.ErrorConsumer] = "shipping", [Messages.MessageHeaders.ErrorTimestamp] = "2026-12-17T10:00:00.0000000+00:00", [Messages.MessageHeaders.ReplayCount] = "2",
+        });
+        Amazon.SQS.Model.MessageAttributeValue Text(string v) => new() { DataType = "String", StringValue = v };
+        var parked = new Amazon.SQS.Model.Message
+        {
+            MessageId = "sqs-id", Body = "{}", Attributes = new() { ["ApproximateReceiveCount"] = "5" },
+            MessageAttributes = new() { [AwsSnsSqsTransport.HeadersAttribute] = Text(headers), [AwsSnsSqsTransport.ParkedReasonAttribute] = Text("fault"), [AwsSnsSqsTransport.ParkedDetailAttribute] = Text("down") },
+        };
+        var r = AwsFailedMessageAdmin.Describe(parked, "q", "shipping", "q__dlq", showPayload: false);
+        Assert.Equal("canonical", r.MessageId);                                   // never SQS's per-send id
+        Assert.Equal(FailureStage.ConsumerProcessing, r.FailureStage);
+        Assert.Equal("fault", r.NativeReason);
+        Assert.Equal("shipping", r.ConsumerApplication);
+        Assert.Equal(2, r.ReplayCount);
+        Assert.NotNull(r.LastFailedAt);
+        Assert.Null(r.Attempts);
+        Assert.Null(r.Payload);
+
+        var moved = new Amazon.SQS.Model.Message { MessageId = "sqs-id", Body = "{}", MessageAttributes = new() { [AwsSnsSqsTransport.HeadersAttribute] = Text("not json") } };
+        var m = AwsFailedMessageAdmin.Describe(moved, "q", "shipping", "q__dlq", showPayload: false);   // an unreadable header attribute does not hide the message
+        Assert.Equal("sqs-id", m.MessageId);
+        Assert.Null(m.NativeReason);
+        Assert.Null(m.LastFailedAt);
+        Assert.Null(m.ConsumerApplication);
+    }
+
+    [Fact]
+    public void Header_names_are_matched_without_regard_to_case_and_an_unrecognized_message_has_no_stage()
+    {
+        var m = new Amazon.SQS.Model.Message
+        {
+            MessageId = "sqs-id", Body = "{}",
+            MessageAttributes = new()
+            {
+                [AwsSnsSqsTransport.HeadersAttribute] = new() { DataType = "String", StringValue = "{\"X-Message-Id\":\"canonical\"}" },
+                [AwsSnsSqsTransport.ParkedReasonAttribute] = new() { DataType = "String", StringValue = "unrecognized" },
+            },
+        };
+        var r = AwsFailedMessageAdmin.Describe(m, "q", "app", "q__dlq", showPayload: false);
+        Assert.Equal("canonical", r.MessageId);
+        Assert.Null(r.FailureStage);
+        Assert.Null(r.ConsumerApplication);
+    }
 }
