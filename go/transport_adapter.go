@@ -22,6 +22,16 @@ const (
 	HeaderInvalidErrors   = hInvalidErrors
 	HeaderInvalidStamp    = hInvalidStamp
 	HeaderInvalidConsumer = hInvalidConsumer
+
+	// Read by the failed-message admin of an adapter (docs/failed-messages-design.md).
+	HeaderMessageType     = hMessageType
+	HeaderContractVersion = hContractVersion
+	HeaderSource          = hSource
+	HeaderCausationID     = hCausationID
+	HeaderTraceparent     = "traceparent"
+	HeaderReplayCount     = hReplayCount
+	HeaderReplayedAt      = hReplayedAt
+	HeaderReplayedFrom    = hReplayedFrom
 )
 
 // RetryCount is the delivery's x-retry-count (0 when absent or unusable).

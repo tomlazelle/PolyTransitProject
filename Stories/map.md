@@ -12,6 +12,7 @@ User stories with observable acceptance criteria, traceable to requirements.
 | US-003 | [PT-954 Outbox PostgreSQL stored functions and Python as first caller](US-003-pt-954-outbox-postgresql-stored-functions.md) | Implement the outbox operations once as versioned PostgreSQL functions that the Python store calls. | Draft | Verified |
 | US-004 | [PT-954 .NET PostgreSQL outbox store on the stored functions](US-004-pt-954-dotnet-postgresql-outbox-store-on-stored-functions.md) | Make the .NET PostgreSQL outbox store call the shared versioned functions instead of carrying its own SQL. | Draft | Verified |
 | US-005 | [PT-954 .NET dispatcher not-sent accounting](US-005-pt-954-dotnet-dispatcher-not-sent-accounting.md) | Make a broker outage not count against MaxAttempts in the .NET PostgreSQL outbox, as in Python. | Draft | Verified |
+| US-006 | [Coffee shop sample runs with curl only](US-006-coffee-shop-sample-runs-with-curl-only.md) | Let a developer start the coffee-shop sample with Docker and verify it end to end using only curl, with no Python or other runtime installed. | Draft | Not Started |
 
 ## Relationships
 

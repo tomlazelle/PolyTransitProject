@@ -209,7 +209,7 @@ func New(applicationName string, o Options) (*Transport, error) {
 func (t *Transport) Provider() string { return Provider }
 
 func (t *Transport) Capabilities() polytransit.Capabilities {
-	c := polytransit.CapEvents | polytransit.CapConsuming | polytransit.CapCommands | polytransit.CapEventRouteProvisioning | polytransit.CapPreprovisionedResources
+	c := polytransit.CapEvents | polytransit.CapConsuming | polytransit.CapCommands | polytransit.CapEventRouteProvisioning | polytransit.CapPreprovisionedResources | polytransit.CapFailedMessageInspect | polytransit.CapFailedMessageCount | polytransit.CapFailedMessageReplay
 	if !t.o.DisableManagementAPI {
 		c |= polytransit.CapCreatesResources
 	}

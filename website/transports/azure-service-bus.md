@@ -190,7 +190,7 @@ Request and response, registry notifications and native scheduling are not suppo
 
 - Delivery is at-least-once. Make handlers idempotent or turn on the [inbox](/guide/idempotency).
 - Subscription names are limited to 50 characters.
-- Failed messages go to the entity's dead-letter queue, with reason `fault` or `invalid`. The `polytransit-admin` tool does not read them; in .NET, Python and TypeScript the `AzureFailedMessageAdmin` library inspects, counts and replays them, and in Go you use a replay recipe (see [Inspecting and replaying failures](/operations/replay)).
+- Failed messages go to the entity's dead-letter queue, with reason `fault` or `invalid`. The `polytransit-admin` tool does not read them; in all four SDKs a library (`AzureFailedMessageAdmin`; in Go `FailedMessageAdmin`) inspects, counts and replays them (see [Inspecting and replaying failures](/operations/replay)).
 - The [outbox](/guide/outbox) dispatches events and commands through this transport.
 
 ## Next

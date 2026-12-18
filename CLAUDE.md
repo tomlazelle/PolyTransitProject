@@ -58,6 +58,10 @@ Design: `docs/failed-messages-design.md`. Code: `python/src/polytransit/failed_m
 
 Code: `typescript/src/failed-messages.ts` (the neutral record, no cloud import), `azure-servicebus-admin.ts` and `aws-sns-sqs-admin.ts` (exported from the `polytransit/azure-servicebus` and `polytransit/aws-sns-sqs` entry points); tests: `typescript/test/azure-servicebus-admin.test.ts` (emulator topics `conf.az30`..; run on a fresh emulator) and `aws-sns-sqs-admin.test.ts`. The rules are the Python ones above, ported: same semantics as .NET, absent means `null`, replay settles only after the copy was accepted, never the SNS topic. The Azure admin opens a fresh `ServiceBusClient` per operation because the SDK remembers the last peeked sequence number per entity on a client.
 
+## Failed messages in Go (Azure Service Bus and AWS SNS/SQS)
+
+Code: `go/failed_messages.go` (the neutral record and helpers, no cloud import), `go/azureservicebus/admin.go` and `go/awssnssqs/admin.go` (`FailedMessageAdmin`, one per adapter module); tests: `go/azureservicebus/admin_test.go` (fakes plus one emulator test; the emulator has no management API so the count is by peek) and `go/awssnssqs/admin_test.go` (fakes plus one LocalStack test). The rules are the Python and TypeScript ones, ported: same semantics as .NET, absent means `nil`, replay settles only after the copy was accepted, never the SNS topic, a bad credential is not a missing permission. The Azure SDK for Go has no transfer dead-letter sub-queue: that source is refused except for its management-API count. The admin types take small interfaces (`receiverAPI`, `senderAPI`, `connection`, `sqsAPI`) so tests use fakes.
+
 ## AWS SNS/SQS in Python (events and commands)
 
 Guide: `docs/aws-sns-sqs-python.md`. Code: `python/src/polytransit/aws_sns_sqs.py` (optional extra `polytransit[aws]`); tests: `python/tests/test_aws_sns_sqs.py` (LocalStack 4.4, `POLYTRANSIT_AWS_ENDPOINT_URL`).

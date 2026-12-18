@@ -6,7 +6,8 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 work="${VERIFY_WORK:-$root/artifacts}/go-adapter-release"
 rm -rf "$work" && mkdir -p "$work"
-version=v0.1.0-rehearsal.1
+# A fresh version per run: a module cache restored by CI would otherwise serve an earlier run's zip of the core under the same version.
+version="v0.1.0-rehearsal.$(date +%s)"
 core=github.com/tomlazelle/PolyTransitProject/go
 proxy="$work/proxy/github.com/tomlazelle/!poly!transit!project/go/@v"
 mkdir -p "$proxy"
