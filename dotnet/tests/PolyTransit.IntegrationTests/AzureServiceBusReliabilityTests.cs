@@ -311,4 +311,45 @@ public sealed class AzureServiceBusReliabilityTests(ServiceBusEmulatorFixture em
         }
         finally { await other.StopAsync(CancellationToken.None); }
     }
+
+    [Fact]
+    public async Task The_admin_library_replays_selected_failed_messages_dry_run_changes_nothing_and_two_operators_never_replay_the_same_message_twice()
+    {
+        var contract = emulator.NextTopic();
+        var recorder = new Recorder();
+        var failing = true;
+        var handler = new ScriptedHandler(recorder, (_, _, _) => Task.FromResult(failing ? InboundResult.Faulted("dependency was down") : InboundResult.Ack));
+        var ids = Enumerable.Range(0, 4).Select(_ => Guid.NewGuid()).ToArray();
+        await WithAsync(Transport(App), contract, handler, async publisher =>
+        {
+            foreach (var id in ids) await publisher.PublishAsync(Rich(contract, id), CancellationToken.None);
+            var deadline = DateTime.UtcNow + Wait;
+            while ((await DeadLettersAsync(contract, App)).Count < ids.Length && DateTime.UtcNow < deadline) await Task.Delay(500);
+            Assert.Equal(ids.Length, (await DeadLettersAsync(contract, App)).Count);
+            var before = recorder.Count;
+            failing = false;
+            var audit = new System.Collections.Concurrent.ConcurrentQueue<string>();
+            await using var admin = new AzureFailedMessageAdmin(new AzureServiceBusOptions { ConnectionString = emulator.ConnectionString, UseManagementApi = false }, audit.Enqueue);
+
+            var dry = await admin.ReplayEventsAsync(contract, App, new ReplayOptions(Limit: 10, DryRun: true));
+            Assert.True(dry.DryRun);
+            Assert.Equal(ids.Length, dry.MessageIds.Count);
+            Assert.Equal(ids.Length, (await DeadLettersAsync(contract, App)).Count);          // nothing sent, nothing settled
+            Assert.Equal(before, recorder.Count);
+
+            var one = await admin.ReplayEventsAsync(contract, App, new ReplayOptions([ids[0].ToString()]));
+            Assert.Equal([ids[0].ToString()], one.MessageIds);
+            Assert.Null(one.Failure);
+            Assert.True(await recorder.WaitForAsync(r => r.Ids.Contains(ids[0].ToString()) && r.Count > before, Wait), "the replay is delivered");
+            Assert.Equal(ids.Length - 1, (await DeadLettersAsync(contract, App)).Count);
+            Assert.Contains(audit, line => line.Contains(ids[0].ToString()) && line.StartsWith("replayed "));
+
+            await using var other = new AzureFailedMessageAdmin(new AzureServiceBusOptions { ConnectionString = emulator.ConnectionString, UseManagementApi = false });
+            var both = await Task.WhenAll(admin.ReplayEventsAsync(contract, App, new ReplayOptions(Limit: 10)), other.ReplayEventsAsync(contract, App, new ReplayOptions(Limit: 10)));
+            var all = both.SelectMany(r => r.MessageIds).ToList();
+            Assert.Equal(ids.Length - 1, all.Count);                                          // each remaining message exactly once between them
+            Assert.Equal(all.Count, all.Distinct().Count());
+            Assert.Empty(await DeadLettersAsync(contract, App));
+        });
+    }
 }
