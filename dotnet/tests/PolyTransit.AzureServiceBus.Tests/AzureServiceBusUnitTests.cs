@@ -113,7 +113,7 @@ public class AzureServiceBusUnitTests
         Assert.IsType<AzureServiceBusTransport>(transport);
         Assert.Equal("azure-service-bus", transport.ProviderName());
         Assert.Equal(TransportCapabilities.Events | TransportCapabilities.Consuming | TransportCapabilities.Commands | TransportCapabilities.EventRouteProvisioning
-                     | TransportCapabilities.CreatesResources | TransportCapabilities.PreprovisionedResources, transport.GetCapabilities());
+                     | TransportCapabilities.CreatesResources | TransportCapabilities.PreprovisionedResources | TransportCapabilities.FailedMessageInspect | TransportCapabilities.FailedMessageCount, transport.GetCapabilities());
         Assert.True(transport.Supports(TransportCapabilities.Commands));         // point-to-point commands (PT-804)
         Assert.False(transport.Supports(TransportCapabilities.UnroutableDetection));   // a missing queue is reported, but an unbound topic is not detected
         Assert.False(transport.Supports(TransportCapabilities.RequestReply));

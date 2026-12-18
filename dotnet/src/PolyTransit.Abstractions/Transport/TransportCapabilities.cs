@@ -35,6 +35,18 @@ public enum TransportCapabilities
 
     /// <summary>The adapter can run against resources an administrator created, with no create permission: <see cref="TransportProvisioningMode.VerifyExisting"/>.</summary>
     PreprovisionedResources = 256,
+
+    /// <summary>The adapter can list failed (dead-lettered or parked) messages without removing them (docs/failed-messages-design.md).</summary>
+    FailedMessageInspect = 512,
+
+    /// <summary>The adapter can count failed messages per entity.</summary>
+    FailedMessageCount = 1024,
+
+    /// <summary>The adapter can re-enqueue failed messages to their source and settle the originals.</summary>
+    FailedMessageReplay = 2048,
+
+    /// <summary>Reserved. No transport implements purging failed messages; it is never set.</summary>
+    FailedMessagePurge = 4096,
 }
 
 /// <summary>

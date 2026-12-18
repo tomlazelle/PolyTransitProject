@@ -89,7 +89,7 @@ public sealed class AzureServiceBusTransportConformanceTests(ServiceBusEmulatorF
 
         public TransportCapabilities ExpectedCapabilities =>
             TransportCapabilities.Events | TransportCapabilities.Consuming | TransportCapabilities.Commands | TransportCapabilities.EventRouteProvisioning
-            | TransportCapabilities.CreatesResources | TransportCapabilities.PreprovisionedResources;
+            | TransportCapabilities.CreatesResources | TransportCapabilities.PreprovisionedResources | TransportCapabilities.FailedMessageInspect | TransportCapabilities.FailedMessageCount;
 
         public TimeSpan? HoldWindowToOutlast => TimeSpan.FromSeconds(13);   // the emulator entities lock a delivery for 5 seconds
 

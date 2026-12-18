@@ -34,7 +34,7 @@ public sealed class AzureServiceBusTransport(
     public string Provider => "azure-service-bus";
 
     /// <summary>Events, consuming, commands and route provisioning come from the interfaces. The adapter creates topics and subscriptions when asked and works against pre-created ones.</summary>
-    public TransportCapabilities Capabilities => TransportCapabilities.CreatesResources | TransportCapabilities.PreprovisionedResources;
+    public TransportCapabilities Capabilities => TransportCapabilities.CreatesResources | TransportCapabilities.PreprovisionedResources | TransportCapabilities.FailedMessageInspect | TransportCapabilities.FailedMessageCount;
 
     private string ApplicationName => messagingOptions.ApplicationName ?? "messaging";
 
@@ -473,7 +473,7 @@ public sealed class AzureServiceBusTransport(
         finally { Interlocked.Decrement(ref _inFlight); }
     }
 
-    private static class DeadLetterReasons
+    internal static class DeadLetterReasons
     {
         public const string Invalid = "invalid";
         public const string Fault = "fault";

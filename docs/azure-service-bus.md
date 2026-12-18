@@ -94,6 +94,19 @@ The transport also drops a copy addressed to another application, so a missing r
 
 **Dead-letter queues.** Every subscription and command queue has its own dead-letter queue (`<entity>/$deadletterqueue`; a subscription's is `topic/Subscriptions/<app>/$deadletterqueue`). Reasons: `fault`, `invalid` (PolyTransit, with the diagnostic properties above and the body unchanged), `MaxDeliveryCountExceeded`, `TTLExpiredException` (only when dead-lettering on expiry is enabled). The `x-message-id` property identifies the original message in every case.
 
+**Inspect and count (.NET library).** `PolyTransit.AzureServiceBus.Admin.AzureFailedMessageAdmin` lists and counts failed messages, read-only, using *peek* (nothing is locked, delivered again or removed):
+
+```csharp
+await using var admin = new AzureFailedMessageAdmin(new AzureServiceBusOptions { ConnectionString = cs });   // or FullyQualifiedNamespace + Credential
+IReadOnlyList<FailedMessageRecord> failed = await admin.InspectEventsAsync("orders.order-submitted", application: "shipping", limit: 20);
+IReadOnlyList<FailedMessageRecord> commands = await admin.InspectCommandsAsync(endpoint: "shipping", contract: "orders.ship");
+FailedMessageCount depth = await admin.CountEventsAsync("orders.order-submitted", "shipping");
+```
+
+Each `FailedMessageRecord` is the normalized record of [failed-messages-design.md](failed-messages-design.md): the canonical `messageId`, contract and version, consumer, original destination (`topic/Subscriptions/app` or the command queue), the native address (`.../$deadletterqueue`), `failureStage`, the native reason and description, correlation and trace ids, replay history and size. A value the broker does not give is `null`: a message the broker moved itself (`MaxDeliveryCountExceeded`, TTL expiry) has no `failureStage` and no consumer, and Service Bus gives no first-failure or dead-letter time. The body is only included with `showPayload: true`, and for an `invalid` message the validation text (which can quote payload values) shows only the failing paths unless the payload was asked for. `nativeDescription` is the text the consumer reported as the reason (RabbitMQ's `x-error-reason` is shown the same way), so never put payload values in a reason. `source: FailedMessageSource.TransferDeadLetter` reads the transfer dead-letter queue (not verifiable on the emulator, which cannot peek it; checked on a real namespace by #295).
+
+Permissions: **receive rights on the entity** (the `Azure Service Bus Data Receiver` role) are enough to inspect. An exact count from the management API (`UseManagementApi = true`, the default) needs **Manage** rights and says `management-api`; with `UseManagementApi = false` the count is made by peeking (up to 10,000 messages) and says `peek`, with `Exact = false` when it hit that limit. Without the right permission the call throws `UnsupportedTransportCapabilityException` naming it. The transport reports `FailedMessageInspect` and `FailedMessageCount`; **replay and purge are not offered** (replay stays the recipe below until the replay change lands), and `polytransit-admin` still reads RabbitMQ only.
+
 **Recovery and replay policy.**
 1. Alert on any dead-letter queue depth above zero (metric *Dead-lettered messages* on the entity, or `polytransit.asb.settled{disposition=Fault|Invalid}`).
 2. Read the reason and properties (`Azure Service Bus Explorer` in the portal, or `ServiceBusReceiver` with `SubQueue.DeadLetter`). For `invalid` messages, fix the producer or the contract; for `fault`, fix the consumer or its dependency.

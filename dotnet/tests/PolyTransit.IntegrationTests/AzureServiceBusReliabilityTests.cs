@@ -2,6 +2,7 @@ using System.Text;
 using Azure.Messaging.ServiceBus;
 using Microsoft.Extensions.Logging.Abstractions;
 using PolyTransit.AzureServiceBus;
+using PolyTransit.AzureServiceBus.Admin;
 using PolyTransit.Client.Configuration;
 using PolyTransit.Inbox;
 using PolyTransit.Messages;
@@ -134,6 +135,87 @@ public sealed class AzureServiceBusReliabilityTests(ServiceBusEmulatorFixture em
             if (!fault) Assert.Contains("must be a string", (string)message.ApplicationProperties[MessageHeaders.InvalidErrors]);
             Assert.Equal("{\"n\":1}", message.Body.ToString());   // the body is parked unchanged, so it can be replayed
         });
+    }
+
+    private AzureFailedMessageAdmin Admin() => new(new AzureServiceBusOptions { ConnectionString = emulator.ConnectionString, UseManagementApi = false });
+
+    /// <summary>
+    /// PT-978 / docs/failed-messages-design.md: the admin library lists what PolyTransit parked, as normalized records, by peeking. The same record comes out of an <c>Invalid</c>, a <c>Fault</c> and a
+    /// broker max-delivery dead-letter, each with its native reason and the original canonical id, and inspecting (twice) removes nothing.
+    /// </summary>
+    [Theory]
+    [InlineData("invalid")]
+    [InlineData("fault")]
+    [InlineData("max-delivery")]
+    public async Task The_admin_library_lists_failed_messages_with_the_native_reason_and_the_original_id_and_removes_nothing(string how)
+    {
+        var contract = emulator.NextTopic();
+        var recorder = new Recorder();
+        var handler = new ScriptedHandler(recorder, (_, _, _) => how switch
+        {
+            "invalid" => Task.FromResult(new InboundResult(InboundDisposition.Invalid, "bad field", [new PolyTransit.Contracts.ValidationError("$.secret", "'hunter2' is not allowed")])),
+            "fault" => Task.FromResult(new InboundResult(InboundDisposition.Fault, "dependency down")),
+            _ => throw new InvalidOperationException("infrastructure failure"),
+        });
+        var id = Guid.NewGuid();
+        await WithAsync(Transport(App), contract, handler, async publisher =>
+        {
+            await publisher.PublishAsync(Event(contract, id), CancellationToken.None);
+            await UntilDeadLetteredAsync(contract, App, how == "max-delivery" ? TimeSpan.FromSeconds(90) : Wait);
+            await using var admin = Admin();
+
+            var first = Assert.Single(await admin.InspectEventsAsync(contract, App));
+            var again = Assert.Single(await admin.InspectEventsAsync(contract, App));      // peek: inspecting twice shows the same message
+            Assert.Equal(first.MessageId, again.MessageId);
+            Assert.Single(await DeadLettersAsync(contract, App));                         // and it is still dead-lettered
+
+            Assert.Equal(id.ToString(), first.MessageId);                                 // the canonical id, never the broker's per-copy id
+            Assert.Equal("azure-service-bus", first.Provider);
+            Assert.Equal($"{contract}/Subscriptions/{App}", first.OriginalDestination);   // subscription dead-letter queue, not a queue's
+            Assert.Equal($"{contract}/Subscriptions/{App}/$deadletterqueue", first.NativeAddress);
+            Assert.Equal("corr-" + id, first.CorrelationId);
+            Assert.True(first.PayloadRetrievable);
+            Assert.Null(first.Payload);                                                   // hidden unless asked for
+            Assert.Equal(7, first.SizeBytes);
+            switch (how)
+            {
+                case "invalid":
+                    Assert.Equal("invalid", first.NativeReason);
+                    Assert.Equal(FailureStage.Validation, first.FailureStage);
+                    Assert.Equal(App, first.ConsumerApplication);
+                    Assert.DoesNotContain("hunter2", first.Diagnostics ?? "");           // the validation text can quote payload values
+                    Assert.Contains("$.secret", first.Diagnostics);
+                    break;
+                case "fault":
+                    Assert.Equal("fault", first.NativeReason);
+                    Assert.Equal(FailureStage.ConsumerProcessing, first.FailureStage);
+                    Assert.Equal(App, first.ConsumerApplication);
+                    break;
+                default:
+                    Assert.Equal("MaxDeliveryCountExceeded", first.NativeReason);
+                    Assert.Null(first.FailureStage);                                      // the broker moved it: where it failed is not known
+                    Assert.Null(first.ConsumerApplication);
+                    Assert.Equal(10, first.Attempts);
+                    break;
+            }
+
+            var withPayload = Assert.Single(await admin.InspectEventsAsync(contract, App, showPayload: true));
+            Assert.Equal("{\"n\":1}", withPayload.Payload);
+            // The emulator cannot peek a transfer dead-letter queue (GeneralError), so FailedMessageSource.TransferDeadLetter is covered by the mapping unit test and verified only on a real namespace (#295).
+            var count = await admin.CountEventsAsync(contract, App);                       // no management API on the emulator: counted by peeking, and it says so
+            Assert.Equal(new FailedMessageCount(1, true, "peek"), count);
+            Assert.Single(await DeadLettersAsync(contract, App));
+        });
+    }
+
+    [Fact]
+    public async Task Inspecting_an_entity_that_does_not_exist_says_so_and_a_limit_out_of_range_is_refused()
+    {
+        await using var admin = Admin();
+        await Assert.ThrowsAsync<TransportResourceMissingException>(() => admin.InspectEventsAsync("no.such.topic", App));
+        await Assert.ThrowsAsync<TransportResourceMissingException>(() => admin.CountEventsAsync("no.such.topic", App));   // counting by peeking says the same
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => admin.InspectEventsAsync(emulator.NextTopic(), App, limit: 0));
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => admin.InspectEventsAsync(emulator.NextTopic(), App, limit: AzureFailedMessageAdmin.MaxLimit + 1));
     }
 
     [Fact]
