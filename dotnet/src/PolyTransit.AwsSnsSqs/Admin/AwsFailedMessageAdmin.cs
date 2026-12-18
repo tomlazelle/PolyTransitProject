@@ -208,19 +208,37 @@ public sealed class AwsFailedMessageAdmin : IDisposable
     /// <summary>An audit sink that throws must not lose a replay that already happened.</summary>
     private void Audit(string line) { try { _audit(line); } catch (Exception) { /* the report still lists the message */ } }
 
-    private async Task<string> ParkingUrlAsync(string queue, TransportCapabilities capability, CancellationToken ct)
+    /// <summary>
+    /// Messages SNS could not deliver to <paramref name="application"/>'s queue for the event <paramref name="contract"/> (the subscription's dead-letter queue, <c>&lt;queue&gt;__sdl</c>), stage <see cref="FailureStage.PublishToSubscription"/>:
+    /// a different place from the parking queue, which holds what the consumer failed. Exists only with <see cref="AwsSnsSqsOptions.SubscriptionDeadLetterQueue"/>; <c>NativeReason</c> and <c>NativeDescription</c> are SNS's <c>ERROR_CODE</c> and <c>ERROR_MESSAGE</c>.
+    /// Replay is not offered for these: the cause (the queue, its policy, its key) must be fixed first and the message re-published by its producer.
+    /// </summary>
+    public Task<IReadOnlyList<FailedMessageRecord>> InspectSubscriptionFailuresAsync(string contract, string application, int limit = 20, bool showPayload = false, CancellationToken cancellationToken = default)
     {
-        var parking = AwsSnsSqsNames.ParkingQueueFor(queue);
+        ArgumentException.ThrowIfNullOrWhiteSpace(contract); ArgumentException.ThrowIfNullOrWhiteSpace(application);
+        return InspectAsync(AwsSnsSqsNames.QueueFor(_options.NamePrefix, application, contract), application, limit, showPayload, cancellationToken, subscription: true);
+    }
+
+    /// <summary>An approximate count of the subscription's dead-letter queue (see <see cref="InspectSubscriptionFailuresAsync"/>).</summary>
+    public Task<FailedMessageCount> CountSubscriptionFailuresAsync(string contract, string application, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(contract); ArgumentException.ThrowIfNullOrWhiteSpace(application);
+        return CountAsync(AwsSnsSqsNames.QueueFor(_options.NamePrefix, application, contract), cancellationToken, subscription: true);
+    }
+
+    private async Task<string> ParkingUrlAsync(string queue, TransportCapabilities capability, CancellationToken ct, bool subscription = false)
+    {
+        var parking = subscription ? AwsSnsSqsNames.SubscriptionDeadLetterQueueFor(queue) : AwsSnsSqsNames.ParkingQueueFor(queue);
         try { return (await _sqs.GetQueueUrlAsync(parking, ct)).QueueUrl; }
-        catch (QueueDoesNotExistException ex) { throw Missing(parking, ex); }
+        catch (QueueDoesNotExistException ex) { throw Missing(parking, ex, subscription); }
         catch (AmazonServiceException ex) when (IsDenied(ex)) { throw Refusal(capability, "sqs:GetQueueUrl", parking, ex); }
     }
 
-    private async Task<IReadOnlyList<FailedMessageRecord>> InspectAsync(string queue, string consumer, int limit, bool showPayload, CancellationToken ct)
+    private async Task<IReadOnlyList<FailedMessageRecord>> InspectAsync(string queue, string consumer, int limit, bool showPayload, CancellationToken ct, bool subscription = false)
     {
         if (limit is < 1 or > MaxLimit) throw new ArgumentOutOfRangeException(nameof(limit), $"limit must be between 1 and {MaxLimit}");
-        var url = await ParkingUrlAsync(queue, TransportCapabilities.FailedMessageInspect, ct);
-        var parking = AwsSnsSqsNames.ParkingQueueFor(queue);
+        var url = await ParkingUrlAsync(queue, TransportCapabilities.FailedMessageInspect, ct, subscription);
+        var parking = subscription ? AwsSnsSqsNames.SubscriptionDeadLetterQueueFor(queue) : AwsSnsSqsNames.ParkingQueueFor(queue);
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var held = new List<Message>();
         var result = new List<FailedMessageRecord>();
@@ -238,7 +256,7 @@ public sealed class AwsFailedMessageAdmin : IDisposable
                         MessageSystemAttributeNames = ["ApproximateReceiveCount", "SentTimestamp"], MessageAttributeNames = ["All"],
                     }, ct);
                 }
-                catch (QueueDoesNotExistException ex) { throw Missing(parking, ex); }
+                catch (QueueDoesNotExistException ex) { throw Missing(parking, ex, subscription); }
                 catch (AmazonServiceException ex) when (IsDenied(ex)) { throw Refusal(TransportCapabilities.FailedMessageInspect, "sqs:ReceiveMessage", parking, ex); }
                 var fresh = 0;
                 foreach (var m in response.Messages ?? [])
@@ -246,7 +264,7 @@ public sealed class AwsFailedMessageAdmin : IDisposable
                     held.Add(m);
                     if (!seen.Add(m.MessageId)) continue;
                     fresh++;
-                    result.Add(Describe(m, queue, consumer, parking, showPayload));
+                    result.Add(Describe(m, queue, consumer, parking, showPayload, subscription));
                 }
                 idle = fresh == 0 ? idle + 1 : 0;
             }
@@ -272,21 +290,21 @@ public sealed class AwsFailedMessageAdmin : IDisposable
         }
     }
 
-    private async Task<FailedMessageCount> CountAsync(string queue, CancellationToken ct)
+    private async Task<FailedMessageCount> CountAsync(string queue, CancellationToken ct, bool subscription = false)
     {
-        var url = await ParkingUrlAsync(queue, TransportCapabilities.FailedMessageCount, ct);
-        var parking = AwsSnsSqsNames.ParkingQueueFor(queue);
+        var url = await ParkingUrlAsync(queue, TransportCapabilities.FailedMessageCount, ct, subscription);
+        var parking = subscription ? AwsSnsSqsNames.SubscriptionDeadLetterQueueFor(queue) : AwsSnsSqsNames.ParkingQueueFor(queue);
         try
         {
             var a = await _sqs.GetQueueAttributesAsync(new GetQueueAttributesRequest { QueueUrl = url, AttributeNames = ["ApproximateNumberOfMessages", "ApproximateNumberOfMessagesNotVisible", "ApproximateNumberOfMessagesDelayed"] }, ct);
             return new FailedMessageCount(a.ApproximateNumberOfMessages + a.ApproximateNumberOfMessagesNotVisible + a.ApproximateNumberOfMessagesDelayed, false, "sqs-approximate");
         }
-        catch (QueueDoesNotExistException ex) { throw Missing(parking, ex); }
+        catch (QueueDoesNotExistException ex) { throw Missing(parking, ex, subscription); }
         catch (AmazonServiceException ex) when (IsDenied(ex)) { throw Refusal(TransportCapabilities.FailedMessageCount, "sqs:GetQueueAttributes", parking, ex); }
     }
 
     /// <summary>Maps one parked or redriven message to the normalized record. Nothing is invented: a value the message does not carry is <c>null</c>.</summary>
-    internal static FailedMessageRecord Describe(Message m, string queue, string consumer, string nativeAddress, bool showPayload)
+    internal static FailedMessageRecord Describe(Message m, string queue, string consumer, string nativeAddress, bool showPayload, bool subscription = false)
     {
         string? Attribute(string name) => m.MessageAttributes is not null && m.MessageAttributes.TryGetValue(name, out var a) ? a.StringValue : null;
         var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -297,9 +315,9 @@ public sealed class AwsFailedMessageAdmin : IDisposable
         string? H(string key) => headers.GetValueOrDefault(key);
         DateTimeOffset? Time(string key) => DateTimeOffset.TryParse(H(key), System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeUniversal, out var t) ? t : null;
 
-        var reason = Attribute(AwsSnsSqsTransport.ParkedReasonAttribute);
+        var reason = subscription ? Attribute("ERROR_CODE") : Attribute(AwsSnsSqsTransport.ParkedReasonAttribute);   // SNS names why it could not deliver
         var invalid = reason == "invalid";
-        FailureStage? stage = reason switch { "invalid" => FailureStage.Validation, "fault" => FailureStage.ConsumerProcessing, "unrecognized" => null, null => FailureStage.ConsumerProcessing, _ => null };   // no reason: SQS moved it at maxReceiveCount, which only a consumer that never finished can cause
+        FailureStage? stage = subscription ? FailureStage.PublishToSubscription : reason switch { "invalid" => FailureStage.Validation, "fault" => FailureStage.ConsumerProcessing, "unrecognized" => null, null => FailureStage.ConsumerProcessing, _ => null };   // no reason: SQS moved it at maxReceiveCount, which only a consumer that never finished can cause
         var receives = m.Attributes is not null && m.Attributes.TryGetValue("ApproximateReceiveCount", out var rc) ? rc : null;
         var body = m.Body ?? "";
         return new FailedMessageRecord(
@@ -307,7 +325,7 @@ public sealed class AwsFailedMessageAdmin : IDisposable
             Contract: H(MessageHeaders.MessageType),
             ContractVersion: H(MessageHeaders.ContractVersion),
             SourceApplication: H(MessageHeaders.Source),
-            ConsumerApplication: H(invalid ? MessageHeaders.InvalidConsumer : MessageHeaders.ErrorConsumer) ?? (reason is "fault" or "invalid" ? consumer : null),
+            ConsumerApplication: subscription ? consumer : H(invalid ? MessageHeaders.InvalidConsumer : MessageHeaders.ErrorConsumer) ?? (reason is "fault" or "invalid" ? consumer : null),   // the subscription is that application's, whether or not the message was ever delivered
             OriginalDestination: queue,
             FailureStage: stage,
             Provider: Provider,
@@ -316,7 +334,7 @@ public sealed class AwsFailedMessageAdmin : IDisposable
             LastFailedAt: Time(invalid ? MessageHeaders.InvalidTimestamp : MessageHeaders.ErrorTimestamp),   // a redriven message has none: SQS gives no move time
             Attempts: null,   // ApproximateReceiveCount counts every inspection too, so it is shown as a diagnostic instead
             NativeReason: reason,
-            NativeDescription: Attribute(AwsSnsSqsTransport.ParkedDetailAttribute),
+            NativeDescription: subscription ? Attribute("ERROR_MESSAGE") : Attribute(AwsSnsSqsTransport.ParkedDetailAttribute),
             Diagnostics: DiagnosticsFor(invalid ? H(MessageHeaders.InvalidErrors) : null, receives, showPayload),
             CorrelationId: H(MessageHeaders.CorrelationId),
             CausationId: H(MessageHeaders.CausationId),
@@ -357,8 +375,10 @@ public sealed class AwsFailedMessageAdmin : IDisposable
     private static TransportResourceMissingException MissingSource(string queue, Exception inner) =>
         new(queue, $"The SQS source queue '{queue}' does not exist, so there is nowhere to replay to; the parked messages are untouched. {inner.Message}", inner);
 
-    private static TransportResourceMissingException Missing(string queue, Exception inner) =>
-        new(queue, $"The SQS parking queue '{queue}' does not exist, so it has no failed messages to show. {inner.Message}", inner);
+    private static TransportResourceMissingException Missing(string queue, Exception inner, bool subscription = false) =>
+        new(queue, subscription
+            ? $"The subscription dead-letter queue '{queue}' does not exist: SubscriptionDeadLetterQueue was never enabled for this queue, so messages SNS could not deliver are not captured at all (docs/aws-sns-sqs.md). {inner.Message}"
+            : $"The SQS parking queue '{queue}' does not exist, so it has no failed messages to show. {inner.Message}", inner);
 
     public void Dispose() => _sqs.Dispose();
 }

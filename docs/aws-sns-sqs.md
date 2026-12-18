@@ -68,6 +68,16 @@ SQS queue policy     Allow Service sns.amazonaws.com sqs:SendMessage on the queu
 SNS subscription     protocol sqs, endpoint <queue ARN>, attribute RawMessageDelivery=true
 ```
 
+**Subscription dead-letter queue (optional, .NET).** SNS delivery failures (the queue is gone, its policy no longer lets the topic write, a KMS key SNS cannot use) are a *different place* from consumer failures: without a subscription redrive policy SNS drops those messages. Set `AwsSnsSqsOptions.SubscriptionDeadLetterQueue = true` (config key `SubscriptionDeadLetterQueue`; off by default) to use a dedicated queue `<queue>__sdl`:
+
+```
+SQS queue            pt-billing__orders_porder-submitted__sdl    (retention 14 days)
+SQS queue policy     Allow Service sns.amazonaws.com sqs:SendMessage on that queue, Condition ArnEquals aws:SourceArn = <topic ARN>
+SNS subscription     attribute RedrivePolicy {"deadLetterTargetArn": "<that queue's ARN>"}
+```
+
+`CreateIfMissing` creates the queue with that policy and sets the redrive policy on a subscription **it creates**; a subscription that already exists is never altered: if it lacks the redrive policy the start fails naming it (as `VerifyExisting` does) instead of running without the safety net. `VerifyExisting` fails at start naming exactly what is missing (the queue, or the subscription's redrive policy and the ARN it should point to) and changes nothing. IAM: `sqs:CreateQueue` and `sqs:SetQueueAttributes` for the queue, and `sns:Subscribe` with the `RedrivePolicy` attribute. **KMS:** if the topic or either queue uses a customer-managed key, its key policy must allow `sns.amazonaws.com` to `kms:GenerateDataKey*` and `kms:Decrypt` (a failed delivery caused by a key lands in this queue, not in the parking queue), and the dead-letter queue itself may use a key SNS can use. `AwsFailedMessageAdmin.InspectSubscriptionFailuresAsync` and `CountSubscriptionFailuresAsync` read it as stage `PublishToSubscription`, with SNS's `ERROR_CODE` and `ERROR_MESSAGE` as `nativeReason` and `nativeDescription`; it is read-only in the same sense as the parking queue (receive and release). Replay is not offered for these messages: fix the cause, then the producer publishes again. Commands do not use SNS and have no such queue.
+
 **Cross-account.** Topics can live in another account: set `AccountId` to the owner's account id, let the topic policy allow your account to `sns:Subscribe` (and the publisher account to `sns:Publish`), and keep the queue policy above on your queue. Queues always belong to the consuming application's account, and topic and queue must be in the same region (SNS delivers to SQS within a region only).
 
 ## Behaviour

@@ -17,6 +17,9 @@ public static partial class AwsSnsSqsNames
     /// <summary>The suffix of a queue's parking queue (the SQS dead-letter queue). A queue name holds exactly one <c>__</c>, a parking queue name two, so no queue can ever be another's parking queue.</summary>
     public const string ParkingSuffix = "__dlq";
 
+    /// <summary>The suffix of an event subscription's dead-letter queue (messages SNS could not deliver). An event queue name holds one <c>__</c> and its other queues two, ending in <c>__dlq</c>, <c>__cmd</c> or <c>__sdl</c>, so none can equal another.</summary>
+    public const string SubscriptionDeadLetterSuffix = "__sdl";
+
     /// <summary>The separator between the application and the contract in a queue name. An escaped name never contains two underscores in a row, so it cannot occur inside either part.</summary>
     public const string Separator = "__";
 
@@ -41,7 +44,7 @@ public static partial class AwsSnsSqsNames
     public static string QueueFor(string prefix, string applicationName, string contractName)
     {
         var name = prefix + Escape(applicationName) + Separator + Escape(contractName);
-        Check(name, MaxQueueLength - ParkingSuffix.Length, $"{applicationName} / {contractName}", "an SQS queue (and its parking queue)");
+        Check(name, MaxQueueLength - Math.Max(ParkingSuffix.Length, SubscriptionDeadLetterSuffix.Length), $"{applicationName} / {contractName}", "an SQS queue (and its parking queue)");
         return name;
     }
 
@@ -52,11 +55,14 @@ public static partial class AwsSnsSqsNames
     public static string CommandQueueFor(string prefix, string endpoint, string contractName)
     {
         var name = prefix + Escape(endpoint) + Separator + Escape(contractName) + CommandSuffix;
-        Check(name, MaxQueueLength - ParkingSuffix.Length, $"{endpoint} / {contractName}", "an SQS command queue (and its parking queue)");
+        Check(name, MaxQueueLength - Math.Max(ParkingSuffix.Length, SubscriptionDeadLetterSuffix.Length), $"{endpoint} / {contractName}", "an SQS command queue (and its parking queue)");
         return name;
     }
 
     public static string ParkingQueueFor(string queueName) => queueName + ParkingSuffix;
+
+    /// <summary>The dead-letter queue of the subscription of <paramref name="queueName"/> (an event queue) to its topic.</summary>
+    public static string SubscriptionDeadLetterQueueFor(string queueName) => queueName + SubscriptionDeadLetterSuffix;
 
     public static void ValidatePrefix(string prefix)
     {

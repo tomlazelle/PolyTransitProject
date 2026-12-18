@@ -20,7 +20,7 @@ The consumer pipeline is the same in all four SDKs: it decides a disposition (`A
 
 `MaxDeliveryCount` (Azure) and the redrive policy (AWS, default 10) are configured by the SDK only on entities it creates (`CreateIfMissing`); it never alters an existing queue or subscription.
 
-Two destinations on AWS are easy to confuse: **SNS delivery failure** (SNS cannot deliver to a subscribed queue) and **SQS consumer failure** (a consumer keeps failing on a queue message). The SDK configures only the second (the SQS source-queue redrive policy). It configures no SNS subscription redrive policy or subscription DLQ in any SDK, so an SNS-to-SQS delivery failure (for example a broken queue policy) is not captured anywhere by PolyTransit. On Azure the SDK works only with the dead-letter queue of the subscription or command queue it consumes.
+Two destinations on AWS are easy to confuse: **SNS delivery failure** (SNS cannot deliver to a subscribed queue) and **SQS consumer failure** (a consumer keeps failing on a queue message). By default the SDK configures only the second (the SQS source-queue redrive policy); **.NET can also provision and read a subscription DLQ** when `SubscriptionDeadLetterQueue` is on ([aws-sns-sqs.md](aws-sns-sqs.md), #290), and no other SDK configures one, so there an SNS-to-SQS delivery failure (for example a broken queue policy) is not captured anywhere by PolyTransit. On Azure the SDK works only with the dead-letter queue of the subscription or command queue it consumes.
 
 ## Azure Service Bus
 
