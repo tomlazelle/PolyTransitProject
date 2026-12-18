@@ -81,6 +81,7 @@ type ConsumerPipeline struct {
 	inbox       *inboxGuard
 	telemetry   telemetry
 	log         *slog.Logger
+	accepted    *acceptedHooks // nil: only Contract is accepted
 }
 
 // NewConsumerPipeline builds the pipeline for one contract. Tracing is off here; Messaging turns it on.
@@ -121,15 +122,35 @@ func (p *ConsumerPipeline) handle(ctx context.Context, body []byte, headers map[
 	attempt := readRetryCount(headers) + 1
 	describeProcess(span, env.Contract, p.Queue, env.MessageID, env.CorrelationID, env.CausationID, attempt)
 
-	if env.Contract != p.Contract.Identity {
-		return p.invalid(fmt.Sprintf("Unknown contract %s; this consumer handles %s.", env.Contract, p.Contract.Identity), nil, env.MessageID)
+	contract := p.Contract
+	if env.Contract != contract.Identity {
+		contract = nil
+		if p.accepted != nil {
+			contract = p.accepted.lookup(env.Contract)
+			if contract == nil && p.accepted.configured(env.Contract) {
+				// Expected but not loaded yet: not the sender's fault, so it is retried (and ends in the error queue, not lost).
+				p.accepted.nudge(env.Contract)
+				p.log.Warn("contract is configured but not loaded yet; the message will be retried", "contract", env.Contract.String(), "message", env.MessageID)
+				reason := fmt.Sprintf("Contract %s is not loaded yet.", env.Contract)
+				if p.DiscardOnFailure {
+					return InboundResult{Disposition: DispositionDiscard, Reason: reason}
+				}
+				if attempt >= p.MaxAttempts {
+					return InboundResult{Disposition: DispositionFault, Reason: reason}
+				}
+				return InboundResult{Disposition: DispositionRetry, Reason: reason}
+			}
+		}
+		if contract == nil {
+			return p.invalid(fmt.Sprintf("Unknown contract %s; this consumer handles %s.", env.Contract, p.Contract.Identity), nil, env.MessageID)
+		}
 	}
 	instance, err := jsonschema.UnmarshalJSON(bytes.NewReader(env.Payload))
 	if err != nil {
 		return p.invalid("Payload is not valid JSON.", []ValidationError{{"$.payload", err.Error()}}, env.MessageID)
 	}
-	if errs := p.Contract.Validator.Validate(instance); len(errs) > 0 {
-		return p.invalid(fmt.Sprintf("Payload failed validation against %s.", p.Contract.Identity), errs, env.MessageID)
+	if errs := contract.Validator.Validate(instance); len(errs) > 0 {
+		return p.invalid(fmt.Sprintf("Payload failed validation against %s.", contract.Identity), errs, env.MessageID)
 	}
 
 	msg := &Message{Payload: env.Payload, MessageID: env.MessageID, Contract: env.Contract, Timestamp: env.Timestamp, Source: env.Source,

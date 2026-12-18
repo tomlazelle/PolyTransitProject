@@ -279,3 +279,75 @@ async def test_forced_refresh_loads_a_missed_version_and_never_replaces_a_loaded
             assert [r.outcome for r in await m.reconcile_contracts()] == [RefreshOutcome.UNCHANGED] * 2
             # a notification whose hash the registry does not confirm is rejected, and nothing changes
             assert (await m.refresh_contract(f"{name}:1.1", expected_hash="sha256:" + "0" * 64)).outcome is RefreshOutcome.REJECTED
+
+
+# -- refresh does not depend on the broker: the same behaviour on a transport that is not RabbitMQ (the cloud adapters use the core
+#    unchanged). A real registry-shaped HTTP server, the in-memory transport, no external service.
+
+import http.server  # noqa: E402
+import threading  # noqa: E402
+
+from polytransit.memory_transport import InMemoryTransport  # noqa: E402
+from polytransit.transport import InboundTransportMessage  # noqa: E402
+
+
+class _Registry:
+    def __init__(self):
+        self.registered = {"1.0"}
+        registry = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):  # noqa: N802
+                version = self.path.rstrip("/").rsplit("/", 1)[-1]
+                if version not in registry.registered:
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                payload = json.dumps(body(version, A if version == "1.0" else B)).encode()
+                self.send_response(200)
+                self.send_header("content-type", "application/json")
+                self.end_headers()
+                self.wfile.write(payload)
+
+            def log_message(self, *args):
+                pass
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+async def test_contract_registered_after_startup_is_loaded_by_manual_and_periodic_refresh_on_a_non_rabbitmq_transport():
+    registry = _Registry()
+    try:
+        for periodic in (False, True):
+            registry.registered = {"1.0"}
+            transport = InMemoryTransport("app")
+            m = Messaging("app", registry_url=registry.url, transport=transport, contract_refresh_interval=0.05 if periodic else 0.0)
+            handled = []
+
+            async def handler(ctx):
+                handled.append(str(ctx.contract))
+
+            m.consumes("shop.order:1.0", handler, accept_versions=["1.1"])
+            async with m:        # starts although 1.1 is not registered
+                endpoint = transport._endpoints[0].handler
+                b, h = _message("1.1")
+                assert (await endpoint.handle(InboundTransportMessage(b, h, h["x-message-id"]))).disposition is Disposition.RETRY
+                registry.registered.add("1.1")
+                if periodic:
+                    for _ in range(100):
+                        if m.refresh_stats.get("loaded"):
+                            break
+                        await asyncio.sleep(0.05)
+                else:
+                    assert (await m.refresh_contract("shop.order:1.1")).outcome is RefreshOutcome.LOADED
+                assert m.refresh_stats.get("loaded") == 1
+                assert (await endpoint.handle(InboundTransportMessage(b, h, h["x-message-id"]))).disposition is Disposition.ACK
+            assert handled == ["shop.order:1.1"]
+    finally:
+        registry.close()
