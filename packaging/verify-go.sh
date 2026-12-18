@@ -54,7 +54,7 @@ if [ -n "$hits" ]; then
   exit 1
 fi
 # The adapter module builds, is tidy and vets against this checkout.
-cd "$root/go/azureservicebus" && go mod tidy -diff && { go env GOFLAGS GOWORK GOMODCACHE; go list -f 'DIAG {{.Dir}} {{.GoFiles}}' github.com/tomlazelle/PolyTransitProject/go; ls -la "$root/go/failed_messages.go"; } >&2 && go vet ./...
+cd "$root/go/azureservicebus" && go mod tidy -diff && { go env GOFLAGS GOWORK GOMODCACHE; go list -f 'DIAG {{.Dir}} {{.GoFiles}}' github.com/tomlazelle/PolyTransitProject/go; ls -la "$root/go/failed_messages.go"; go clean -cache; } >&2 && go vet ./...
 # PT-946: the same for the AWS adapter (go/awssnssqs): the core lists no AWS SDK.
 if grep -qi "aws-sdk-go" "$root/go/go.mod" "$root/go/go.sum"; then
   echo "go/go.mod or go.sum lists an AWS module: the AWS adapter belongs in go/awssnssqs" >&2
