@@ -9,6 +9,10 @@
     <PackageReference Include="Azure.Messaging.ServiceBus" Version="7.21.0" />
   </ItemGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="PolyTransit.AzureServiceBus.Tests" />
+  </ItemGroup>
+
   <PropertyGroup>
     <IsPackable>true</IsPackable>
     <Description>Azure Service Bus event transport for PolyTransit: topics and subscriptions, confirmed publishing, lock-renewed consuming, dead-lettering and retry settlement.</Description>

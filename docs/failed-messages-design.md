@@ -1,6 +1,6 @@
 # Failed-message management: capability model and normalized record
 
-**Status: proposed, awaiting maintainer approval.** No adapter work (inspect, count, replay or purge on a cloud) starts until this is approved. It builds on the [audit of what exists today](failed-messages.md). It changes no code, the wire protocol, or the canonical envelope.
+**Status: approved by the maintainer on 2026-12-17.** Adapter work (inspect, count, replay) follows the issues listed below; purge stays reserved. It builds on the [audit of what exists today](failed-messages.md). It changes no code, the wire protocol, or the canonical envelope.
 
 ## Principles
 
@@ -45,7 +45,7 @@ One shape in all four SDKs, produced by each adapter from native data. Absent me
 | `failureStage` | `publish-to-subscription` (broker could not deliver to a subscription), `consumer-processing` (retries exhausted), `validation` (contract), `forwarding` (broker-side move between entities) |
 | `provider` | `rabbitmq`, `azure-service-bus`, `aws-sns-sqs` |
 | `nativeAddress` | the entity holding it (queue, `<entity>/$deadletterqueue`, parking queue URL) |
-| `firstFailedAt`, `lastFailedAt`, `attempts` | when available, from these sources only: `lastFailedAt` = `x-error-timestamp` (fault) or `x-invalid-timestamp` (invalid), else the broker's dead-letter or enqueue time; `attempts` = `x-retry-count` + 1, else the broker's delivery count; `firstFailedAt` = the first retry's `x-retry-timestamp` when kept, else **absent** |
+| `firstFailedAt`, `lastFailedAt`, `attempts` | when available, from these sources only: `lastFailedAt` = `x-error-timestamp` (fault) or `x-invalid-timestamp` (invalid), else absent (Azure Service Bus gives no dead-letter time, and its enqueue time is not a failure time); `attempts` = `x-retry-count` + 1, else the broker's delivery count; `firstFailedAt` = the first retry's `x-retry-timestamp` when kept, else **absent** |
 | `nativeReason`, `nativeDescription` | exactly what the broker or SDK wrote (`fault`, `invalid`, `MaxDeliveryCountExceeded`, `polytransit-parked-reason`) |
 | `diagnostics` | parsed `x-invalid-errors` and similar, when present |
 | `correlationId`, `causationId`, `traceparent` | from the headers |
@@ -83,12 +83,12 @@ Known gaps the record must express rather than hide (from the audit): an SQS-red
 - The existing RabbitMQ `polytransit-admin` behaviour and its `x-original-queue` contract.
 - Delivery semantics (at-least-once) and the inbox as the deduplication mechanism.
 
-## Proposed work, after approval (each its own issue, already filed in the backlog)
+## Work this approval releases (each its own issue, already filed in the backlog)
 
 Azure Service Bus inspect and count (#286) then replay (#287); AWS SQS parking-queue inspect, count and replay (#288, #289); the SNS subscription-DLQ decision (#290); the per-language library surface (#291 to #293); operator docs (#294); live verification (#295). Each is marked `native` only with RabbitMQ-equivalent behavioural tests and a matrix update in the same pull request.
 
-## Open decisions for the maintainer
+## Decisions taken (2026-12-17)
 
-1. **Approve the capability set** (`Settle`, `Inspect`, `Count`, `Replay`), with `Purge` reserved and unimplemented.
-2. **Approve the record** (field set, absent-means-unknown rule).
-3. **Library first, CLI second?** The proposal is to ship `Inspect` and `Replay` for the clouds first as library operations (each SDK) and extend `polytransit-admin` to a cloud transport behind an explicit `--transport` option once the library passes the shared tests.
+1. The capability set is `Settle`, `Inspect`, `Count`, `Replay`, with `Purge` reserved and unimplemented.
+2. The record is the one above (absent means unknown).
+3. Library first: `Inspect` and `Replay` ship for the clouds as library operations in each SDK; extending `polytransit-admin` to a cloud transport is a separate decision (it must not pull a cloud SDK into the RabbitMQ tool; see the provider-isolation rule).
