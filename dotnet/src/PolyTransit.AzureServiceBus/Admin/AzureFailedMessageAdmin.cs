@@ -21,7 +21,7 @@ public enum FailedMessageSource
 /// Read-only inspection of failed messages on Azure Service Bus (docs/failed-messages-design.md): lists and counts the dead-letter queue of a subscription (events) or a command queue, using
 /// <i>peek</i>, so nothing is locked, delivered again or removed. Events live on <c>topic = contract</c>, <c>subscription = application</c>; commands on <c>&lt;endpoint&gt;/&lt;contract&gt;._command</c>.
 /// Receiving needs the <i>Azure Service Bus Data Receiver</i> role (Listen). An exact count from the management API needs Manage rights; without them the count is made by peeking and says so.
-/// Replay and purge are not part of this class.
+/// Replay (<c>ReplayEventsAsync</c>, <c>ReplayCommandsAsync</c>) settles the dead-letter message only after the broker accepted the copy; purge is reserved and not implemented.
 /// </summary>
 public sealed class AzureFailedMessageAdmin : IAsyncDisposable
 {
@@ -36,9 +36,14 @@ public sealed class AzureFailedMessageAdmin : IAsyncDisposable
     private readonly ServiceBusClient _client;
     private readonly ServiceBusAdministrationClient? _admin;
 
-    public AzureFailedMessageAdmin(AzureServiceBusOptions options)
+    private readonly Action<string> _audit;
+
+    /// <param name="options">Connection and timeouts.</param>
+    /// <param name="audit">Receives one line per replayed message and per replay stop (who and when are the host's to add); defaults to nothing.</param>
+    public AzureFailedMessageAdmin(AzureServiceBusOptions options, Action<string>? audit = null)
     {
         ArgumentNullException.ThrowIfNull(options);
+        _audit = audit ?? (_ => { });
         options.Validate();
         var clientOptions = new ServiceBusClientOptions
         {
@@ -108,6 +113,133 @@ public sealed class AzureFailedMessageAdmin : IAsyncDisposable
             catch (ServiceBusException ex) when (ex.Reason == ServiceBusFailureReason.MessagingEntityNotFound) { throw Missing(ex, queue); }
         }
         return await CountByPeekAsync(client => client.CreateReceiver(queue, ReceiverOptions(source)), queue, cancellationToken);
+    }
+
+    /// <summary>Replays dead-lettered messages of <paramref name="application"/>'s subscription to the event <paramref name="contract"/>: each goes back to the topic addressed to that application only.</summary>
+    public Task<ReplayReport> ReplayEventsAsync(string contract, string application, ReplayOptions? options = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(contract); ArgumentException.ThrowIfNullOrWhiteSpace(application);
+        var topic = AzureServiceBusNames.TopicFor(contract);
+        var subscription = AzureServiceBusNames.SubscriptionFor(application);
+        return ReplayAsync(c => c.CreateReceiver(topic, subscription, new ServiceBusReceiverOptions { SubQueue = SubQueue.DeadLetter }), topic, application, $"{topic}/Subscriptions/{subscription}", options ?? new ReplayOptions(), cancellationToken);
+    }
+
+    /// <summary>Replays dead-lettered commands of the queue of <paramref name="endpoint"/> for <paramref name="contract"/> back into that queue.</summary>
+    public Task<ReplayReport> ReplayCommandsAsync(string endpoint, string contract, ReplayOptions? options = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(endpoint); ArgumentException.ThrowIfNullOrWhiteSpace(contract);
+        var queue = AzureServiceBusNames.CommandQueueFor(endpoint, contract);
+        return ReplayAsync(c => c.CreateReceiver(queue, new ServiceBusReceiverOptions { SubQueue = SubQueue.DeadLetter }), queue, null, queue, options ?? new ReplayOptions(), cancellationToken);
+    }
+
+    private async Task<ReplayReport> ReplayAsync(Func<ServiceBusClient, ServiceBusReceiver> open, string sendTo, string? targetApplication, string entity, ReplayOptions options, CancellationToken ct)
+    {
+        var wanted = options.MessageIds is { Count: > 0 } ids ? new HashSet<string>(ids, StringComparer.Ordinal) : null;
+        var limit = wanted?.Count ?? options.Limit;   // naming ids takes exactly those, whatever Limit says
+        if (limit is < 1 or > MaxLimit) throw new ArgumentOutOfRangeException(nameof(options), $"Limit (or the number of ids) must be between 1 and {MaxLimit}");
+        var replayed = new List<string>();
+        string? failure = null;
+        var incomplete = false;
+        await using var receiver = open(_client);
+        try
+        {
+            if (options.DryRun)
+            {
+                // Peek: a dry run takes no lock and changes no delivery count.
+                long from = 0;
+                while (replayed.Count < limit)
+                {
+                    var peeked = await receiver.PeekMessagesAsync(Math.Min(Page, MaxLimit), from, ct);
+                    if (peeked.Count == 0) break;
+                    foreach (var m in peeked)
+                    {
+                        from = m.SequenceNumber + 1;
+                        var id = IdOf(m);
+                        if (wanted is not null && !wanted.Contains(id)) continue;
+                        if (replayed.Count >= limit) { incomplete = true; break; }
+                        replayed.Add(id);
+                        Audit($"replay dry-run {entity} {id}");
+                    }
+                    if (incomplete) break;
+                }
+                return new ReplayReport(replayed, incomplete, null, true);
+            }
+
+            await using var sender = _client.CreateSender(sendTo);
+            var scanned = 0;
+            var seen = new HashSet<long>();
+            var held = new List<ServiceBusReceivedMessage>();   // locked but not replayed: kept locked so the next receive moves on, released at the end
+            try
+            {
+                while (replayed.Count < limit && failure is null)
+                {
+                    if (scanned >= MaxLimit) { incomplete = true; break; }
+                    // Never receive more than the run may still take, so nothing is locked only to be put back (selecting by id is the exception: the others are released).
+                    var batch = await receiver.ReceiveMessagesAsync(Math.Min(Page, Math.Min(wanted is null ? limit - replayed.Count : MaxLimit, MaxLimit - scanned)), TimeSpan.FromSeconds(2), ct);
+                    if (batch.Count == 0) break;   // nothing more is available; messages locked by another operator are not returned, so they are skipped
+                    scanned += batch.Count;
+                    var repeated = false;
+                    foreach (var original in batch)
+                    {
+                        if (!seen.Add(original.SequenceNumber)) { repeated = true; held.Add(original); continue; }
+                        var id = IdOf(original);
+                        if (failure is not null || replayed.Count >= limit || (wanted is not null && !wanted.Contains(id))) { held.Add(original); continue; }
+                        try { await sender.SendMessageAsync(BuildCopy(original, targetApplication, entity), ct); }
+                        catch (Exception ex) when (ex is not OperationCanceledException && !IsRefused(ex) && ex is not ServiceBusException { Reason: ServiceBusFailureReason.MessagingEntityNotFound })
+                        {
+                            failure = $"The copy of {id} was not accepted ({ex.GetType().Name}: {ex.Message}); the original stays in the dead-letter queue and the replay stopped.";
+                            Audit($"replay stopped {entity} {id}: {failure}");
+                            held.Add(original);
+                            continue;
+                        }
+                        try { await receiver.CompleteMessageAsync(original, CancellationToken.None); }
+                        catch (Exception ex)
+                        {
+                            // The copy was accepted but the original could not be settled (lock lost): a duplicate is possible, which at-least-once delivery and the inbox tolerate. Stop so an operator looks.
+                            failure = $"The copy of {id} was accepted but the original could not be removed ({ex.GetType().Name}); running the replay again replays it again.";
+                            Audit($"replay stopped {entity} {id}: {failure}");
+                            replayed.Add(id);
+                            held.Add(original);
+                            continue;
+                        }
+                        replayed.Add(id);
+                        Audit($"replayed {entity} {id}");
+                    }
+                    if (repeated) break;
+                }
+            }
+            finally
+            {
+                foreach (var m in held) { try { await receiver.AbandonMessageAsync(m, cancellationToken: CancellationToken.None); } catch (Exception) { /* the lock expired or the link closed: the message is free again */ } }
+            }
+        }
+        catch (Exception ex) when (IsRefused(ex)) { throw Refusal(TransportCapabilities.FailedMessageReplay, "Replaying needs receive rights on the dead-letter queue and send rights on the destination (the Azure Service Bus Data Receiver and Data Sender roles).", ex); }
+        catch (ServiceBusException ex) when (ex.Reason == ServiceBusFailureReason.MessagingEntityNotFound) { throw Missing(ex, entity); }
+        if (replayed.Count >= limit && failure is null) incomplete = true;   // the limit stopped the run: more may remain
+        return new ReplayReport(replayed, incomplete, failure, false);
+    }
+
+    private static string IdOf(ServiceBusReceivedMessage m) => m.ApplicationProperties.TryGetValue(MessageHeaders.MessageId, out var v) && v?.ToString() is { Length: > 0 } text ? text : m.MessageId;
+
+    /// <summary>An audit sink that throws must not lose a replay that already happened.</summary>
+    private void Audit(string line) { try { _audit(line); } catch (Exception) { /* the report still lists the message */ } }
+
+    internal static ServiceBusMessage BuildCopy(ServiceBusReceivedMessage original, string? targetApplication, string entity)
+    {
+        // A fresh broker id: duplicate detection must not drop the copy. The PolyTransit id stays in x-message-id.
+        var copy = new ServiceBusMessage(original.Body) { ContentType = original.ContentType, MessageId = Guid.NewGuid().ToString("N"), CorrelationId = original.CorrelationId };
+        foreach (var (key, value) in original.ApplicationProperties)
+        {
+            if (key is MessageHeaders.RetryCount or MessageHeaders.RetryReason or MessageHeaders.RetryTimestamp or "DeadLetterReason" or "DeadLetterErrorDescription" or AzureServiceBusNames.TargetApplicationProperty) continue;
+            if (key.StartsWith("x-error-", StringComparison.Ordinal) || key.StartsWith("x-invalid-", StringComparison.Ordinal)) continue;
+            copy.ApplicationProperties[key] = value;
+        }
+        if (targetApplication is not null) copy.ApplicationProperties[AzureServiceBusNames.TargetApplicationProperty] = targetApplication;   // only the failing application receives it
+        var earlier = original.ApplicationProperties.TryGetValue(MessageHeaders.ReplayCount, out var n) && int.TryParse(n?.ToString(), out var c) ? c : 0;
+        copy.ApplicationProperties[MessageHeaders.ReplayCount] = (earlier + 1).ToString(System.Globalization.CultureInfo.InvariantCulture);
+        copy.ApplicationProperties[MessageHeaders.ReplayedAt] = DateTimeOffset.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", System.Globalization.CultureInfo.InvariantCulture);
+        copy.ApplicationProperties[MessageHeaders.ReplayedFrom] = entity + "/$deadletterqueue";
+        return copy;
     }
 
     private static ServiceBusReceiverOptions ReceiverOptions(FailedMessageSource source) => new()
@@ -228,3 +360,16 @@ public sealed class AzureFailedMessageAdmin : IAsyncDisposable
 
     public ValueTask DisposeAsync() => _client.DisposeAsync();
 }
+
+/// <summary>What a replay run does.</summary>
+/// <param name="MessageIds">Replay only these PolyTransit message ids; empty means the oldest messages.</param>
+/// <param name="Limit">The most messages one run replays (1 to 1000); ignored when <paramref name="MessageIds"/> names the messages. Messages that are not selected are released, which raises the broker's delivery count of a dead-lettered message by one.</param>
+/// <param name="DryRun">List what would be replayed; send and settle nothing.</param>
+public sealed record ReplayOptions(IReadOnlyCollection<string>? MessageIds = null, int Limit = 10, bool DryRun = false);
+
+/// <summary>The outcome of a replay run. <see cref="Failure"/> is set when the run stopped early; callers should treat that as a failed run.</summary>
+/// <param name="MessageIds">PolyTransit ids replayed (or, in a dry run, that would be).</param>
+/// <param name="Incomplete">More messages remain than this run was allowed to take.</param>
+/// <param name="Failure">Why the run stopped, or null.</param>
+/// <param name="DryRun">Nothing was sent or settled.</param>
+public sealed record ReplayReport(IReadOnlyList<string> MessageIds, bool Incomplete, string? Failure, bool DryRun);

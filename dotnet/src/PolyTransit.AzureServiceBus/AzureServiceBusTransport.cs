@@ -34,7 +34,7 @@ public sealed class AzureServiceBusTransport(
     public string Provider => "azure-service-bus";
 
     /// <summary>Events, consuming, commands and route provisioning come from the interfaces. The adapter creates topics and subscriptions when asked and works against pre-created ones.</summary>
-    public TransportCapabilities Capabilities => TransportCapabilities.CreatesResources | TransportCapabilities.PreprovisionedResources | TransportCapabilities.FailedMessageInspect | TransportCapabilities.FailedMessageCount;
+    public TransportCapabilities Capabilities => TransportCapabilities.CreatesResources | TransportCapabilities.PreprovisionedResources | TransportCapabilities.FailedMessageInspect | TransportCapabilities.FailedMessageCount | TransportCapabilities.FailedMessageReplay;
 
     private string ApplicationName => messagingOptions.ApplicationName ?? "messaging";
 

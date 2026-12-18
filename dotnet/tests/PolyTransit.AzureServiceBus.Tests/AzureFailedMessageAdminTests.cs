@@ -73,14 +73,14 @@ public class AzureFailedMessageAdminTests
     }
 
     [Fact]
-    public void The_transport_declares_inspect_and_count_but_never_replay_or_purge()
+    public void The_transport_declares_inspect_count_and_replay_but_never_purge()
     {
         var caps = new AzureServiceBusTransport(new PolyTransit.Client.Configuration.MessagingOptions { ApplicationName = "app" },
             new AzureServiceBusOptions { ConnectionString = "Endpoint=sb://example.servicebus.windows.net/;SharedAccessKeyName=k;SharedAccessKey=v" },
             Microsoft.Extensions.Logging.Abstractions.NullLogger<AzureServiceBusTransport>.Instance).Capabilities;
         Assert.True(caps.HasFlag(TransportCapabilities.FailedMessageInspect));
         Assert.True(caps.HasFlag(TransportCapabilities.FailedMessageCount));
-        Assert.False(caps.HasFlag(TransportCapabilities.FailedMessageReplay));   // replay is its own change (docs/failed-messages-design.md)
+        Assert.True(caps.HasFlag(TransportCapabilities.FailedMessageReplay));
         Assert.False(caps.HasFlag(TransportCapabilities.FailedMessagePurge));
     }
 
@@ -88,5 +88,28 @@ public class AzureFailedMessageAdminTests
     public void An_admin_needs_a_way_to_reach_the_namespace()
     {
         Assert.Throws<ArgumentException>(() => new AzureFailedMessageAdmin(new AzureServiceBusOptions()));
+    }
+
+    [Fact]
+    public void A_replay_copy_keeps_the_identity_drops_failure_state_and_records_the_replay()
+    {
+        var props = new Dictionary<string, object>
+        {
+            [MessageHeaders.MessageId] = "canonical", [MessageHeaders.CorrelationId] = "corr", [MessageHeaders.CausationId] = "cause", [MessageHeaders.TraceParent] = "00-trace", [MessageHeaders.Source] = "billing",
+            [MessageHeaders.RetryCount] = "3", [MessageHeaders.RetryReason] = "boom", [MessageHeaders.RetryTimestamp] = "t", ["x-error-reason"] = "boom", ["x-invalid-errors"] = "[]",
+            [AzureServiceBusNames.TargetApplicationProperty] = "someone-else", [MessageHeaders.ReplayCount] = "1",
+        };
+        var copy = AzureFailedMessageAdmin.BuildCopy(Message("fault", props), "shipping", "t/Subscriptions/shipping");
+        Assert.NotEqual("broker-id", copy.MessageId);                                                  // fresh broker id
+        Assert.Equal("canonical", copy.ApplicationProperties[MessageHeaders.MessageId]);               // canonical id kept
+        Assert.Equal("cause", copy.ApplicationProperties[MessageHeaders.CausationId]);
+        Assert.Equal("00-trace", copy.ApplicationProperties[MessageHeaders.TraceParent]);
+        Assert.Equal("billing", copy.ApplicationProperties[MessageHeaders.Source]);
+        Assert.Equal("shipping", copy.ApplicationProperties[AzureServiceBusNames.TargetApplicationProperty]);
+        Assert.Equal("2", copy.ApplicationProperties[MessageHeaders.ReplayCount]);
+        Assert.Equal("t/Subscriptions/shipping/$deadletterqueue", copy.ApplicationProperties[MessageHeaders.ReplayedFrom]);
+        Assert.True(copy.ApplicationProperties.ContainsKey(MessageHeaders.ReplayedAt));
+        Assert.DoesNotContain(copy.ApplicationProperties.Keys, k => k.StartsWith("x-retry-") || k.StartsWith("x-error-") || k.StartsWith("x-invalid-") || k.StartsWith("DeadLetter"));
+        Assert.DoesNotContain(AzureServiceBusNames.TargetApplicationProperty, AzureFailedMessageAdmin.BuildCopy(Message("fault", props), null, "q").ApplicationProperties.Keys);   // a command queue belongs to one endpoint
     }
 }
