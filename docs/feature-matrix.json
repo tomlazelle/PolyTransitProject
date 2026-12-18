@@ -147,7 +147,7 @@
       "tests": [
         "dotnet/tests/PolyTransit.Client.Tests/RefreshTests.cs"
       ],
-      "note": "Manual/reconcile refresh and version/periodic policies in the .NET client; registry HTTP, not broker notifications."
+      "note": "Manual/reconcile refresh and version/periodic policies in the .NET client; registry HTTP, not broker notifications. The refresh tests run on a fake (non-RabbitMQ) transport, so they apply unchanged to the Azure Service Bus and AWS SNS/SQS adapters."
     },
     "net-notifications": {
       "sources": [
@@ -266,7 +266,7 @@
       "tests": [
         "python/tests/test_refresh.py"
       ],
-      "note": "Manual/reconcile contract refresh; Version policies and periodic refresh are also available."
+      "note": "Manual/reconcile contract refresh; accepted versions and periodic refresh are also available. Refresh is core code over registry HTTP: the manual and periodic paths are tested on a transport that is not RabbitMQ, so they apply unchanged to the Azure Service Bus and AWS SNS/SQS adapters. Announcement-triggered refresh needs the Notifications capability (unsupported on the clouds)."
     },
     "python-notifications": {
       "sources": [
@@ -348,7 +348,7 @@
       "tests": [
         "typescript/test/refresh.test.ts"
       ],
-      "note": "Manual/reconcile contract refresh; Version policies and periodic refresh are also available."
+      "note": "Manual/reconcile contract refresh; accepted versions and periodic refresh are also available. Refresh is core code over registry HTTP: the manual and periodic paths are tested on a transport that is not RabbitMQ, so they apply unchanged to the Azure Service Bus and AWS SNS/SQS adapters. Announcement-triggered refresh needs the Notifications capability (unsupported on the clouds)."
     },
     "typescript-notifications": {
       "sources": [
@@ -427,12 +427,14 @@
     },
     "go-refresh": {
       "sources": [
-        "go/refresh.go"
+        "go/refresh.go",
+        "go/pipeline.go"
       ],
       "tests": [
-        "go/refresh_test.go"
+        "go/refresh_test.go",
+        "go/accepted_versions_test.go"
       ],
-      "note": "Manual/reconcile contract refresh; Go does not implement accepted versions or the periodic refresh timer."
+      "note": "Manual/reconcile contract refresh, accepted versions (AcceptVersions) and the periodic refresh timer (ContractRefreshInterval). Refresh is core code over registry HTTP: the manual and periodic paths are tested on a transport that is not RabbitMQ, so they apply unchanged to the Azure Service Bus and AWS SNS/SQS adapters. Announcement-triggered refresh needs the Notifications capability (unsupported on the clouds)."
     },
     "go-notifications": {
       "sources": [
@@ -1059,9 +1061,9 @@
           ]
         },
         "refresh": {
-          "implementation": "unsupported",
+          "implementation": "native",
           "evidence": [
-            "cloud-gaps"
+            "python-refresh"
           ]
         },
         "notifications": {
@@ -1168,9 +1170,9 @@
           ]
         },
         "refresh": {
-          "implementation": "unsupported",
+          "implementation": "native",
           "evidence": [
-            "cloud-gaps"
+            "python-refresh"
           ]
         },
         "notifications": {
@@ -1353,9 +1355,9 @@
           ]
         },
         "refresh": {
-          "implementation": "unsupported",
+          "implementation": "native",
           "evidence": [
-            "cloud-gaps"
+            "typescript-refresh"
           ]
         },
         "notifications": {
@@ -1462,9 +1464,9 @@
           ]
         },
         "refresh": {
-          "implementation": "unsupported",
+          "implementation": "native",
           "evidence": [
-            "cloud-gaps"
+            "typescript-refresh"
           ]
         },
         "notifications": {
@@ -1647,9 +1649,9 @@
           ]
         },
         "refresh": {
-          "implementation": "unsupported",
+          "implementation": "native",
           "evidence": [
-            "cloud-gaps"
+            "go-refresh"
           ]
         },
         "notifications": {
@@ -1756,9 +1758,9 @@
           ]
         },
         "refresh": {
-          "implementation": "unsupported",
+          "implementation": "native",
           "evidence": [
-            "cloud-gaps"
+            "go-refresh"
           ]
         },
         "notifications": {

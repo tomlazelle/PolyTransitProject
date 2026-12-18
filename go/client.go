@@ -51,6 +51,9 @@ type Config struct {
 	// RefreshOnNotification refreshes a contract this application validates when the registry announces it (it needs a transport with
 	// the Notifications capability and RegistryURL). The notification is only a hint: the registry's answer is checked against the hash it announced.
 	RefreshOnNotification bool
+	// ContractRefreshInterval reconciles every contract this application validates with the registry on this interval (0: off). It
+	// loads a missing accepted version (see AcceptVersions) and logs a loaded version whose registry content changed. It needs RegistryURL.
+	ContractRefreshInterval time.Duration
 
 	DisableTracing bool                 // no spans, no traceparent written, an incoming one ignored; correlation ids still work
 	TracerProvider trace.TracerProvider // default: the global OpenTelemetry provider
@@ -61,6 +64,8 @@ type consumerDecl struct {
 	id      ContractIdentity
 	handler Handler
 	command bool
+	// accepted are other versions of the same contract the handler also takes (AcceptVersions).
+	accepted []ContractIdentity
 }
 
 // Messaging is one application's connection to the framework.
@@ -82,6 +87,10 @@ type Messaging struct {
 	registryOnce sync.Once
 	// strict holds every contract declared WITHOUT Unvalidated(): these are loaded from the registry and enforced.
 	strict map[ContractIdentity]bool
+	// acceptedSet holds the extra versions of AcceptVersions: refreshed like the declared ones, but a missing one never fails Start.
+	acceptedSet map[ContractIdentity]bool
+	nudgeMu     sync.Mutex
+	nudged      map[ContractIdentity]time.Time
 
 	inbox *inboxGuard
 
@@ -157,6 +166,12 @@ func New(cfg Config) (*Messaging, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
+	if cfg.ContractRefreshInterval < 0 {
+		return nil, errors.New("ContractRefreshInterval cannot be negative")
+	}
+	if cfg.ContractRefreshInterval > 0 && cfg.RegistryURL == "" {
+		return nil, errors.New("ContractRefreshInterval needs RegistryURL")
+	}
 	if cfg.RefreshOnNotification {
 		if err := requireCapability(transport, CapNotifications, "Registry notifications are delivered over the broker."); err != nil {
 			return nil, err
@@ -175,7 +190,7 @@ func New(cfg Config) (*Messaging, error) {
 		tel:       telemetry{enabled: !cfg.DisableTracing, provider: cfg.TracerProvider},
 		publishes: map[string]ContractIdentity{}, sends: map[string]ContractIdentity{},
 		requests: map[string][2]ContractIdentity{}, responders: map[string]ContractIdentity{},
-		contracts: newContractStore(logger), strict: map[ContractIdentity]bool{}, pending: map[string]*pendingRequest{}, deduper: newNotificationDeduper(1024),
+		contracts: newContractStore(logger), strict: map[ContractIdentity]bool{}, acceptedSet: map[ContractIdentity]bool{}, nudged: map[ContractIdentity]time.Time{}, pending: map[string]*pendingRequest{}, deduper: newNotificationDeduper(1024),
 	}, nil
 }
 
@@ -184,7 +199,18 @@ func New(cfg Config) (*Messaging, error) {
 // DeclOption changes how a contract is declared.
 type DeclOption func(*declOptions)
 
-type declOptions struct{ unvalidated bool }
+type declOptions struct {
+	unvalidated bool
+	accept      []string
+}
+
+// AcceptVersions (for Consumes) lists other versions of the same contract the handler also accepts, for a consumer that is rolled
+// out before its senders move to a new version. Each accepted version is loaded from the registry when it is registered, so the
+// consumer can start before it exists: a message of a configured version that is not loaded yet is retried (never dropped as
+// invalid) while a refresh is started, and ends in the error queue if the version never arrives. It cannot be combined with Unvalidated().
+func AcceptVersions(versions ...string) DeclOption {
+	return func(o *declOptions) { o.accept = append(o.accept, versions...) }
+}
 
 // Unvalidated declares a contract used WITHOUT a registered schema: nothing is fetched from the registry and nothing is validated, on
 // publish or on receipt (the payload must still be valid JSON). Use it for prototypes or when no contract has been registered yet.
@@ -267,7 +293,27 @@ func (m *Messaging) Consumes(contract string, handler Handler, opts ...DeclOptio
 	if m.consumes(id.Name) {
 		return fmt.Errorf("%s already has a consumer or command handler in this application", id.Name)
 	}
-	m.consumers = append(m.consumers, consumerDecl{id, handler, false})
+	o := applyDecl(opts)
+	var accepted []ContractIdentity
+	if len(o.accept) > 0 {
+		if o.unvalidated {
+			return errors.New("AcceptVersions cannot be combined with Unvalidated(): an unvalidated contract has no registry versions")
+		}
+		for _, v := range o.accept {
+			a, err := ParseContract(id.Name + ":" + v)
+			if err != nil {
+				return err
+			}
+			if a == id {
+				return fmt.Errorf("%s is already the consumed version; AcceptVersions lists the other versions", id)
+			}
+			accepted = append(accepted, a)
+		}
+		for _, a := range accepted {
+			m.acceptedSet[a] = true
+		}
+	}
+	m.consumers = append(m.consumers, consumerDecl{id, handler, false, accepted})
 	m.note(opts, id)
 	return nil
 }
@@ -319,7 +365,7 @@ func (m *Messaging) handles(contract string, handler Handler, opts []DeclOption)
 	if m.consumes(id.Name) {
 		return fmt.Errorf("%s already has a consumer or command handler in this application", id.Name)
 	}
-	m.consumers = append(m.consumers, consumerDecl{id, handler, true})
+	m.consumers = append(m.consumers, consumerDecl{id, handler, true, nil})
 	m.note(opts, id)
 	return nil
 }
@@ -516,6 +562,8 @@ func (m *Messaging) Start(ctx context.Context) error {
 		return errors.New("stopped while starting")
 	}
 	m.mu.Unlock()
+	m.loadAccepted(ctx)
+	m.startRefreshLoop(stopping)
 	m.log.Info("messaging runtime ready", "contracts", m.contracts.count())
 	return nil
 }
@@ -621,6 +669,9 @@ func (m *Messaging) configureTransport() error {
 			pipe := NewConsumerPipeline(m.contracts.get(c.id), c.handler, m.cfg.MaxConsumerAttempts, m.cfg.DiscardOnFailure)
 			pipe.Queue, pipe.telemetry, pipe.log = ct.ConsumerName(c.id, c.command), m.tel, m.log
 			pipe.ConsumerKey, pipe.inbox = pipe.Queue, m.inbox
+			if len(c.accepted) > 0 {
+				pipe.accepted = m.acceptedLookup(c.accepted)
+			}
 			endpoints = append(endpoints, ConsumerEndpoint{Contract: c.id, Command: c.command, Handler: pipelineHandler{pipe, m}})
 		}
 		ct.Consume(endpoints, ConsumeSettings{Retry: m.schedule, ShutdownTimeout: m.cfg.ShutdownTimeout})

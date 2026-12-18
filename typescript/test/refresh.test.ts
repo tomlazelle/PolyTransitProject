@@ -2,7 +2,10 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { InMemoryTransport } from "../src/memory-transport.js";
 import { ConsumerPipeline, ContractIdentity, ContractNotFound, ContractStore, Messaging, SchemaValidator, decide } from "../src/index.js";
 import type { AcceptedVersions } from "../src/pipeline.js";
 import { RegistryClient } from "../src/registry.js";
@@ -130,6 +133,43 @@ describe("ConsumerPipeline with accepted versions", () => {
     expect((await p.handle(...message("1.1"))).disposition).toBe("ack");
     expect(calls).toEqual(["shop.order:1.1"]);
   });
+});
+
+// Refresh does not depend on the broker: the same behaviour on a transport that is not RabbitMQ (the cloud adapters use the core
+// unchanged). A real registry-shaped HTTP server, the in-memory transport, no external service.
+describe("refresh on a non-RabbitMQ transport", () => {
+  for (const periodic of [false, true])
+    it(`a contract registered after startup is loaded by ${periodic ? "the periodic" : "a manual"} refresh`, async () => {
+      const registered = new Set(["1.0"]);
+      const server = createServer((req, res) => {
+        const version = (req.url ?? "").replace(/\/$/, "").split("/").pop()!;
+        if (!registered.has(version)) { res.statusCode = 404; res.end(); return; }
+        res.setHeader("content-type", "application/json");
+        res.end(JSON.stringify(body({ version, hash: version === "1.0" ? A : B })));
+      });
+      await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+      const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+      const transport = new InMemoryTransport("app");
+      const handled: string[] = [];
+      const m = new Messaging({ applicationName: "app", registryUrl: url, transport, contractRefreshIntervalMs: periodic ? 50 : 0 });
+      m.consumes("shop.order:1.0", async (c) => void handled.push(c.contract.toString()), { acceptVersions: ["1.1"] });
+      await m.start(); // starts although 1.1 is not registered
+      try {
+        const endpoint = (transport as any).endpoints[0].handler;
+        const [b, h] = message("1.1");
+        const inbound = { body: b, headers: h, messageId: h["x-message-id"] };
+        expect((await endpoint.handle(inbound)).disposition).toBe("retry");
+        registered.add("1.1");
+        if (periodic) expect(await new Promise<boolean>((resolve) => { const t = setInterval(() => { if (m.refreshStats.loaded) { clearInterval(t); resolve(true); } }, 25); setTimeout(() => { clearInterval(t); resolve(false); }, 5000); })).toBe(true);
+        else expect((await m.refreshContract("shop.order:1.1")).outcome).toBe("loaded");
+        expect(m.refreshStats.loaded).toBe(1);
+        expect((await endpoint.handle(inbound)).disposition).toBe("ack");
+        expect(handled).toEqual(["shop.order:1.1"]);
+      } finally {
+        await m.stop();
+        await new Promise((r) => server.close(r));
+      }
+    });
 });
 
 describe("Messaging configuration", () => {

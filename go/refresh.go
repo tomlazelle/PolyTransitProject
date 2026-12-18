@@ -254,7 +254,7 @@ func (m *Messaging) refreshExpecting(ctx context.Context, id ContractIdentity, h
 // that differ from what is loaded. Results are ordered by contract name and version.
 func (m *Messaging) ReconcileContracts(ctx context.Context) ([]RefreshResult, error) {
 	m.mu.RLock()
-	wanted := m.wanted()
+	wanted := m.refreshable()
 	m.mu.RUnlock()
 	var ids []ContractIdentity
 	for _, id := range wanted {
@@ -300,7 +300,7 @@ func (m *Messaging) registryFetch() fetchFunc {
 func (m *Messaging) isWanted(id ContractIdentity) bool {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	for _, w := range m.wanted() {
+	for _, w := range m.refreshable() {
 		if w == id {
 			return true
 		}
@@ -310,7 +310,112 @@ func (m *Messaging) isWanted(id ContractIdentity) bool {
 
 func (m *Messaging) strictWanted(id ContractIdentity) bool {
 	m.mu.RLock()
-	strict := m.strict[id]
+	strict := m.strict[id] || m.acceptedSet[id]
 	m.mu.RUnlock()
 	return strict && m.isWanted(id)
+}
+
+// refreshable is every contract the registry is asked about at run time: the declared ones and the accepted versions. Call with m.mu held.
+func (m *Messaging) refreshable() []ContractIdentity {
+	out := m.wanted()
+	have := make(map[ContractIdentity]bool, len(out))
+	for _, id := range out {
+		have[id] = true
+	}
+	for id := range m.acceptedSet {
+		if !have[id] {
+			out = append(out, id)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].String() < out[j].String() })
+	return out
+}
+
+// loadAccepted loads the accepted versions that exist in the registry. A missing one is not an error: the senders may not have
+// registered it yet, and the periodic refresh or a message that needs it loads it later.
+func (m *Messaging) loadAccepted(ctx context.Context) {
+	if m.cfg.RegistryURL == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second) // optional versions never hold Start for long; the timer and the nudge load them later
+	defer cancel()
+	var wg sync.WaitGroup
+	for id := range m.acceptedSet {
+		if m.contracts.get(id) != nil {
+			continue
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if r := m.contracts.refresh(ctx, id, m.registryFetch(), ""); r.Outcome != RefreshLoaded {
+				m.log.Info("accepted contract version not loaded yet", "contract", id.String(), "outcome", string(r.Outcome))
+			}
+		}()
+	}
+	wg.Wait()
+}
+
+// acceptedHooks give a pipeline its extra accepted versions.
+type acceptedHooks struct {
+	lookup     func(ContractIdentity) *Contract
+	configured func(ContractIdentity) bool
+	nudge      func(ContractIdentity)
+}
+
+func (m *Messaging) acceptedLookup(ids []ContractIdentity) *acceptedHooks {
+	set := make(map[ContractIdentity]bool, len(ids))
+	for _, id := range ids {
+		set[id] = true
+	}
+	return &acceptedHooks{
+		lookup: func(id ContractIdentity) *Contract {
+			if !set[id] {
+				return nil // loaded for another reason (published, or accepted by another handler): not this consumer's version
+			}
+			return m.contracts.get(id)
+		},
+		configured: func(id ContractIdentity) bool { return set[id] },
+		nudge:      m.nudgeRefresh,
+	}
+}
+
+// nudgeMinInterval keeps a burst of messages for a not-yet-loaded version from becoming a burst of registry requests.
+const nudgeMinInterval = 5 * time.Second
+
+// nudgeRefresh starts a background refresh of id, at most once per nudgeMinInterval.
+func (m *Messaging) nudgeRefresh(id ContractIdentity) {
+	if m.cfg.RegistryURL == "" {
+		return
+	}
+	m.nudgeMu.Lock()
+	if t, ok := m.nudged[id]; ok && time.Since(t) < nudgeMinInterval {
+		m.nudgeMu.Unlock()
+		return
+	}
+	m.nudged[id] = time.Now()
+	m.nudgeMu.Unlock()
+	go m.contracts.refresh(context.Background(), id, m.registryFetch(), "")
+}
+
+// startRefreshLoop reconciles the contracts every ContractRefreshInterval until Stop.
+func (m *Messaging) startRefreshLoop(stopping <-chan struct{}) {
+	if m.cfg.ContractRefreshInterval <= 0 {
+		return
+	}
+	go func() {
+		t := time.NewTicker(m.cfg.ContractRefreshInterval)
+		defer t.Stop()
+		for {
+			select {
+			case <-stopping:
+				return
+			case <-t.C:
+				ctx, cancel := context.WithTimeout(context.Background(), refreshFetchTimeout)
+				if _, err := m.ReconcileContracts(ctx); err != nil {
+					m.log.Warn("periodic contract refresh failed", "error", err.Error())
+				}
+				cancel()
+			}
+		}
+	}()
 }

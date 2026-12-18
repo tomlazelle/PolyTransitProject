@@ -53,7 +53,7 @@ Real-cloud evidence: rabbitmq: **not-applicable**; azure-service-bus: **passed**
 | inbox | native ([python-inbox](#evidence-python-inbox)) | native ([python-azure-events](#evidence-python-azure-events)) · **live 2026-12-16** | native ([python-aws-events](#evidence-python-aws-events)) · **live 2026-12-16** |
 | outbox | native ([python-outbox](#evidence-python-outbox)) | native ([python-azure-events](#evidence-python-azure-events), [python-outbox](#evidence-python-outbox)) · **live 2026-12-16** | native ([python-aws-events](#evidence-python-aws-events), [python-outbox](#evidence-python-outbox)) · **live 2026-12-16** |
 | scheduling | gateway ([python-scheduling](#evidence-python-scheduling)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
-| refresh | native ([python-refresh](#evidence-python-refresh)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
+| refresh | native ([python-refresh](#evidence-python-refresh)) | native ([python-refresh](#evidence-python-refresh)) | native ([python-refresh](#evidence-python-refresh)) |
 | notifications | native ([python-notifications](#evidence-python-notifications)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
 | admin | native ([python-admin](#evidence-python-admin)) | native ([python-cloud-admin](#evidence-python-cloud-admin)) | native ([python-cloud-admin](#evidence-python-cloud-admin)) |
 | generation | shared-tooling ([python-generation](#evidence-python-generation)) | shared-tooling ([python-generation](#evidence-python-generation)) | shared-tooling ([python-generation](#evidence-python-generation)) |
@@ -83,7 +83,7 @@ Real-cloud evidence: rabbitmq: **not-applicable**; azure-service-bus: **passed**
 | inbox | native ([typescript-inbox](#evidence-typescript-inbox)) | native ([typescript-azure-servicebus](#evidence-typescript-azure-servicebus)) · **live 2026-12-16** | native ([typescript-aws-events](#evidence-typescript-aws-events)) · **live 2026-12-16** |
 | outbox | native ([typescript-outbox](#evidence-typescript-outbox)) | native ([typescript-azure-servicebus](#evidence-typescript-azure-servicebus), [typescript-outbox](#evidence-typescript-outbox)) · **live 2026-12-16** | native ([typescript-aws-events](#evidence-typescript-aws-events), [typescript-outbox](#evidence-typescript-outbox)) · **live 2026-12-16** |
 | scheduling | gateway ([typescript-scheduling](#evidence-typescript-scheduling)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
-| refresh | native ([typescript-refresh](#evidence-typescript-refresh)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
+| refresh | native ([typescript-refresh](#evidence-typescript-refresh)) | native ([typescript-refresh](#evidence-typescript-refresh)) | native ([typescript-refresh](#evidence-typescript-refresh)) |
 | notifications | native ([typescript-notifications](#evidence-typescript-notifications)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
 | admin | native ([typescript-admin](#evidence-typescript-admin)) | native ([typescript-cloud-admin](#evidence-typescript-cloud-admin)) | native ([typescript-cloud-admin](#evidence-typescript-cloud-admin)) |
 | generation | shared-tooling ([typescript-generation](#evidence-typescript-generation)) | shared-tooling ([typescript-generation](#evidence-typescript-generation)) | shared-tooling ([typescript-generation](#evidence-typescript-generation)) |
@@ -113,7 +113,7 @@ Real-cloud evidence: rabbitmq: **not-applicable**; azure-service-bus: **passed**
 | inbox | native ([go-inbox](#evidence-go-inbox)) | native ([go-azure-events](#evidence-go-azure-events)) · **live 2026-12-16** | native ([go-aws-events](#evidence-go-aws-events)) · **live 2026-12-16** |
 | outbox | native ([go-outbox](#evidence-go-outbox)) | native ([go-azure-events](#evidence-go-azure-events), [go-outbox](#evidence-go-outbox)) · **live 2026-12-16** | native ([go-aws-events](#evidence-go-aws-events), [go-outbox](#evidence-go-outbox)) · **live 2026-12-16** |
 | scheduling | gateway ([go-scheduling](#evidence-go-scheduling)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
-| refresh | native ([go-refresh](#evidence-go-refresh)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
+| refresh | native ([go-refresh](#evidence-go-refresh)) | native ([go-refresh](#evidence-go-refresh)) | native ([go-refresh](#evidence-go-refresh)) |
 | notifications | native ([go-notifications](#evidence-go-notifications)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
 | admin | native ([go-admin](#evidence-go-admin)) | native ([go-cloud-admin](#evidence-go-cloud-admin)) | native ([go-cloud-admin](#evidence-go-cloud-admin)) |
 | generation | shared-tooling ([go-generation](#evidence-go-generation)) | shared-tooling ([go-generation](#evidence-go-generation)) | shared-tooling ([go-generation](#evidence-go-generation)) |
@@ -240,7 +240,7 @@ Tests: [dotnet/tests/PolyTransit.Client.Tests/SchedulingTests.cs](../dotnet/test
 
 ### Evidence net-refresh
 
-Manual/reconcile refresh and version/periodic policies in the .NET client; registry HTTP, not broker notifications.
+Manual/reconcile refresh and version/periodic policies in the .NET client; registry HTTP, not broker notifications. The refresh tests run on a fake (non-RabbitMQ) transport, so they apply unchanged to the Azure Service Bus and AWS SNS/SQS adapters.
 
 Sources: [dotnet/src/PolyTransit.Client/Contracts/ContractRefresh.cs](../dotnet/src/PolyTransit.Client/Contracts/ContractRefresh.cs).
 
@@ -344,7 +344,7 @@ Tests: [python/tests/test_scheduling_gateway.py](../python/tests/test_scheduling
 
 ### Evidence python-refresh
 
-Manual/reconcile contract refresh; Version policies and periodic refresh are also available.
+Manual/reconcile contract refresh; accepted versions and periodic refresh are also available. Refresh is core code over registry HTTP: the manual and periodic paths are tested on a transport that is not RabbitMQ, so they apply unchanged to the Azure Service Bus and AWS SNS/SQS adapters. Announcement-triggered refresh needs the Notifications capability (unsupported on the clouds).
 
 Sources: [python/src/polytransit/refresh.py](../python/src/polytransit/refresh.py).
 
@@ -416,7 +416,7 @@ Tests: [typescript/test/scheduling-gateway.test.ts](../typescript/test/schedulin
 
 ### Evidence typescript-refresh
 
-Manual/reconcile contract refresh; Version policies and periodic refresh are also available.
+Manual/reconcile contract refresh; accepted versions and periodic refresh are also available. Refresh is core code over registry HTTP: the manual and periodic paths are tested on a transport that is not RabbitMQ, so they apply unchanged to the Azure Service Bus and AWS SNS/SQS adapters. Announcement-triggered refresh needs the Notifications capability (unsupported on the clouds).
 
 Sources: [typescript/src/refresh.ts](../typescript/src/refresh.ts).
 
@@ -488,11 +488,11 @@ Tests: [go/scheduling_gateway_test.go](../go/scheduling_gateway_test.go).
 
 ### Evidence go-refresh
 
-Manual/reconcile contract refresh; Go does not implement accepted versions or the periodic refresh timer.
+Manual/reconcile contract refresh, accepted versions (AcceptVersions) and the periodic refresh timer (ContractRefreshInterval). Refresh is core code over registry HTTP: the manual and periodic paths are tested on a transport that is not RabbitMQ, so they apply unchanged to the Azure Service Bus and AWS SNS/SQS adapters. Announcement-triggered refresh needs the Notifications capability (unsupported on the clouds).
 
-Sources: [go/refresh.go](../go/refresh.go).
+Sources: [go/refresh.go](../go/refresh.go), [go/pipeline.go](../go/pipeline.go).
 
-Tests: [go/refresh_test.go](../go/refresh_test.go).
+Tests: [go/refresh_test.go](../go/refresh_test.go), [go/accepted_versions_test.go](../go/accepted_versions_test.go).
 
 ### Evidence go-notifications
 

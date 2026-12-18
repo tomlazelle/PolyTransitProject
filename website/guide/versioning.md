@@ -8,7 +8,7 @@ After this page you can change a contract without breaking running services: add
 - **Registry compatibility checks:** four modes (`backward`, `forward`, `full`, `none`), with `none` as the default.
 - **Three verdicts:** `compatible`, `incompatible` or `indeterminate`, with stable finding codes and JSON Pointer paths.
 - **Several versions in one handler:** a consumer can list extra accepted versions while a new one rolls out.
-- **Gap:** Go has no accepted versions or periodic refresh timer.
+- **Refresh without a restart:** all four SDKs have accepted versions, a manual refresh and a periodic reconcile timer; none of it depends on the broker, so it works the same on RabbitMQ, Azure Service Bus and AWS SNS/SQS.
 
 ## Versions are immutable
 
@@ -99,20 +99,18 @@ async function onOrder(ctx) {
 ```
 
 ```go [Go]
-// Accepted versions are not implemented in the Go SDK: a Go consumer of
-// orders.order-submitted:1.0 accepts only 1.0. Deploy the Go consumer on the new
-// version once producers move to it.
-_ = m.Consumes("orders.order-submitted:1.0", onOrder)
+// Also accept 1.1 while producers roll out the new version.
+_ = m.Consumes("orders.order-submitted:1.0", onOrder, polytransit.AcceptVersions("1.1"))
 ```
 
 :::
 
 An accepted version that exists is loaded at startup. One that does not exist yet does not stop startup: it is picked up when it appears, through the refresh options below. A message for an accepted version that is configured but not loaded yet is retried rather than dropped as invalid, and ends in the error queue only if the contract never arrives. A version that is neither declared nor accepted is rejected as invalid.
 
-For .NET, Python and TypeScript you can also have a running service pick up new versions without a restart: a registry notification (`refreshOnNotification`, `refresh_on_notification`, `RefreshContractsOnNotification()`), a periodic reconcile timer, or a forced refresh. See [Contract registry](/operations/registry).
+You can also have a running service pick up new versions without a restart: a periodic reconcile timer (`contractRefreshIntervalMs`, `contract_refresh_interval`, Go `ContractRefreshInterval`), a forced refresh, or, on RabbitMQ, a registry notification (`refreshOnNotification`, `refresh_on_notification`, `RefreshOnNotification`, `RefreshContractsOnNotification()`). The cloud adapters have no notification capability, so use the timer or a forced refresh there. See [Contract registry](/operations/registry).
 
-::: warning Support
-Go has the refresh rules, a manual `RefreshContract` / `ReconcileContracts` API and registry notifications, but not accepted versions or the periodic timer. See the [feature matrix](/reference/feature-matrix).
+::: tip Support
+See the [feature matrix](/reference/feature-matrix) for the per-SDK, per-transport evidence.
 :::
 
 ## A typical rollout
