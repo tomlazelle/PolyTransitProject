@@ -36,6 +36,9 @@ H_INVALID_REASON = "x-invalid-reason"
 H_INVALID_ERRORS = "x-invalid-errors"
 H_INVALID_TIMESTAMP = "x-invalid-timestamp"
 H_INVALID_CONSUMER = "x-invalid-consumer"
+H_REPLAY_COUNT = "x-replay-count"
+H_REPLAYED_AT = "x-replayed-at"
+H_REPLAYED_FROM = "x-replayed-from"
 
 
 @dataclass(frozen=True)

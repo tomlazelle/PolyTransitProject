@@ -37,6 +37,9 @@ class TransportCapabilities(enum.Flag):
     PREPROVISIONED_RESOURCES = enum.auto()    #: can run against resources an administrator created
     DELAYED_DELIVERY = enum.auto()            #: native scheduled delivery (not used for retry delays)
     NOTIFICATIONS = enum.auto()               #: registry "contract published" notifications (see :class:`NotificationTransport`)
+    FAILED_MESSAGE_INSPECT = enum.auto()      #: list failed messages as normalized records without removing them (docs/failed-messages-design.md)
+    FAILED_MESSAGE_COUNT = enum.auto()        #: count failed messages per entity
+    FAILED_MESSAGE_REPLAY = enum.auto()       #: re-enqueue failed messages to their source and settle the originals after the copy is accepted
 
 
 class PublishOutcome(enum.Enum):

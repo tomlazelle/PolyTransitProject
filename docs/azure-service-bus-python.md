@@ -134,7 +134,7 @@ The mapping is the .NET one ([reliability](azure-service-bus.md#reliability-how-
 * **Duplicates.** A message published twice under one id (a publisher retry after an unknown outcome) is delivered twice with that id; the inbox runs the handler once (tested for events and commands).
 * **Replay identity.** Replay a dead-lettered message with the recipe in the [.NET guide](azure-service-bus.md#operating-it): the same `x-message-id`, a fresh broker `MessageId`, without `x-retry-*`,
   `x-error-*` and `x-invalid-*`, with `x-target-application` set to the failing application and `x-replay-count` incremented. Tested: the replay reaches only that application, with the original canonical id and
-  a full set of attempts (retry count 0). There is no Python replay tool yet; the RabbitMQ `polytransit-admin` does not read Service Bus.
+  a full set of attempts (retry count 0). The recipe is now a library, `AzureFailedMessageAdmin` ([below](#failed-messages-inspect-count-replay)); the RabbitMQ `polytransit-admin` does not read Service Bus.
 * **Transient connection failure and unknown outcomes.** A paused broker makes a publish *unknown* and `is_ready` false; the SDK reconnects by itself and the same publish then succeeds (tested). A row
   whose outcome was unknown stays pending in the outbox, and its retry reuses the message id.
 * **Counters.** `transport.stats` (`TransportStats`): `published`, `publish_failed` by neutral outcome (`not_sent`, `rejected`, `unknown`, `unroutable`), `settled` by disposition, `abandoned`, `lock_lost`. The
@@ -183,6 +183,30 @@ Invalid settings raise `ValueError` when the transport is constructed, before an
 * Cross-language: the .NET adapter's behaviour is covered by its own emulator suite; here a message written exactly as the .NET transport writes one is consumed by Python and a Python message is
   read back with the properties .NET reads. A live Python-to-.NET run over the emulator is not part of CI.
 
+## Failed messages: inspect, count, replay
+
+`polytransit.azure_servicebus_admin` (same `azure` extra) is the Python counterpart of the .NET `AzureFailedMessageAdmin` ([azure-service-bus.md](azure-service-bus.md#operating-it)), with the same record, limits, audit lines and refusals ([design](failed-messages-design.md)). Inspect and count read the dead-letter queue by **peek**: nothing is locked, redelivered or removed. Replay sends each selected message back (events: to the topic with `x-target-application` set to the failing application; commands: to their queue) and completes the dead-letter original only after the broker accepted the copy.
+
+```python
+from azure.identity.aio import DefaultAzureCredential
+from polytransit.azure_servicebus import AzureServiceBusOptions
+from polytransit.azure_servicebus_admin import AzureFailedMessageAdmin, ReplayOptions
+
+options = AzureServiceBusOptions(fully_qualified_namespace="ns.servicebus.windows.net", credential=DefaultAzureCredential())
+async with AzureFailedMessageAdmin(options, audit=print) as admin:
+    records = await admin.inspect_events("orders.placed", "billing", limit=20)      # FailedMessageRecord, payload hidden unless show_payload=True
+    count = await admin.count_events("orders.placed", "billing")                    # exact via the management API, else by peek (the emulator has none)
+    report = await admin.replay_events("orders.placed", "billing", ReplayOptions(limit=5, dry_run=True))
+    await admin.replay_commands("billing", "orders.charge", ReplayOptions(message_ids=["..."]))
+```
+
+* **Read both diagnostic forms.** The Python adapter writes `x-error-consumer`, `x-error-timestamp`, `x-invalid-errors` and the like into the dead-letter *description* (the SDK cannot set properties); the .NET adapter writes properties. The record reads either, so a mixed fleet shows one shape. A description cut at 4096 characters yields no diagnostics rather than a guess.
+* **Replay rules.** The copy keeps `x-message-id`, correlation, causation and trace headers and gets a fresh broker id; `x-retry-*`, `x-error-*`, `x-invalid-*` and the dead-letter properties are dropped; `x-replay-count`, `x-replayed-at` and `x-replayed-from` are added. `ReplayOptions(message_ids=..., limit=10, dry_run=False)`: naming ids takes exactly those, the limit is 1 to 1000, a dry run peeks and changes nothing. Messages a run does not take are released, which raises their broker delivery count by one.
+* **Stops, never loses.** A copy the broker refuses stops the run and leaves the original; a lock lost after the copy was accepted is reported as a possible duplicate (the inbox absorbs it). `ReplayReport.failure` says which. A refused permission raises `UnsupportedTransportCapabilityError` naming the capability (`FAILED_MESSAGE_INSPECT`, `FAILED_MESSAGE_COUNT`, `FAILED_MESSAGE_REPLAY`); a missing entity raises `TransportResourceMissingError`.
+* **Rights.** Inspect and a peek-count need the *Azure Service Bus Data Receiver* role; an exact count from the management API needs Manage; replay needs Receiver and *Data Sender*.
+* **Transport capabilities.** `AzureServiceBusTransport.capabilities` now includes `FAILED_MESSAGE_INSPECT | FAILED_MESSAGE_COUNT | FAILED_MESSAGE_REPLAY`; purge is reserved and not offered.
+* **Tests.** `python/tests/test_azure_servicebus_admin.py`: fake-client tests of a refused permission, a copy rejected midway and a lost lock, and emulator tests of a real failing consumer inspected, counted, replayed (dry run, by id, two operators). The emulator cannot peek the transfer dead-letter queue, which is therefore only exercised against a real namespace (#295).
+
 ## Limitations
 
 * Events and commands only. Request/response, registry notifications (`refresh_on_notification`) and native scheduling are refused (`UnsupportedTransportCapabilityError`).
@@ -191,4 +215,4 @@ Invalid settings raise `ValueError` when the transport is constructed, before an
 * Subscription names are limited to 50 characters, so the application name must be too.
 * The transport serves one application name and creates no entity at runtime in `VERIFY_EXISTING`; topology changes follow the [.NET migration guidance](azure-service-bus.md#operating-it).
 * Dead-letter diagnostics are in the description, not properties (the SDK cannot set them), and there are no OpenTelemetry meters (see `stats`).
-* No Python replay tool: replay is the documented operator recipe.
+* No command-line tool for failed messages and no purge: inspect, count and replay are a library ([below](#failed-messages-inspect-count-replay)).
