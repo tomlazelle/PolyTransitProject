@@ -27,12 +27,16 @@ const (
 	CapPreprovisionedResources                          // can run against resources an administrator created
 	CapDelayedDelivery                                  // native scheduled delivery (not used for retry delays)
 	CapNotifications                                    // receives registry contract notifications
+	CapFailedMessageInspect                             // the failed messages of an entity can be listed (docs/failed-messages-design.md)
+	CapFailedMessageCount                               // the failed messages of an entity can be counted
+	CapFailedMessageReplay                              // the failed messages of an entity can be replayed (purge is reserved and never offered)
 )
 
 var capabilityNames = map[Capabilities]string{
 	CapEvents: "Events", CapConsuming: "Consuming", CapCommands: "Commands", CapRequestReply: "RequestReply",
 	CapEventRouteProvisioning: "EventRouteProvisioning", CapUnroutableDetection: "UnroutableDetection", CapCreatesResources: "CreatesResources",
 	CapPreprovisionedResources: "PreprovisionedResources", CapDelayedDelivery: "DelayedDelivery", CapNotifications: "Notifications",
+	CapFailedMessageInspect: "FailedMessageInspect", CapFailedMessageCount: "FailedMessageCount", CapFailedMessageReplay: "FailedMessageReplay",
 }
 
 // Has reports whether every flag of c is set.
@@ -40,7 +44,7 @@ func (cs Capabilities) Has(c Capabilities) bool { return cs&c == c }
 
 func (cs Capabilities) String() string {
 	var names []string
-	for bit := Capabilities(1); bit != 0 && bit <= CapNotifications; bit <<= 1 {
+	for bit := Capabilities(1); bit != 0 && bit <= CapFailedMessageReplay; bit <<= 1 {
 		if cs&bit != 0 {
 			names = append(names, capabilityNames[bit])
 		}

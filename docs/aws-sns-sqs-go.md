@@ -128,6 +128,23 @@ forward at half the `VisibilityTimeout` (default 60 s) up to `MaxVisibilityExten
 never handled. A delivery that cannot be settled is released at once (`ChangeMessageVisibility(0)`) and the poller pauses a second; a stop that outlasts the shutdown timeout releases the running handlers' messages so another worker gets them now.
 Duplicates (at-least-once) are suppressed by the core inbox.
 
+## Failed messages: inspect, count, replay
+
+`FailedMessageAdmin` (package `awssnssqs`, built with `NewFailedMessageAdmin(ctx, options, audit)` from the transport's `Options`) is the Go counterpart of the .NET `AwsFailedMessageAdmin`, the Python one and the TypeScript one, with the same record (`polytransit.FailedMessageRecord`), limits, audit lines and refusals ([design](failed-messages-design.md)). A queue's failed messages live in its parking queue `<queue>__dlq`. **SQS has no peek**, so inspecting receives the messages and gives them back at once: it is not strictly read-only, because each inspection raises `ApproximateReceiveCount` (shown as a diagnostic, never as `Attempts`). A crash mid-call loses nothing: the messages reappear when the 30-second hold ends. Counts are SQS's approximations (`Exact` false, method `sqs-approximate`).
+
+```go
+admin, _ := awssnssqs.NewFailedMessageAdmin(ctx, awssnssqs.Options{Region: "eu-west-1"}, log.Println)
+records, _ := admin.InspectEvents(ctx, "orders.placed", "billing", awssnssqs.InspectOptions{Limit: 20})
+count, _ := admin.CountEvents(ctx, "orders.placed", "billing")
+report, _ := admin.ReplayEvents(ctx, "orders.placed", "billing", awssnssqs.ReplayOptions{Limit: 5, DryRun: true})
+sdl, _ := admin.InspectSubscriptionFailures(ctx, "orders.placed", "billing", awssnssqs.InspectOptions{}) // what SNS could not deliver: <queue>__sdl
+```
+
+* **Replay goes to the source queue, never the topic** (a topic would fan it out to every application), and the parked copy is deleted only after the send succeeded. The copy keeps the identity, correlation, causation, trace and source headers (custom headers as written); retry and failure state go; `x-replay-*` are added. A message with no readable `polytransit-headers` stays parked and is listed in `ReplayReport.Unreplayable`. A message parked after the run began is not replayed (a run cannot loop); that guard uses the local clock, so keep it in sync (NTP). `ReplayOptions.MinInterval` bounds the rate and renews the hold of the whole received batch while it pauses.
+* **Subscription failures** (`InspectSubscriptionFailures`, `CountSubscriptionFailures`) read `<queue>__sdl` with SNS's `ERROR_CODE` and `ERROR_MESSAGE`, stage `publish-to-subscription`; replay is not offered for them.
+* **Refusals.** A missing permission is an `UnsupportedCapabilityError` naming the capability and the IAM action; a wrong or expired credential is not reported as a missing permission; a missing queue is a `ResourceMissingError`. Needs `sqs:GetQueueUrl`, `sqs:ReceiveMessage`, `sqs:ChangeMessageVisibility` (inspect), `sqs:GetQueueAttributes` (count), and for replay also `sqs:DeleteMessage` on the parking queue and `sqs:SendMessage` on the source queue.
+* **Tests.** `go/awssnssqs/admin_test.go`: fake-SQS tests of a refused permission, a copy rejected midway, a failed delete, a foreign message, the loop guard, the dry run and batch renewal, and a LocalStack test of a real failing consumer inspected, counted and replayed under the same id.
+
 ## Tests
 
 `go/awssnssqs/transport_test.go`: naming, option validation, capabilities, refusals and outcome classification without AWS; against LocalStack 4.4 (`POLYTRANSIT_AWS_ENDPOINT_URL`): fan-out to three applications, competing workers, verify-existing after create-if-missing, the .NET wire format both ways,

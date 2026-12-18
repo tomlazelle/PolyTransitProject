@@ -10,7 +10,7 @@ A message lands in `<queue>._error` when its handler kept failing, and in `<queu
 - **Payloads hidden by default:** add `--show-payload` only when you need to see the data.
 - **Safe replay:** a message returns to its original queue and the original is removed only after the broker confirms the copy.
 - **Same four SDKs:** the same commands in all four, and also available as a library.
-- **RabbitMQ has the command-line tool:** on Azure Service Bus and AWS SNS/SQS inspect, count and replay are a library in .NET, Python and TypeScript (no command, no purge); in Go replay is still an operator recipe.
+- **RabbitMQ has the command-line tool:** on Azure Service Bus and AWS SNS/SQS inspect, count and replay are a library in .NET, Python, TypeScript and Go (no command, no purge).
 
 ## Install the tool
 
@@ -126,7 +126,7 @@ Grant it only to people who may see failed-message metadata and re-inject messag
 ## Azure Service Bus and AWS SNS/SQS
 
 ::: warning Support
-`polytransit-admin` reads RabbitMQ only, in all four SDKs. For the cloud transports, **.NET, Python and TypeScript** have a library (`AzureFailedMessageAdmin` and `AwsFailedMessageAdmin`: inspect, count, replay); Go has none yet and replay is an operator recipe (`docs/feature-matrix.json`, row `admin`). Purge is not offered anywhere.
+`polytransit-admin` reads RabbitMQ only, in all four SDKs. For the cloud transports, **all four SDKs** have a library (`AzureFailedMessageAdmin` and `AwsFailedMessageAdmin`, in Go `FailedMessageAdmin` in each adapter module: inspect, count, replay; `docs/feature-matrix.json`, row `admin`). Purge is not offered anywhere.
 :::
 
 Where failures sit:

@@ -37,6 +37,8 @@ const (
 	MaxQueueLength = 80
 	// ParkingSuffix ends the name of a queue's parking queue (what the .NET adapter calls its dead-letter queue).
 	ParkingSuffix = "__dlq"
+	// SubscriptionDeadLetterSuffix ends the name of a queue's subscription dead-letter queue: where SNS puts what it could not deliver to the queue (docs/aws-sns-sqs.md).
+	SubscriptionDeadLetterSuffix = "__sdl"
 	// CommandSuffix ends the name of a command queue.
 	CommandSuffix = "__cmd"
 	Separator     = "__"
@@ -103,6 +105,9 @@ func CommandQueueFor(prefix, endpoint, contractName string) (string, error) {
 
 // ParkingQueueFor is the parking queue of a queue.
 func ParkingQueueFor(queue string) string { return queue + ParkingSuffix }
+
+// SubscriptionDeadLetterQueueFor is the subscription dead-letter queue of a queue.
+func SubscriptionDeadLetterQueueFor(queue string) string { return queue + SubscriptionDeadLetterSuffix }
 
 // Options configures the transport. Credentials come from the AWS SDK's usual chain (environment, shared config and AWS_PROFILE, SSO,
 // container and instance roles) unless Credentials is set.
@@ -276,7 +281,8 @@ func New(applicationName string, o Options) (*Transport, error) {
 func (t *Transport) Provider() string { return Provider }
 
 func (t *Transport) Capabilities() polytransit.Capabilities {
-	return polytransit.CapEvents | polytransit.CapConsuming | polytransit.CapCommands | polytransit.CapEventRouteProvisioning | polytransit.CapCreatesResources | polytransit.CapPreprovisionedResources
+	return polytransit.CapEvents | polytransit.CapConsuming | polytransit.CapCommands | polytransit.CapEventRouteProvisioning | polytransit.CapCreatesResources | polytransit.CapPreprovisionedResources |
+		polytransit.CapFailedMessageInspect | polytransit.CapFailedMessageCount | polytransit.CapFailedMessageReplay
 }
 
 // ApplicationName is the application this transport serves.

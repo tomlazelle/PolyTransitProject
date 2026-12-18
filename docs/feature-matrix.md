@@ -115,7 +115,7 @@ Real-cloud evidence: rabbitmq: **not-applicable**; azure-service-bus: **passed**
 | scheduling | gateway ([go-scheduling](#evidence-go-scheduling)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
 | refresh | native ([go-refresh](#evidence-go-refresh)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
 | notifications | native ([go-notifications](#evidence-go-notifications)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
-| admin | native ([go-admin](#evidence-go-admin)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
+| admin | native ([go-admin](#evidence-go-admin)) | native ([go-cloud-admin](#evidence-go-cloud-admin)) | native ([go-cloud-admin](#evidence-go-cloud-admin)) |
 | generation | shared-tooling ([go-generation](#evidence-go-generation)) | shared-tooling ([go-generation](#evidence-go-generation)) | shared-tooling ([go-generation](#evidence-go-generation)) |
 
 Real-cloud evidence: rabbitmq: **not-applicable**; azure-service-bus: **passed**; aws-sns-sqs: **passed**.
@@ -136,7 +136,7 @@ Real-cloud evidence: rabbitmq: **not-applicable**; azure-service-bus: **passed**
 
 ### Evidence cloud-gaps
 
-Go has an Azure Service Bus adapter for events, commands and the outbox (PT-936, PT-937, PT-938, its own module) and an AWS SNS/SQS adapter for events, commands and the outbox (PT-946, PT-947, PT-948, its own module), TypeScript has an Azure Service Bus adapter for events, commands and the outbox, and an AWS SNS/SQS adapter for events, commands and the outbox, and Python's AWS adapter carries events and commands with the outbox. Protocol interoperability and a pluggable transport interface do not provide native cloud SDK parity. A real Azure Service Bus namespace (run 49862018507) and a real AWS account (run 49904207601) passed the live smoke tests for all four SDKs on 2026-12-16 (events and commands, plus the outbox message-id identity in .NET); a second run on both clouds (49916154018) also covered retry, poison/redrive, inbox duplicates and outbox redelivery for all four SDKs. The standalone .NET outbox worker against the Go adapters' rows has no real-cloud run. Failed-message inspect, count and replay exist on the clouds for .NET, Python and TypeScript (python-cloud-admin, typescript-cloud-admin); Go has none yet.
+Go has an Azure Service Bus adapter for events, commands and the outbox (PT-936, PT-937, PT-938, its own module) and an AWS SNS/SQS adapter for events, commands and the outbox (PT-946, PT-947, PT-948, its own module), TypeScript has an Azure Service Bus adapter for events, commands and the outbox, and an AWS SNS/SQS adapter for events, commands and the outbox, and Python's AWS adapter carries events and commands with the outbox. Protocol interoperability and a pluggable transport interface do not provide native cloud SDK parity. A real Azure Service Bus namespace (run 49862018507) and a real AWS account (run 49904207601) passed the live smoke tests for all four SDKs on 2026-12-16 (events and commands, plus the outbox message-id identity in .NET); a second run on both clouds (49916154018) also covered retry, poison/redrive, inbox duplicates and outbox redelivery for all four SDKs. The standalone .NET outbox worker against the Go adapters' rows has no real-cloud run. Failed-message inspect, count and replay exist on the clouds for .NET, Python, TypeScript and Go (python-cloud-admin, typescript-cloud-admin, go-cloud-admin).
 
 Sources: [docs/transports.md](../docs/transports.md), [docs/live-cloud.md](../docs/live-cloud.md), [docs/failed-messages.md](../docs/failed-messages.md).
 
@@ -597,6 +597,14 @@ Library API only (inspect, count, replay as AzureFailedMessageAdmin and AwsFaile
 Sources: [typescript/src/failed-messages.ts](../typescript/src/failed-messages.ts), [typescript/src/azure-servicebus-admin.ts](../typescript/src/azure-servicebus-admin.ts), [typescript/src/aws-sns-sqs-admin.ts](../typescript/src/aws-sns-sqs-admin.ts).
 
 Tests: [typescript/test/azure-servicebus-admin.test.ts](../typescript/test/azure-servicebus-admin.test.ts), [typescript/test/aws-sns-sqs-admin.test.ts](../typescript/test/aws-sns-sqs-admin.test.ts).
+
+### Evidence go-cloud-admin
+
+Library API only (inspect, count, replay as FailedMessageAdmin in go/azureservicebus and go/awssnssqs; no CLI, and purge is reserved and not offered), with the same record, flags, audit lines and refusals as the .NET, Python and TypeScript libraries: proved on the Service Bus emulator and LocalStack plus fake-client tests of a refused permission and an interrupted replay, not on a real account yet (#295). Azure inspects by peek; the Azure SDK for Go cannot open a transfer dead-letter queue, so that one is refused except for its management-API count. SQS has no peek, so inspect receives and releases and counts are approximate.
+
+Sources: [go/failed_messages.go](../go/failed_messages.go), [go/azureservicebus/admin.go](../go/azureservicebus/admin.go), [go/awssnssqs/admin.go](../go/awssnssqs/admin.go).
+
+Tests: [go/azureservicebus/admin_test.go](../go/azureservicebus/admin_test.go), [go/awssnssqs/admin_test.go](../go/awssnssqs/admin_test.go).
 
 ## Maintenance gate
 
