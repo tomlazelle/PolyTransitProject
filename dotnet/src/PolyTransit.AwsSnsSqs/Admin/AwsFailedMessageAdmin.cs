@@ -13,7 +13,7 @@ namespace PolyTransit.AwsSnsSqs.Admin;
 /// (<c>polytransit-parked-reason</c> <c>fault</c>, <c>invalid</c>, <c>unrecognized</c>) and those SQS moved there itself at <c>maxReceiveCount</c> (no reason attribute).
 /// <b>SQS has no peek</b>: inspecting receives the messages and gives them back at once, so it is not strictly read-only: each inspection raises SQS's <c>ApproximateReceiveCount</c> of the messages it shows (which is why that number is
 /// reported as a diagnostic and never as <c>Attempts</c>), and the messages are invisible to others only for the length of the call. A crash mid-call cannot lose anything: they reappear when the 30-second visibility timeout ends.
-/// Needs <c>sqs:GetQueueUrl</c>, <c>sqs:ReceiveMessage</c> and <c>sqs:ChangeMessageVisibility</c> (inspect) or <c>sqs:GetQueueAttributes</c> (count) on the parking queue; nothing is deleted. Replay is not part of this class.
+/// Needs <c>sqs:GetQueueUrl</c>, <c>sqs:ReceiveMessage</c> and <c>sqs:ChangeMessageVisibility</c> (inspect; replay also <c>sqs:DeleteMessage</c> on the parking queue and <c>sqs:SendMessage</c> on the source queue) or <c>sqs:GetQueueAttributes</c> (count) on the parking queue; nothing is deleted. Replay (<c>ReplayEventsAsync</c>, <c>ReplayCommandsAsync</c>) republishes each message to its source queue and deletes the parked copy only after the send succeeded; purge is not offered.
 /// A list taken while another operator holds the messages in flight can be incomplete: compare it with <c>CountEventsAsync</c>.
 /// </summary>
 public sealed class AwsFailedMessageAdmin : IDisposable
@@ -25,10 +25,14 @@ public sealed class AwsFailedMessageAdmin : IDisposable
 
     private readonly AmazonSQSClient _sqs;
     private readonly AwsSnsSqsOptions _options;
+    private readonly Action<string> _audit;
 
-    public AwsFailedMessageAdmin(AwsSnsSqsOptions options)
+    /// <param name="options">The same options as the transport.</param>
+    /// <param name="audit">Receives one line per replayed message and per stop; defaults to nothing.</param>
+    public AwsFailedMessageAdmin(AwsSnsSqsOptions options, Action<string>? audit = null)
     {
         ArgumentNullException.ThrowIfNull(options);
+        _audit = audit ?? (_ => { });
         options.Validate();
         _options = options;
         var region = options.Region is { Length: > 0 } r ? r : options.ServiceUrl is { Length: > 0 } ? "us-east-1"
@@ -67,6 +71,142 @@ public sealed class AwsFailedMessageAdmin : IDisposable
         ArgumentException.ThrowIfNullOrWhiteSpace(endpoint); ArgumentException.ThrowIfNullOrWhiteSpace(contract);
         return CountAsync(AwsSnsSqsNames.CommandQueueFor(_options.NamePrefix, endpoint, contract), cancellationToken);
     }
+
+    /// <summary>Replays parked messages of <paramref name="application"/>'s queue for the event <paramref name="contract"/> back into that queue (never the topic: a topic would fan them out to every application).</summary>
+    public Task<ReplayReport> ReplayEventsAsync(string contract, string application, ReplayOptions? options = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(contract); ArgumentException.ThrowIfNullOrWhiteSpace(application);
+        return ReplayAsync(AwsSnsSqsNames.QueueFor(_options.NamePrefix, application, contract), options ?? new ReplayOptions(), cancellationToken);
+    }
+
+    /// <summary>Replays parked commands of the queue of <paramref name="endpoint"/> for <paramref name="contract"/> back into that queue.</summary>
+    public Task<ReplayReport> ReplayCommandsAsync(string endpoint, string contract, ReplayOptions? options = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(endpoint); ArgumentException.ThrowIfNullOrWhiteSpace(contract);
+        return ReplayAsync(AwsSnsSqsNames.CommandQueueFor(_options.NamePrefix, endpoint, contract), options ?? new ReplayOptions(), cancellationToken);
+    }
+
+    private async Task<ReplayReport> ReplayAsync(string queue, ReplayOptions options, CancellationToken ct)
+    {
+        var wanted = options.MessageIds is { Count: > 0 } ids ? new HashSet<string>(ids, StringComparer.Ordinal) : null;
+        var limit = wanted?.Count ?? options.Limit;
+        if (limit is < 1 or > MaxLimit) throw new ArgumentOutOfRangeException(nameof(options), $"Limit (or the number of ids) must be between 1 and {MaxLimit}");
+        if (options.MinInterval < TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(options), "MinInterval must not be negative");
+        var parkingUrl = await ParkingUrlAsync(queue, TransportCapabilities.FailedMessageReplay, ct);
+        var parking = AwsSnsSqsNames.ParkingQueueFor(queue);
+        string sourceUrl;
+        try { sourceUrl = (await _sqs.GetQueueUrlAsync(queue, ct)).QueueUrl; }
+        catch (QueueDoesNotExistException ex) { throw MissingSource(queue, ex); }
+        catch (AmazonServiceException ex) when (IsDenied(ex)) { throw Refusal(TransportCapabilities.FailedMessageReplay, "sqs:GetQueueUrl", queue, ex); }
+
+        var replayed = new List<string>();
+        var unreplayable = new List<string>();
+        string? failure = null;
+        var incomplete = false;
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var held = new List<Message>();   // received but not deleted (not selected, dry run, unreplayable, failed): released at the end
+        var scanned = 0;
+        var startedAt = DateTimeOffset.UtcNow;   // a message that fails again and is parked after the run began is not this run's to replay (it would loop)
+        try
+        {
+            var idle = 0;
+            while (replayed.Count < limit && failure is null && idle < 2)
+            {
+                if (scanned >= MaxLimit) { incomplete = true; break; }
+                ReceiveMessageResponse response;
+                try
+                {
+                    response = await _sqs.ReceiveMessageAsync(new ReceiveMessageRequest
+                    {
+                        QueueUrl = parkingUrl, MaxNumberOfMessages = wanted is null ? Math.Min(10, limit - replayed.Count) : 10, WaitTimeSeconds = 1, VisibilityTimeout = (int)HoldFor.TotalSeconds,
+                        MessageSystemAttributeNames = ["ApproximateReceiveCount", "SentTimestamp"], MessageAttributeNames = ["All"],
+                    }, ct);
+                }
+                catch (QueueDoesNotExistException ex) { throw Missing(parking, ex); }
+                catch (AmazonServiceException ex) when (IsDenied(ex)) { throw Refusal(TransportCapabilities.FailedMessageReplay, "sqs:ReceiveMessage", parking, ex); }
+                var fresh = 0;
+                foreach (var m in response.Messages ?? [])
+                {
+                    scanned++;
+                    if (!seen.Add(m.MessageId)) { held.Add(m); continue; }
+                    fresh++;
+                    if (m.Attributes is not null && m.Attributes.TryGetValue("SentTimestamp", out var sent) && long.TryParse(sent, out var ms) && DateTimeOffset.FromUnixTimeMilliseconds(ms) > startedAt) { held.Add(m); continue; }
+                    if (options.MinInterval > TimeSpan.Zero) { try { await _sqs.ChangeMessageVisibilityAsync(parkingUrl, m.ReceiptHandle, (int)HoldFor.TotalSeconds, CancellationToken.None); } catch (Exception) { /* the hold is renewed per message so a long pause cannot expose the rest of the batch */ } }
+                    var headers = ReadHeaders(m);
+                    var id = headers?.GetValueOrDefault(MessageHeaders.MessageId) ?? m.MessageId;
+                    if (failure is not null || replayed.Count >= limit) { held.Add(m); if (wanted is null) incomplete = true; continue; }
+                    if (wanted is not null && !wanted.Contains(id)) { held.Add(m); continue; }
+                    if (headers is null || !headers.ContainsKey(MessageHeaders.MessageId) || m.MessageAttributes?.GetValueOrDefault(AwsSnsSqsTransport.ParkedReasonAttribute)?.StringValue == "unrecognized")
+                    { held.Add(m); unreplayable.Add(id); Audit($"replay skipped {queue} {id}: not a PolyTransit message (no readable headers with x-message-id)"); continue; }   // the consumer would only park it again
+                    if (options.DryRun) { held.Add(m); replayed.Add(id); Audit($"replay dry-run {queue} {id}"); continue; }
+                    try
+                    {
+                        await _sqs.SendMessageAsync(new SendMessageRequest
+                        {
+                            QueueUrl = sourceUrl, MessageBody = m.Body,
+                            MessageAttributes = new Dictionary<string, MessageAttributeValue> { [AwsSnsSqsTransport.HeadersAttribute] = new() { DataType = "String", StringValue = JsonSerializer.Serialize(ReplayHeaders(headers, parking)) } },
+                        }, ct);
+                    }
+                    catch (QueueDoesNotExistException ex) { held.Add(m); throw MissingSource(queue, ex); }
+                    catch (AmazonServiceException ex) when (IsDenied(ex)) { held.Add(m); throw Refusal(TransportCapabilities.FailedMessageReplay, "sqs:SendMessage", queue, ex); }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        failure = $"The copy of {id} was not accepted ({ex.GetType().Name}: {ex.Message}); the parked message stays and the replay stopped.";
+                        Audit($"replay stopped {queue} {id}: {failure}");
+                        held.Add(m);
+                        continue;
+                    }
+                    try { await _sqs.DeleteMessageAsync(parkingUrl, m.ReceiptHandle, CancellationToken.None); }
+                    catch (Exception ex)
+                    {
+                        // The copy is in the queue but the parked message could not be deleted: it reappears and a second run replays it again (a duplicate, which the inbox suppresses).
+                        failure = $"The copy of {id} was accepted but the parked message could not be removed ({ex.GetType().Name}); running the replay again replays it again.";
+                        Audit($"replay stopped {queue} {id}: {failure}");
+                        replayed.Add(id);
+                        held.Add(m);
+                        continue;
+                    }
+                    replayed.Add(id);
+                    Audit($"replayed {queue} {id}");
+                    if (options.MinInterval > TimeSpan.Zero) await Task.Delay(options.MinInterval, ct);
+                }
+                idle = fresh == 0 ? idle + 1 : 0;
+            }
+        }
+        catch (Exception ex) when (replayed.Count > 0 && !options.DryRun)
+        {
+            // Some messages are already gone from the parking queue: the caller must learn which, so this is a report, not an exception.
+            failure = $"The replay stopped after {replayed.Count} message(s): {ex.GetType().Name}: {ex.Message}";
+            Audit($"replay stopped {queue}: {failure}");
+        }
+        finally { await ReleaseAsync(parkingUrl, held); }
+        if (wanted is null && replayed.Count >= limit && failure is null) incomplete = true;   // the limit stopped the run: more may remain
+        return new ReplayReport(replayed, unreplayable, incomplete, failure, options.DryRun);
+    }
+
+    private static Dictionary<string, string>? ReadHeaders(Message m)
+    {
+        if (m.MessageAttributes is null || !m.MessageAttributes.TryGetValue(AwsSnsSqsTransport.HeadersAttribute, out var a) || a.StringValue is not { Length: > 0 } json) return null;
+        try { return JsonSerializer.Deserialize<Dictionary<string, string>>(json) is { } d ? new Dictionary<string, string>(d, StringComparer.OrdinalIgnoreCase) : null; }
+        catch (JsonException) { return null; }
+    }
+
+    /// <summary>The canonical identity, correlation, causation, trace and source are kept; retry and failure state go, so the replay gets a full set of attempts.</summary>
+    internal static Dictionary<string, string> ReplayHeaders(Dictionary<string, string> original, string replayedFrom)
+    {
+        var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (key, value) in original)
+            if (key is not (MessageHeaders.RetryCount or MessageHeaders.RetryReason or MessageHeaders.RetryTimestamp) && !key.StartsWith("x-error-", StringComparison.OrdinalIgnoreCase) && !key.StartsWith("x-invalid-", StringComparison.OrdinalIgnoreCase))
+                headers[key] = value;
+        var earlier = original.TryGetValue(MessageHeaders.ReplayCount, out var n) && int.TryParse(n, out var c) ? c : 0;
+        headers[MessageHeaders.ReplayCount] = (earlier + 1).ToString(System.Globalization.CultureInfo.InvariantCulture);
+        headers[MessageHeaders.ReplayedAt] = DateTimeOffset.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", System.Globalization.CultureInfo.InvariantCulture);
+        headers[MessageHeaders.ReplayedFrom] = replayedFrom;
+        return headers;
+    }
+
+    /// <summary>An audit sink that throws must not lose a replay that already happened.</summary>
+    private void Audit(string line) { try { _audit(line); } catch (Exception) { /* the report still lists the message */ } }
 
     private async Task<string> ParkingUrlAsync(string queue, TransportCapabilities capability, CancellationToken ct)
     {
@@ -214,8 +354,26 @@ public sealed class AwsFailedMessageAdmin : IDisposable
     private static UnsupportedTransportCapabilityException Refusal(TransportCapabilities capability, string permission, string queue, Exception inner) =>
         new(Provider, capability, $"Not allowed to use '{queue}': the principal needs {permission} on it ({inner.GetType().Name}).");
 
+    private static TransportResourceMissingException MissingSource(string queue, Exception inner) =>
+        new(queue, $"The SQS source queue '{queue}' does not exist, so there is nowhere to replay to; the parked messages are untouched. {inner.Message}", inner);
+
     private static TransportResourceMissingException Missing(string queue, Exception inner) =>
         new(queue, $"The SQS parking queue '{queue}' does not exist, so it has no failed messages to show. {inner.Message}", inner);
 
     public void Dispose() => _sqs.Dispose();
 }
+
+/// <summary>What a replay run does.</summary>
+/// <param name="MessageIds">Replay only these PolyTransit message ids; empty means any parked messages.</param>
+/// <param name="Limit">The most messages one run replays (1 to 1000); ignored when <paramref name="MessageIds"/> names the messages.</param>
+/// <param name="DryRun">List what would be replayed; nothing is sent or deleted. SQS has no peek, so the messages are received and released, which raises their receive count.</param>
+/// <param name="MinInterval">Pause after each replayed message, to bound the rate (default none).</param>
+public sealed record ReplayOptions(IReadOnlyCollection<string>? MessageIds = null, int Limit = 10, bool DryRun = false, TimeSpan MinInterval = default);
+
+/// <summary>The outcome of a replay run. <see cref="Failure"/> is set when the run stopped early; callers should treat that as a failed run.</summary>
+/// <param name="MessageIds">PolyTransit ids replayed (or, in a dry run, that would be).</param>
+/// <param name="Unreplayable">Ids left in the parking queue because they carry no readable <c>polytransit-headers</c> (an <c>unrecognized</c> message): replaying them would only park them again.</param>
+/// <param name="Incomplete">More messages may remain than this run was allowed to take.</param>
+/// <param name="Failure">Why the run stopped, or null.</param>
+/// <param name="DryRun">Nothing was sent or deleted.</param>
+public sealed record ReplayReport(IReadOnlyList<string> MessageIds, IReadOnlyList<string> Unreplayable, bool Incomplete, string? Failure, bool DryRun);

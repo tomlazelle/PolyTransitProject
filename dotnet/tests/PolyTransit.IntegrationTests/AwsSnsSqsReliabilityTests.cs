@@ -370,4 +370,80 @@ public sealed class AwsSnsSqsReliabilityTests(LocalStackFixture localStack)
         await Assert.ThrowsAsync<TransportResourceMissingException>(() => admin.CountCommandsAsync(Unique("noendpoint"), Unique("aws.nothing")));
         await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => admin.InspectEventsAsync("a", "b", limit: 0));
     }
+
+    [Fact]
+    public async Task The_admin_library_replays_selected_failed_messages_dry_run_changes_nothing_and_two_operators_never_replay_the_same_message_twice()
+    {
+        var contract = Unique("aws.adminreplay"); var app = Unique("replayapp");
+        var recorder = new Recorder();
+        var failing = true;
+        var handler = new ScriptedHandler(recorder, (_, _, _) => Task.FromResult(failing ? InboundResult.Faulted("dependency was down") : InboundResult.Ack));
+        var ids = Enumerable.Range(0, 4).Select(_ => Guid.NewGuid()).ToArray();
+        await WithAsync(Transport(app), contract, handler, async publisher =>
+        {
+            foreach (var id in ids) await publisher.PublishAsync(Rich(contract, id), CancellationToken.None);
+            using var admin0 = new AwsFailedMessageAdmin(localStack.Options());
+            var deadline = DateTime.UtcNow + Wait;
+            while ((await admin0.CountEventsAsync(contract, app)).Count < ids.Length && DateTime.UtcNow < deadline) await Task.Delay(1000);
+            Assert.Equal(ids.Length, (await admin0.InspectEventsAsync(contract, app, limit: 10)).Count);
+            var before = recorder.Count;
+            failing = false;
+            var audit = new System.Collections.Concurrent.ConcurrentQueue<string>();
+            using var admin = new AwsFailedMessageAdmin(localStack.Options(), audit.Enqueue);
+
+            var dry = await admin.ReplayEventsAsync(contract, app, new ReplayOptions(Limit: 10, DryRun: true));
+            Assert.True(dry.DryRun);
+            Assert.Equal(ids.Length, dry.MessageIds.Count);
+            Assert.Equal(ids.Length, (await admin0.InspectEventsAsync(contract, app, limit: 10)).Count);   // nothing sent, nothing deleted
+            Assert.Equal(before, recorder.Count);
+
+            var one = await admin.ReplayEventsAsync(contract, app, new ReplayOptions([ids[0].ToString()]));
+            Assert.Equal([ids[0].ToString()], one.MessageIds);
+            Assert.Null(one.Failure);
+            Assert.True(await recorder.WaitForAsync(r => r.Ids.Contains(ids[0].ToString()) && r.Count > before, Wait), "the replay is delivered");
+            Assert.Equal("1", recorder.Messages.Last().Headers[MessageHeaders.ReplayCount]);
+            Assert.DoesNotContain(recorder.Messages.Last().Headers.Keys, k => k.StartsWith("x-error-", StringComparison.OrdinalIgnoreCase));
+            Assert.Equal(ids.Length - 1, (await admin0.InspectEventsAsync(contract, app, limit: 10)).Count);
+            Assert.Contains(audit, line => line.Contains(ids[0].ToString()) && line.StartsWith("replayed "));
+
+            using var other = new AwsFailedMessageAdmin(localStack.Options());
+            var both = await Task.WhenAll(admin.ReplayEventsAsync(contract, app, new ReplayOptions(Limit: 10)), other.ReplayEventsAsync(contract, app, new ReplayOptions(Limit: 10)));
+            var all = both.SelectMany(r => r.MessageIds).ToList();
+            Assert.Equal(ids.Length - 1, all.Count);                                       // each remaining message exactly once between them
+            Assert.Equal(all.Count, all.Distinct().Count());
+            Assert.Empty(await admin0.InspectEventsAsync(contract, app, limit: 10));
+        });
+    }
+
+    [Fact]
+    public async Task Messages_that_are_not_polytransit_messages_stay_parked_and_a_gone_destination_is_reported_by_name()
+    {
+        var contract = Unique("aws.adminmissing"); var app = Unique("missingapp");
+        var id = Guid.NewGuid();
+        var queue = AwsSnsSqsNames.QueueFor("pt-", app, contract);
+        var handler = new ScriptedHandler(new Recorder(), (_, _, _) => Task.FromResult(InboundResult.Faulted("down")));
+        await WithAsync(Transport(app), contract, handler, async publisher =>
+        {
+            await publisher.PublishAsync(Event(contract, id), CancellationToken.None);
+            Assert.NotNull(await UntilParkedAsync(queue, Wait));
+            using var sqs = localStack.Sqs();
+            var parkingUrl = (await sqs.GetQueueUrlAsync(AwsSnsSqsNames.ParkingQueueFor(queue))).QueueUrl;
+            await sqs.SendMessageAsync(new SendMessageRequest { QueueUrl = parkingUrl, MessageBody = "not ours" });   // no polytransit-headers
+            await sqs.SendMessageAsync(new SendMessageRequest { QueueUrl = parkingUrl, MessageBody = "foreign", MessageAttributes = new() { ["polytransit-headers"] = new MessageAttributeValue { DataType = "String", StringValue = "{\"x-foo\":\"1\"}" } } });   // headers but no x-message-id
+            using var admin = new AwsFailedMessageAdmin(localStack.Options());
+
+            var report = await admin.ReplayEventsAsync(contract, app, new ReplayOptions(Limit: 10, DryRun: true));
+            Assert.Equal([id.ToString()], report.MessageIds);
+            Assert.Equal(2, report.Unreplayable.Count);                                      // not PolyTransit messages: never replayed, they would only park again
+
+            var real = await admin.ReplayEventsAsync(contract, app, new ReplayOptions(Limit: 10));
+            Assert.Equal([id.ToString()], real.MessageIds);
+            Assert.Equal(2, real.Unreplayable.Count);
+            Assert.Equal(3, (await Task.Run(async () => { await Task.Delay(TimeSpan.FromSeconds(35)); return await admin.CountEventsAsync(contract, app); })).Count);   // the two foreign messages are still parked, plus the replayed one, which this always-failing handler parked again (and the run did not replay it a second time)
+
+            await sqs.DeleteQueueAsync((await sqs.GetQueueUrlAsync(queue)).QueueUrl);        // the destination is gone
+            var gone = await Assert.ThrowsAsync<TransportResourceMissingException>(() => admin.ReplayEventsAsync(contract, app));
+            Assert.Contains("source queue", gone.Message);
+        });
+    }
 }
