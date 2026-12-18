@@ -54,6 +54,10 @@ Design: `docs/failed-messages-design.md`. Code: `python/src/polytransit/failed_m
 - **Never invent data**: a field a broker does not give is `None`. Azure diagnostics are read from the .NET properties *and* from the Python description `key=value` pairs. SQS has no peek: inspect receives and releases, so `ApproximateReceiveCount` is a diagnostic, never `attempts`.
 - **Replay settles the original only after the copy was accepted**; AWS replays to the source queue, never the topic; a refused permission raises `UnsupportedTransportCapabilityError` naming the capability, bad credentials are not reported as a missing permission.
 
+## Failed messages in TypeScript (Azure Service Bus and AWS SNS/SQS)
+
+Code: `typescript/src/failed-messages.ts` (the neutral record, no cloud import), `azure-servicebus-admin.ts` and `aws-sns-sqs-admin.ts` (exported from the `polytransit/azure-servicebus` and `polytransit/aws-sns-sqs` entry points); tests: `typescript/test/azure-servicebus-admin.test.ts` (emulator topics `conf.az30`..; run on a fresh emulator) and `aws-sns-sqs-admin.test.ts`. The rules are the Python ones above, ported: same semantics as .NET, absent means `null`, replay settles only after the copy was accepted, never the SNS topic. The Azure admin opens a fresh `ServiceBusClient` per operation because the SDK remembers the last peeked sequence number per entity on a client.
+
 ## AWS SNS/SQS in Python (events and commands)
 
 Guide: `docs/aws-sns-sqs-python.md`. Code: `python/src/polytransit/aws_sns_sqs.py` (optional extra `polytransit[aws]`); tests: `python/tests/test_aws_sns_sqs.py` (LocalStack 4.4, `POLYTRANSIT_AWS_ENDPOINT_URL`).

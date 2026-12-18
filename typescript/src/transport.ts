@@ -23,6 +23,9 @@ export const TransportCapabilities = {
   PreprovisionedResources: 1 << 7,      // can run against resources an administrator created
   DelayedDelivery: 1 << 8,              // native scheduled delivery (not used for retry delays)
   Notifications: 1 << 9,                // registry contract notifications
+  FailedMessageInspect: 1 << 10,        // list failed messages as normalized records without removing them (docs/failed-messages-design.md)
+  FailedMessageCount: 1 << 11,          // count failed messages per entity
+  FailedMessageReplay: 1 << 12,         // re-enqueue failed messages to their source and settle the originals after the copy is accepted
 } as const;
 export type TransportCapability = (typeof TransportCapabilities)[Exclude<keyof typeof TransportCapabilities, "None">];
 

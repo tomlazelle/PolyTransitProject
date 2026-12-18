@@ -135,7 +135,7 @@ public sealed class AwsFailedMessageAdmin : IDisposable
                     if (!seen.Add(m.MessageId)) { held.Add(m); continue; }
                     fresh++;
                     if (m.Attributes is not null && m.Attributes.TryGetValue("SentTimestamp", out var sent) && long.TryParse(sent, out var ms) && DateTimeOffset.FromUnixTimeMilliseconds(ms) > startedAt) { held.Add(m); continue; }
-                    if (options.MinInterval > TimeSpan.Zero) { try { await _sqs.ChangeMessageVisibilityAsync(parkingUrl, m.ReceiptHandle, (int)HoldFor.TotalSeconds, CancellationToken.None); } catch (Exception) { /* the hold is renewed per message so a long pause cannot expose the rest of the batch */ } }
+                    if (options.MinInterval > TimeSpan.Zero) await RenewAsync(parkingUrl, [m, .. unhandled]);   // the hold of this message and of the rest of the batch is renewed, so a long pause cannot expose them
                     var headers = ReadHeaders(m);
                     var id = headers?.GetValueOrDefault(MessageHeaders.MessageId) ?? m.MessageId;
                     if (failure is not null || replayed.Count >= limit) { held.Add(m); if (wanted is null) incomplete = true; continue; }
@@ -275,6 +275,23 @@ public sealed class AwsFailedMessageAdmin : IDisposable
         }
         finally { await ReleaseAsync(url, held); }
         return result;
+    }
+
+    /// <summary>Extends the hold of the given messages by another 30 seconds. A failure is harmless: a message whose hold lapsed fails its own send or delete and the run reports it.</summary>
+    private async Task RenewAsync(string url, List<Message> held)
+    {
+        foreach (var chunk in held.Chunk(10))
+        {
+            try
+            {
+                await _sqs.ChangeMessageVisibilityBatchAsync(new ChangeMessageVisibilityBatchRequest
+                {
+                    QueueUrl = url,
+                    Entries = chunk.Select((m, i) => new ChangeMessageVisibilityBatchRequestEntry { Id = i.ToString(System.Globalization.CultureInfo.InvariantCulture), ReceiptHandle = m.ReceiptHandle, VisibilityTimeout = (int)HoldFor.TotalSeconds }).ToList(),
+                }, CancellationToken.None);
+            }
+            catch (Exception) { /* see above */ }
+        }
     }
 
     /// <summary>Makes every message visible again at once. A failure here, or an entry the batch reports as failed because its hold already expired, is harmless: the visibility timeout frees the message within 30 seconds.</summary>

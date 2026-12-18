@@ -8,7 +8,7 @@
         "docs/failed-messages.md"
       ],
       "tests": [],
-      "note": "Go has an Azure Service Bus adapter for events, commands and the outbox (PT-936, PT-937, PT-938, its own module) and an AWS SNS/SQS adapter for events, commands and the outbox (PT-946, PT-947, PT-948, its own module), TypeScript has an Azure Service Bus adapter for events, commands and the outbox, and an AWS SNS/SQS adapter for events, commands and the outbox, and Python's AWS adapter carries events and commands with the outbox. Protocol interoperability and a pluggable transport interface do not provide native cloud SDK parity. A real Azure Service Bus namespace (run 49862018507) and a real AWS account (run 49904207601) passed the live smoke tests for all four SDKs on 2026-12-16 (events and commands, plus the outbox message-id identity in .NET); a second run on both clouds (49916154018) also covered retry, poison/redrive, inbox duplicates and outbox redelivery for all four SDKs. The standalone .NET outbox worker against the Go adapters' rows has no real-cloud run. Failed-message inspect, count and replay exist on the clouds for .NET and Python only (python-cloud-admin); TypeScript and Go have none yet."
+      "note": "Go has an Azure Service Bus adapter for events, commands and the outbox (PT-936, PT-937, PT-938, its own module) and an AWS SNS/SQS adapter for events, commands and the outbox (PT-946, PT-947, PT-948, its own module), TypeScript has an Azure Service Bus adapter for events, commands and the outbox, and an AWS SNS/SQS adapter for events, commands and the outbox, and Python's AWS adapter carries events and commands with the outbox. Protocol interoperability and a pluggable transport interface do not provide native cloud SDK parity. A real Azure Service Bus namespace (run 49862018507) and a real AWS account (run 49904207601) passed the live smoke tests for all four SDKs on 2026-12-16 (events and commands, plus the outbox message-id identity in .NET); a second run on both clouds (49916154018) also covered retry, poison/redrive, inbox duplicates and outbox redelivery for all four SDKs. The standalone .NET outbox worker against the Go adapters' rows has no real-cloud run. Failed-message inspect, count and replay exist on the clouds for .NET, Python and TypeScript (python-cloud-admin, typescript-cloud-admin); Go has none yet."
     },
     "net-cloud-limits": {
       "sources": [
@@ -578,6 +578,18 @@
         "python/tests/test_aws_sns_sqs_admin.py"
       ],
       "note": "Library API only (inspect, count, replay as AzureFailedMessageAdmin and AwsFailedMessageAdmin; no CLI, and purge is reserved and not offered), with the same record, flags, audit lines and refusals as the .NET library: proved on the Service Bus emulator and LocalStack plus fake-client tests of a refused permission and an interrupted replay, not on a real account yet (#295). Azure inspects by peek; SQS has no peek, so inspect receives and releases and counts are approximate."
+    },
+    "typescript-cloud-admin": {
+      "sources": [
+        "typescript/src/failed-messages.ts",
+        "typescript/src/azure-servicebus-admin.ts",
+        "typescript/src/aws-sns-sqs-admin.ts"
+      ],
+      "tests": [
+        "typescript/test/azure-servicebus-admin.test.ts",
+        "typescript/test/aws-sns-sqs-admin.test.ts"
+      ],
+      "note": "Library API only (inspect, count, replay as AzureFailedMessageAdmin and AwsFailedMessageAdmin; no CLI, and purge is reserved and not offered), with the same record, flags, audit lines and refusals as the .NET and Python libraries: proved on the Service Bus emulator and LocalStack plus fake-client tests of a refused permission and an interrupted replay, not on a real account yet (#295). Azure inspects by peek; SQS has no peek, so inspect receives and releases and counts are approximate."
     }
   },
   "rows": [
@@ -1341,9 +1353,9 @@
           ]
         },
         "admin": {
-          "implementation": "unsupported",
+          "implementation": "native",
           "evidence": [
-            "cloud-gaps"
+            "typescript-cloud-admin"
           ]
         },
         "generation": {
@@ -1450,9 +1462,9 @@
           ]
         },
         "admin": {
-          "implementation": "unsupported",
+          "implementation": "native",
           "evidence": [
-            "cloud-gaps"
+            "typescript-cloud-admin"
           ]
         },
         "generation": {

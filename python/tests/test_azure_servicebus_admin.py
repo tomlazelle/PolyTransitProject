@@ -207,6 +207,38 @@ async def test_a_permission_refused_midway_reports_who_got_through_and_releases_
     assert lines[-1].startswith("replay stopped orders.placed/Subscriptions/azapp1:")
 
 
+async def test_a_dry_run_reaches_as_far_as_a_real_run_would_and_reports_incomplete_by_the_same_rule():
+    def many(n):
+        return [_parked(f"m-{i + 1}", seq=i + 1) for i in range(n)]
+
+    boundary = await _admin(FakeLink(many(300))).replay_events("orders.placed", APP, ReplayOptions(limit=250, dry_run=True))
+    assert len(boundary.message_ids) == 250 and boundary.incomplete                       # the limit stopped it on a page boundary: more remain
+    far = await _admin(FakeLink(many(1200))).replay_events("orders.placed", APP, ReplayOptions(message_ids=["m-1100"], dry_run=True))
+    assert far.message_ids == [] and far.incomplete                                       # beyond the 1000-message reach of a real run
+
+
+async def test_a_wrong_or_expired_credential_surfaces_as_itself_not_as_a_missing_role():
+    from azure.core.exceptions import ClientAuthenticationError
+
+    link = FakeLink(_three(), refuse=ClientAuthenticationError("the token is expired"))
+    with pytest.raises(ClientAuthenticationError):
+        await _admin(link).inspect_events("orders.placed", APP)
+
+
+async def test_the_destination_missing_is_said_so_not_that_nothing_is_parked():
+    link = FakeLink(_three(), fail_send_at=0)
+    link.fail_send_error = sb.MessagingEntityNotFoundError(message="gone")
+    original = link.send_messages
+
+    async def gone(message):
+        raise sb.MessagingEntityNotFoundError(message="gone")
+
+    link.send_messages = gone
+    with pytest.raises(TransportResourceMissingError, match="nowhere to replay to"):
+        await _admin(link).replay_commands("billing", "orders.charge")
+    assert len(link.abandoned) == 3                                                       # nothing stays locked
+
+
 async def test_a_dry_run_peeks_and_changes_nothing():
     link = FakeLink(_three())
     report = await _admin(link).replay_events("orders.placed", APP, ReplayOptions(dry_run=True))

@@ -184,6 +184,7 @@ export class AzureServiceBusTransport implements MessageTransport, ConsumerTrans
     if (!Number.isInteger(o.maxRetries) || o.maxRetries < 0) throw new RangeError("maxRetries must not be negative.");
     this.log = options.logger ?? silent;
     this.capabilities = TransportCapabilities.Events | TransportCapabilities.Consuming | TransportCapabilities.Commands | TransportCapabilities.EventRouteProvisioning | TransportCapabilities.PreprovisionedResources
+      | TransportCapabilities.FailedMessageInspect | TransportCapabilities.FailedMessageCount | TransportCapabilities.FailedMessageReplay
       | (o.useManagementApi ? TransportCapabilities.CreatesResources : 0);
   }
 
@@ -583,3 +584,5 @@ export class AzureServiceBusTransport implements MessageTransport, ConsumerTrans
   }
 }
 
+
+export { AzureFailedMessageAdmin, type DeadLetterSource, type InspectOptions, type ReplayOptions, type ReplayReport } from "./azure-servicebus-admin.js";

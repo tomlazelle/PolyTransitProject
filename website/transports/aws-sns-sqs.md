@@ -168,7 +168,7 @@ See [Commands](/guide/commands) for the API.
 ## Limits
 
 ::: warning Support
-Request and response, registry notifications, native scheduling and FIFO topics and queues are not supported in any SDK; they fail with an unsupported-capability error. A topic with no subscription accepts and drops a message (no unroutable detection). The `polytransit-admin` tool reads RabbitMQ only; in .NET and Python the `AwsFailedMessageAdmin` library inspects, counts and replays parked messages (`docs/feature-matrix.json`).
+Request and response, registry notifications, native scheduling and FIFO topics and queues are not supported in any SDK; they fail with an unsupported-capability error. A topic with no subscription accepts and drops a message (no unroutable detection). The `polytransit-admin` tool reads RabbitMQ only; in .NET, Python and TypeScript the `AwsFailedMessageAdmin` library inspects, counts and replays parked messages (`docs/feature-matrix.json`).
 :::
 
 - Delivery is at-least-once, and SQS Standard can occasionally deliver a message twice. Use the [inbox](/guide/idempotency).

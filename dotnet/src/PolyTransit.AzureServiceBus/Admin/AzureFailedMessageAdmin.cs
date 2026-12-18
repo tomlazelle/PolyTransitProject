@@ -93,9 +93,9 @@ public sealed class AzureFailedMessageAdmin : IAsyncDisposable
                 return new FailedMessageCount(source == FailedMessageSource.DeadLetter ? props.DeadLetterMessageCount : props.TransferDeadLetterMessageCount, true, "management-api");
             }
             catch (Exception ex) when (IsRefused(ex)) { throw Refusal(TransportCapabilities.FailedMessageCount, "Counting with the management API needs Manage rights on the namespace; set UseManagementApi = false to count by peeking.", ex); }
-            catch (ServiceBusException ex) when (ex.Reason == ServiceBusFailureReason.MessagingEntityNotFound) { throw Missing(ex, topic + "/" + subscription); }
+            catch (ServiceBusException ex) when (ex.Reason == ServiceBusFailureReason.MessagingEntityNotFound) { throw Missing(ex, $"{topic}/Subscriptions/{subscription}"); }
         }
-        return await CountByPeekAsync(client => client.CreateReceiver(topic, subscription, ReceiverOptions(source)), topic + "/" + subscription, cancellationToken);
+        return await CountByPeekAsync(client => client.CreateReceiver(topic, subscription, ReceiverOptions(source)), $"{topic}/Subscriptions/{subscription}", cancellationToken);
     }
 
     /// <summary>How many failed messages the command queue of <paramref name="endpoint"/> for <paramref name="contract"/> holds.</summary>
@@ -145,12 +145,15 @@ public sealed class AzureFailedMessageAdmin : IAsyncDisposable
         {
             if (options.DryRun)
             {
-                // Peek: a dry run takes no lock and changes no delivery count.
+                // Peek: a dry run takes no lock and changes no delivery count. It reaches as far as a real run would (the scan cap) and reports Incomplete by the same rule.
                 long from = 0;
+                var peekedCount = 0;
                 while (replayed.Count < limit)
                 {
-                    var peeked = await receiver.PeekMessagesAsync(Math.Min(Page, MaxLimit), from, ct);
+                    if (peekedCount >= MaxLimit) { incomplete = true; break; }
+                    var peeked = await receiver.PeekMessagesAsync(Math.Min(Page, MaxLimit - peekedCount), from, ct);
                     if (peeked.Count == 0) break;
+                    peekedCount += peeked.Count;
                     foreach (var m in peeked)
                     {
                         from = m.SequenceNumber + 1;
@@ -162,6 +165,7 @@ public sealed class AzureFailedMessageAdmin : IAsyncDisposable
                     }
                     if (incomplete) break;
                 }
+                if (wanted is null && replayed.Count >= limit) incomplete = true;   // the limit stopped the run: more may remain
                 return new ReplayReport(replayed, incomplete, null, true);
             }
 
@@ -189,7 +193,8 @@ public sealed class AzureFailedMessageAdmin : IAsyncDisposable
                         var id = IdOf(original);
                         if (failure is not null || replayed.Count >= limit || (wanted is not null && !wanted.Contains(id))) { held.Add(original); continue; }
                         try { await sender.SendMessageAsync(BuildCopy(original, targetApplication, entity), ct); }
-                        catch (Exception ex) when (IsRefused(ex) || ex is ServiceBusException { Reason: ServiceBusFailureReason.MessagingEntityNotFound }) { held.Add(original); throw; }
+                        catch (ServiceBusException ex) when (ex.Reason == ServiceBusFailureReason.MessagingEntityNotFound) { held.Add(original); throw MissingDestination(sendTo, ex); }
+                        catch (Exception ex) when (IsRefused(ex)) { held.Add(original); throw; }
                         catch (Exception ex) when (ex is not OperationCanceledException && !IsRefused(ex) && ex is not ServiceBusException { Reason: ServiceBusFailureReason.MessagingEntityNotFound })
                         {
                             failure = $"The copy of {id} was not accepted ({ex.GetType().Name}: {ex.Message}); the original stays in the dead-letter queue and the replay stopped.";
@@ -218,7 +223,7 @@ public sealed class AzureFailedMessageAdmin : IAsyncDisposable
                 foreach (var m in held.Concat(unhandled)) { try { await receiver.AbandonMessageAsync(m, cancellationToken: CancellationToken.None); } catch (Exception) { /* the lock expired or the link closed: the message is free again */ } }
             }
         }
-        catch (Exception ex) when ((IsRefused(ex) || ex is ServiceBusException { Reason: ServiceBusFailureReason.MessagingEntityNotFound }) && replayed.Count > 0 && !options.DryRun)
+        catch (Exception ex) when ((IsRefused(ex) || ex is TransportResourceMissingException || ex is ServiceBusException { Reason: ServiceBusFailureReason.MessagingEntityNotFound }) && replayed.Count > 0 && !options.DryRun)
         {
             // Some messages are already gone from the dead-letter queue: the caller must learn which, so this is a report, not an exception.
             failure = $"The replay stopped after {replayed.Count} message(s): {ex.GetType().Name}: {ex.Message}";
@@ -366,6 +371,9 @@ public sealed class AzureFailedMessageAdmin : IAsyncDisposable
 
     private static UnsupportedTransportCapabilityException Refusal(TransportCapabilities capability, string message, Exception inner) =>
         new(Provider, capability, message + " (" + inner.GetType().Name + ")");
+
+    private static TransportResourceMissingException MissingDestination(string destination, Exception inner) =>
+        new(destination, $"The Service Bus destination '{destination}' does not exist, so there is nowhere to replay to; the dead-lettered messages are untouched. {inner.Message}");
 
     private static TransportResourceMissingException Missing(Exception inner, string entity) =>
         new(entity, $"The Service Bus entity '{entity}' does not exist, so it has no failed messages to show. {inner.Message}");

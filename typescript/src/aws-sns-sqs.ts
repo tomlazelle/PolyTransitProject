@@ -79,6 +79,10 @@ export const commandQueueFor = (prefix: string, endpoint: string, contractName: 
 
 export const parkingQueueFor = (queue: string): string => queue + PARKING_SUFFIX;
 
+export const SUBSCRIPTION_DEAD_LETTER_SUFFIX = "__sdl";
+/** The queue SNS redrives to when it cannot deliver to `queue`'s subscription (`<queue>__sdl`). The .NET adapter creates it when `SubscriptionDeadLetterQueue` is on; this adapter never creates it, but the admin can read it (docs/aws-sns-sqs.md). */
+export const subscriptionDeadLetterQueueFor = (queue: string): string => queue + SUBSCRIPTION_DEAD_LETTER_SUFFIX;
+
 /** Counters the transport keeps (the .NET adapter's meter, as plain numbers): read `transport.stats`, or export them yourself. */
 export interface TransportStats {
   published: number;
@@ -191,7 +195,8 @@ export class AwsSnsSqsTransport implements MessageTransport, ConsumerTransport, 
     if (!(o.operationTimeoutMs > 0)) throw new RangeError("operationTimeoutMs must be positive.");
     if (!Number.isInteger(o.maxRetries) || o.maxRetries < 0) throw new RangeError("maxRetries must not be negative.");
     this.log = options.logger ?? silent;
-    this.capabilities = TransportCapabilities.Events | TransportCapabilities.Consuming | TransportCapabilities.Commands | TransportCapabilities.EventRouteProvisioning | TransportCapabilities.CreatesResources | TransportCapabilities.PreprovisionedResources;
+    this.capabilities = TransportCapabilities.Events | TransportCapabilities.Consuming | TransportCapabilities.Commands | TransportCapabilities.EventRouteProvisioning | TransportCapabilities.CreatesResources | TransportCapabilities.PreprovisionedResources
+      | TransportCapabilities.FailedMessageInspect | TransportCapabilities.FailedMessageCount | TransportCapabilities.FailedMessageReplay;
   }
 
   // -- lifecycle ------------------------------------------------------------------------------------------
@@ -776,3 +781,5 @@ export class AwsSnsSqsTransport implements MessageTransport, ConsumerTransport, 
     await this.delete(url, original);
   }
 }
+
+export { AwsFailedMessageAdmin, type InspectOptions, type ReplayOptions, type ReplayReport } from "./aws-sns-sqs-admin.js";

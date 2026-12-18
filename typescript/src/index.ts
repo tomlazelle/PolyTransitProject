@@ -3,6 +3,7 @@ export {
   isNotificationTransport, transportMessageId, type TransportCapability, type PublishOutcome, type MessageTransport, type ConsumerTransport, type RequestTransport,
   type NotificationTransport, type OutboundTransportMessage, type InboundTransportMessage, type InboundHandler, type ConsumerEndpoint, type ConsumeSettings, type PublishOptions,
 } from "./transport.js";
+export { type FailedMessageRecord, type FailedMessageCount, type FailureStage } from "./failed-messages.js";
 export { RabbitMqTransport, type RabbitMqTransportOptions } from "./rabbitmq.js";
 export { InMemoryTransport } from "./memory-transport.js";
 export { Messaging, type MessagingOptions, type Logger } from "./client.js";
