@@ -169,6 +169,7 @@ public sealed class AzureFailedMessageAdmin : IAsyncDisposable
             var scanned = 0;
             var seen = new HashSet<long>();
             var held = new List<ServiceBusReceivedMessage>();   // locked but not replayed: kept locked so the next receive moves on, released at the end
+            var unhandled = new List<ServiceBusReceivedMessage>();   // received in the current batch and not looked at yet: a refusal midway must not leave them locked
             try
             {
                 while (replayed.Count < limit && failure is null)
@@ -179,12 +180,16 @@ public sealed class AzureFailedMessageAdmin : IAsyncDisposable
                     if (batch.Count == 0) break;   // nothing more is available; messages locked by another operator are not returned, so they are skipped
                     scanned += batch.Count;
                     var repeated = false;
+                    unhandled.Clear();
+                    unhandled.AddRange(batch);
                     foreach (var original in batch)
                     {
+                        unhandled.Remove(original);
                         if (!seen.Add(original.SequenceNumber)) { repeated = true; held.Add(original); continue; }
                         var id = IdOf(original);
                         if (failure is not null || replayed.Count >= limit || (wanted is not null && !wanted.Contains(id))) { held.Add(original); continue; }
                         try { await sender.SendMessageAsync(BuildCopy(original, targetApplication, entity), ct); }
+                        catch (Exception ex) when (IsRefused(ex) || ex is ServiceBusException { Reason: ServiceBusFailureReason.MessagingEntityNotFound }) { held.Add(original); throw; }
                         catch (Exception ex) when (ex is not OperationCanceledException && !IsRefused(ex) && ex is not ServiceBusException { Reason: ServiceBusFailureReason.MessagingEntityNotFound })
                         {
                             failure = $"The copy of {id} was not accepted ({ex.GetType().Name}: {ex.Message}); the original stays in the dead-letter queue and the replay stopped.";
@@ -210,12 +215,19 @@ public sealed class AzureFailedMessageAdmin : IAsyncDisposable
             }
             finally
             {
-                foreach (var m in held) { try { await receiver.AbandonMessageAsync(m, cancellationToken: CancellationToken.None); } catch (Exception) { /* the lock expired or the link closed: the message is free again */ } }
+                foreach (var m in held.Concat(unhandled)) { try { await receiver.AbandonMessageAsync(m, cancellationToken: CancellationToken.None); } catch (Exception) { /* the lock expired or the link closed: the message is free again */ } }
             }
+        }
+        catch (Exception ex) when ((IsRefused(ex) || ex is ServiceBusException { Reason: ServiceBusFailureReason.MessagingEntityNotFound }) && replayed.Count > 0 && !options.DryRun)
+        {
+            // Some messages are already gone from the dead-letter queue: the caller must learn which, so this is a report, not an exception.
+            failure = $"The replay stopped after {replayed.Count} message(s): {ex.GetType().Name}: {ex.Message}";
+            Audit($"replay stopped {entity}: {failure}");
+            return new ReplayReport(replayed, false, failure, false);
         }
         catch (Exception ex) when (IsRefused(ex)) { throw Refusal(TransportCapabilities.FailedMessageReplay, "Replaying needs receive rights on the dead-letter queue and send rights on the destination (the Azure Service Bus Data Receiver and Data Sender roles).", ex); }
         catch (ServiceBusException ex) when (ex.Reason == ServiceBusFailureReason.MessagingEntityNotFound) { throw Missing(ex, entity); }
-        if (replayed.Count >= limit && failure is null) incomplete = true;   // the limit stopped the run: more may remain
+        if (wanted is null && replayed.Count >= limit && failure is null) incomplete = true;   // the limit stopped the run: more may remain (naming ids is complete when they were handled)
         return new ReplayReport(replayed, incomplete, failure, false);
     }
 

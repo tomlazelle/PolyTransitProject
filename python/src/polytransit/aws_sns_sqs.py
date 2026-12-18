@@ -54,6 +54,7 @@ PROVIDER = "aws-sns-sqs"
 MAX_TOPIC_LENGTH = 256
 MAX_QUEUE_LENGTH = 80
 PARKING_SUFFIX = "__dlq"
+SUBSCRIPTION_DEAD_LETTER_SUFFIX = "__sdl"
 COMMAND_SUFFIX = "__cmd"
 SEPARATOR = "__"
 HEADERS_ATTRIBUTE = "polytransit-headers"
@@ -110,6 +111,12 @@ def command_queue_for(prefix: str, endpoint: str, contract_name: str) -> str:
 
 def parking_queue_for(queue: str) -> str:
     return queue + PARKING_SUFFIX
+
+
+def subscription_dead_letter_queue_for(queue: str) -> str:
+    """The queue SNS redrives to when it cannot deliver to ``queue``'s subscription (``<queue>__sdl``). The .NET adapter creates it when ``SubscriptionDeadLetterQueue`` is on; this
+    adapter never creates it, but the admin can read it (docs/aws-sns-sqs.md)."""
+    return queue + SUBSCRIPTION_DEAD_LETTER_SUFFIX
 
 
 @dataclass
@@ -227,7 +234,8 @@ class AwsSnsSqsTransport(MessageTransport):
         self.application_name = application_name
         self._options = options
         self.capabilities = (TransportCapabilities.EVENTS | TransportCapabilities.CONSUMING | TransportCapabilities.COMMANDS | TransportCapabilities.EVENT_ROUTE_PROVISIONING
-                             | TransportCapabilities.CREATES_RESOURCES | TransportCapabilities.PREPROVISIONED_RESOURCES)
+                             | TransportCapabilities.CREATES_RESOURCES | TransportCapabilities.PREPROVISIONED_RESOURCES | TransportCapabilities.FAILED_MESSAGE_INSPECT
+                             | TransportCapabilities.FAILED_MESSAGE_COUNT | TransportCapabilities.FAILED_MESSAGE_REPLAY)
         self._publishes: list[ContractIdentity] = []
         self._stack: AsyncExitStack | None = None
         self._sns: Any = None

@@ -8,7 +8,7 @@
         "docs/failed-messages.md"
       ],
       "tests": [],
-      "note": "Go has an Azure Service Bus adapter for events, commands and the outbox (PT-936, PT-937, PT-938, its own module) and an AWS SNS/SQS adapter for events, commands and the outbox (PT-946, PT-947, PT-948, its own module), TypeScript has an Azure Service Bus adapter for events, commands and the outbox, and an AWS SNS/SQS adapter for events, commands and the outbox, and Python's AWS adapter carries events and commands with the outbox. Protocol interoperability and a pluggable transport interface do not provide native cloud SDK parity. A real Azure Service Bus namespace (run 49862018507) and a real AWS account (run 49904207601) passed the live smoke tests for all four SDKs on 2026-12-16 (events and commands, plus the outbox message-id identity in .NET); a second run on both clouds (49916154018) also covered retry, poison/redrive, inbox duplicates and outbox redelivery for all four SDKs. The standalone .NET outbox worker against the Go adapters' rows has no real-cloud run."
+      "note": "Go has an Azure Service Bus adapter for events, commands and the outbox (PT-936, PT-937, PT-938, its own module) and an AWS SNS/SQS adapter for events, commands and the outbox (PT-946, PT-947, PT-948, its own module), TypeScript has an Azure Service Bus adapter for events, commands and the outbox, and an AWS SNS/SQS adapter for events, commands and the outbox, and Python's AWS adapter carries events and commands with the outbox. Protocol interoperability and a pluggable transport interface do not provide native cloud SDK parity. A real Azure Service Bus namespace (run 49862018507) and a real AWS account (run 49904207601) passed the live smoke tests for all four SDKs on 2026-12-16 (events and commands, plus the outbox message-id identity in .NET); a second run on both clouds (49916154018) also covered retry, poison/redrive, inbox duplicates and outbox redelivery for all four SDKs. The standalone .NET outbox worker against the Go adapters' rows has no real-cloud run. Failed-message inspect, count and replay exist on the clouds for .NET and Python only (python-cloud-admin); TypeScript and Go have none yet."
     },
     "net-cloud-limits": {
       "sources": [
@@ -18,7 +18,7 @@
       "tests": [
         "dotnet/tests/PolyTransit.Client.Tests/TransportCapabilityTests.cs"
       ],
-      "note": "Cloud adapters do not implement request/reply or registry notification listeners. SDK admin tooling is RabbitMQ-only; cloud operator replay recipes are not an SDK admin API."
+      "note": "Cloud adapters do not implement request/reply or registry notification listeners. Failed-message inspection, counting and replay on the clouds are a library API (net-cloud-admin), not a CLI."
     },
     "python-outbox": {
       "sources": [
@@ -553,6 +553,31 @@
         "go/awssnssqs/validation_test.go"
       ],
       "note": "The shared Go pipeline validates before sending and on receipt for any transport; the SNS/SQS tests prove a refused publish and a parked invalid delivery."
+    },
+    "net-cloud-admin": {
+      "sources": [
+        "dotnet/src/PolyTransit.AzureServiceBus/Admin/AzureFailedMessageAdmin.cs",
+        "dotnet/src/PolyTransit.AwsSnsSqs/Admin/AwsFailedMessageAdmin.cs"
+      ],
+      "tests": [
+        "dotnet/tests/PolyTransit.IntegrationTests/AzureServiceBusReliabilityTests.cs",
+        "dotnet/tests/PolyTransit.IntegrationTests/AwsSnsSqsReliabilityTests.cs",
+        "dotnet/tests/PolyTransit.AzureServiceBus.Tests/AzureFailedMessageAdminTests.cs",
+        "dotnet/tests/PolyTransit.AwsSnsSqs.Tests/AwsSnsSqsUnitTests.cs"
+      ],
+      "note": "Library API only (inspect, count, replay as AzureFailedMessageAdmin and AwsFailedMessageAdmin; no CLI, and purge is reserved and not offered): the capability model of docs/failed-messages-design.md, proved on the Service Bus emulator and LocalStack, not on a real account yet (#295). Azure inspects by peek; SQS has no peek, so inspect receives and releases and counts are approximate."
+    },
+    "python-cloud-admin": {
+      "sources": [
+        "python/src/polytransit/failed_messages.py",
+        "python/src/polytransit/azure_servicebus_admin.py",
+        "python/src/polytransit/aws_sns_sqs_admin.py"
+      ],
+      "tests": [
+        "python/tests/test_azure_servicebus_admin.py",
+        "python/tests/test_aws_sns_sqs_admin.py"
+      ],
+      "note": "Library API only (inspect, count, replay as AzureFailedMessageAdmin and AwsFailedMessageAdmin; no CLI, and purge is reserved and not offered), with the same record, flags, audit lines and refusals as the .NET library: proved on the Service Bus emulator and LocalStack plus fake-client tests of a refused permission and an interrupted replay, not on a real account yet (#295). Azure inspects by peek; SQS has no peek, so inspect receives and releases and counts are approximate."
     }
   },
   "rows": [
@@ -728,9 +753,9 @@
           ]
         },
         "admin": {
-          "implementation": "unsupported",
+          "implementation": "native",
           "evidence": [
-            "net-cloud-limits"
+            "net-cloud-admin"
           ]
         },
         "generation": {
@@ -837,9 +862,9 @@
           ]
         },
         "admin": {
-          "implementation": "unsupported",
+          "implementation": "native",
           "evidence": [
-            "net-cloud-limits"
+            "net-cloud-admin"
           ]
         },
         "generation": {
@@ -1022,9 +1047,9 @@
           ]
         },
         "admin": {
-          "implementation": "unsupported",
+          "implementation": "native",
           "evidence": [
-            "cloud-gaps"
+            "python-cloud-admin"
           ]
         },
         "generation": {
@@ -1131,9 +1156,9 @@
           ]
         },
         "admin": {
-          "implementation": "unsupported",
+          "implementation": "native",
           "evidence": [
-            "cloud-gaps"
+            "python-cloud-admin"
           ]
         },
         "generation": {

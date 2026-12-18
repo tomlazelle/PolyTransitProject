@@ -206,7 +206,8 @@ class AzureServiceBusTransport(MessageTransport):
         self.application_name = application_name
         self._options = options
         self.capabilities = (TransportCapabilities.EVENTS | TransportCapabilities.CONSUMING | TransportCapabilities.COMMANDS | TransportCapabilities.EVENT_ROUTE_PROVISIONING
-                             | TransportCapabilities.PREPROVISIONED_RESOURCES
+                             | TransportCapabilities.PREPROVISIONED_RESOURCES | TransportCapabilities.FAILED_MESSAGE_INSPECT | TransportCapabilities.FAILED_MESSAGE_COUNT
+                             | TransportCapabilities.FAILED_MESSAGE_REPLAY
                              | (TransportCapabilities.CREATES_RESOURCES if options.use_management_api else TransportCapabilities.NONE))
         self._publishes: list[ContractIdentity] = []
         self._client: ServiceBusClient | None = None

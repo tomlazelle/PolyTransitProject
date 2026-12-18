@@ -105,6 +105,7 @@ public sealed class AwsFailedMessageAdmin : IDisposable
         var incomplete = false;
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var held = new List<Message>();   // received but not deleted (not selected, dry run, unreplayable, failed): released at the end
+        var unhandled = new List<Message>();   // received in the current batch and not looked at yet: a refusal midway must not leave them hidden for the whole hold
         var scanned = 0;
         var startedAt = DateTimeOffset.UtcNow;   // a message that fails again and is parked after the run began is not this run's to replay (it would loop)
         try
@@ -125,8 +126,11 @@ public sealed class AwsFailedMessageAdmin : IDisposable
                 catch (QueueDoesNotExistException ex) { throw Missing(parking, ex); }
                 catch (AmazonServiceException ex) when (IsDenied(ex)) { throw Refusal(TransportCapabilities.FailedMessageReplay, "sqs:ReceiveMessage", parking, ex); }
                 var fresh = 0;
-                foreach (var m in response.Messages ?? [])
+                unhandled.Clear();
+                unhandled.AddRange(response.Messages ?? []);
+                foreach (var m in unhandled.ToList())
                 {
+                    unhandled.Remove(m);
                     scanned++;
                     if (!seen.Add(m.MessageId)) { held.Add(m); continue; }
                     fresh++;
@@ -179,7 +183,7 @@ public sealed class AwsFailedMessageAdmin : IDisposable
             failure = $"The replay stopped after {replayed.Count} message(s): {ex.GetType().Name}: {ex.Message}";
             Audit($"replay stopped {queue}: {failure}");
         }
-        finally { await ReleaseAsync(parkingUrl, held); }
+        finally { await ReleaseAsync(parkingUrl, [.. held, .. unhandled]); }
         if (wanted is null && replayed.Count >= limit && failure is null) incomplete = true;   // the limit stopped the run: more may remain
         return new ReplayReport(replayed, unreplayable, incomplete, failure, options.DryRun);
     }

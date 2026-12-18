@@ -25,7 +25,7 @@ Source and test links show implementation and coverage, **not execution results*
 | scheduling | native ([net-scheduling](#evidence-net-scheduling)) | native ([net-scheduling](#evidence-net-scheduling)) | native ([net-scheduling](#evidence-net-scheduling)) |
 | refresh | native ([net-refresh](#evidence-net-refresh)) | native ([net-refresh](#evidence-net-refresh)) | native ([net-refresh](#evidence-net-refresh)) |
 | notifications | native ([net-notifications](#evidence-net-notifications)) | unsupported ([net-cloud-limits](#evidence-net-cloud-limits)) | unsupported ([net-cloud-limits](#evidence-net-cloud-limits)) |
-| admin | native ([net-admin](#evidence-net-admin)) | unsupported ([net-cloud-limits](#evidence-net-cloud-limits)) | unsupported ([net-cloud-limits](#evidence-net-cloud-limits)) |
+| admin | native ([net-admin](#evidence-net-admin)) | native ([net-cloud-admin](#evidence-net-cloud-admin)) | native ([net-cloud-admin](#evidence-net-cloud-admin)) |
 | generation | shared-tooling ([dotnet-generation](#evidence-dotnet-generation)) | shared-tooling ([dotnet-generation](#evidence-dotnet-generation)) | shared-tooling ([dotnet-generation](#evidence-dotnet-generation)) |
 
 Real-cloud evidence: rabbitmq: **not-applicable**; azure-service-bus: **passed**; aws-sns-sqs: **passed**.
@@ -55,7 +55,7 @@ Real-cloud evidence: rabbitmq: **not-applicable**; azure-service-bus: **passed**
 | scheduling | gateway ([python-scheduling](#evidence-python-scheduling)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
 | refresh | native ([python-refresh](#evidence-python-refresh)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
 | notifications | native ([python-notifications](#evidence-python-notifications)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
-| admin | native ([python-admin](#evidence-python-admin)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
+| admin | native ([python-admin](#evidence-python-admin)) | native ([python-cloud-admin](#evidence-python-cloud-admin)) | native ([python-cloud-admin](#evidence-python-cloud-admin)) |
 | generation | shared-tooling ([python-generation](#evidence-python-generation)) | shared-tooling ([python-generation](#evidence-python-generation)) | shared-tooling ([python-generation](#evidence-python-generation)) |
 
 Real-cloud evidence: rabbitmq: **not-applicable**; azure-service-bus: **passed**; aws-sns-sqs: **passed**.
@@ -136,7 +136,7 @@ Real-cloud evidence: rabbitmq: **not-applicable**; azure-service-bus: **passed**
 
 ### Evidence cloud-gaps
 
-Go has an Azure Service Bus adapter for events, commands and the outbox (PT-936, PT-937, PT-938, its own module) and an AWS SNS/SQS adapter for events, commands and the outbox (PT-946, PT-947, PT-948, its own module), TypeScript has an Azure Service Bus adapter for events, commands and the outbox, and an AWS SNS/SQS adapter for events, commands and the outbox, and Python's AWS adapter carries events and commands with the outbox. Protocol interoperability and a pluggable transport interface do not provide native cloud SDK parity. A real Azure Service Bus namespace (run 49862018507) and a real AWS account (run 49904207601) passed the live smoke tests for all four SDKs on 2026-12-16 (events and commands, plus the outbox message-id identity in .NET); a second run on both clouds (49916154018) also covered retry, poison/redrive, inbox duplicates and outbox redelivery for all four SDKs. The standalone .NET outbox worker against the Go adapters' rows has no real-cloud run.
+Go has an Azure Service Bus adapter for events, commands and the outbox (PT-936, PT-937, PT-938, its own module) and an AWS SNS/SQS adapter for events, commands and the outbox (PT-946, PT-947, PT-948, its own module), TypeScript has an Azure Service Bus adapter for events, commands and the outbox, and an AWS SNS/SQS adapter for events, commands and the outbox, and Python's AWS adapter carries events and commands with the outbox. Protocol interoperability and a pluggable transport interface do not provide native cloud SDK parity. A real Azure Service Bus namespace (run 49862018507) and a real AWS account (run 49904207601) passed the live smoke tests for all four SDKs on 2026-12-16 (events and commands, plus the outbox message-id identity in .NET); a second run on both clouds (49916154018) also covered retry, poison/redrive, inbox duplicates and outbox redelivery for all four SDKs. The standalone .NET outbox worker against the Go adapters' rows has no real-cloud run. Failed-message inspect, count and replay exist on the clouds for .NET and Python only (python-cloud-admin); TypeScript and Go have none yet.
 
 Sources: [docs/transports.md](../docs/transports.md), [docs/live-cloud.md](../docs/live-cloud.md), [docs/failed-messages.md](../docs/failed-messages.md).
 
@@ -144,7 +144,7 @@ Tests: No shipped implementation to test.
 
 ### Evidence net-cloud-limits
 
-Cloud adapters do not implement request/reply or registry notification listeners. SDK admin tooling is RabbitMQ-only; cloud operator replay recipes are not an SDK admin API.
+Cloud adapters do not implement request/reply or registry notification listeners. Failed-message inspection, counting and replay on the clouds are a library API (net-cloud-admin), not a CLI.
 
 Sources: [docs/transports.md](../docs/transports.md), [docs/failed-messages.md](../docs/failed-messages.md).
 
@@ -573,6 +573,22 @@ The shared Go pipeline validates before sending and on receipt for any transport
 Sources: [go/client.go](../go/client.go), [go/publish.go](../go/publish.go), [go/contracts.go](../go/contracts.go).
 
 Tests: [go/awssnssqs/validation_test.go](../go/awssnssqs/validation_test.go).
+
+### Evidence net-cloud-admin
+
+Library API only (inspect, count, replay as AzureFailedMessageAdmin and AwsFailedMessageAdmin; no CLI, and purge is reserved and not offered): the capability model of docs/failed-messages-design.md, proved on the Service Bus emulator and LocalStack, not on a real account yet (#295). Azure inspects by peek; SQS has no peek, so inspect receives and releases and counts are approximate.
+
+Sources: [dotnet/src/PolyTransit.AzureServiceBus/Admin/AzureFailedMessageAdmin.cs](../dotnet/src/PolyTransit.AzureServiceBus/Admin/AzureFailedMessageAdmin.cs), [dotnet/src/PolyTransit.AwsSnsSqs/Admin/AwsFailedMessageAdmin.cs](../dotnet/src/PolyTransit.AwsSnsSqs/Admin/AwsFailedMessageAdmin.cs).
+
+Tests: [dotnet/tests/PolyTransit.IntegrationTests/AzureServiceBusReliabilityTests.cs](../dotnet/tests/PolyTransit.IntegrationTests/AzureServiceBusReliabilityTests.cs), [dotnet/tests/PolyTransit.IntegrationTests/AwsSnsSqsReliabilityTests.cs](../dotnet/tests/PolyTransit.IntegrationTests/AwsSnsSqsReliabilityTests.cs), [dotnet/tests/PolyTransit.AzureServiceBus.Tests/AzureFailedMessageAdminTests.cs](../dotnet/tests/PolyTransit.AzureServiceBus.Tests/AzureFailedMessageAdminTests.cs), [dotnet/tests/PolyTransit.AwsSnsSqs.Tests/AwsSnsSqsUnitTests.cs](../dotnet/tests/PolyTransit.AwsSnsSqs.Tests/AwsSnsSqsUnitTests.cs).
+
+### Evidence python-cloud-admin
+
+Library API only (inspect, count, replay as AzureFailedMessageAdmin and AwsFailedMessageAdmin; no CLI, and purge is reserved and not offered), with the same record, flags, audit lines and refusals as the .NET library: proved on the Service Bus emulator and LocalStack plus fake-client tests of a refused permission and an interrupted replay, not on a real account yet (#295). Azure inspects by peek; SQS has no peek, so inspect receives and releases and counts are approximate.
+
+Sources: [python/src/polytransit/failed_messages.py](../python/src/polytransit/failed_messages.py), [python/src/polytransit/azure_servicebus_admin.py](../python/src/polytransit/azure_servicebus_admin.py), [python/src/polytransit/aws_sns_sqs_admin.py](../python/src/polytransit/aws_sns_sqs_admin.py).
+
+Tests: [python/tests/test_azure_servicebus_admin.py](../python/tests/test_azure_servicebus_admin.py), [python/tests/test_aws_sns_sqs_admin.py](../python/tests/test_aws_sns_sqs_admin.py).
 
 ## Maintenance gate
 

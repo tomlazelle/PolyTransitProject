@@ -16,11 +16,8 @@ from typing import Any
 import aio_pika
 from aiormq.abc import DeliveredMessage
 
-from .envelope import H_ORIGINAL_QUEUE, H_RETRY_COUNT
+from .envelope import H_ORIGINAL_QUEUE, H_REPLAY_COUNT, H_REPLAYED_AT, H_REPLAYED_FROM, H_RETRY_COUNT
 
-H_REPLAY_COUNT = "x-replay-count"
-H_REPLAYED_AT = "x-replayed-at"
-H_REPLAYED_FROM = "x-replayed-from"
 MAX_BATCH = 1000
 MAX_SCAN = 10_000
 _SUFFIXES = {"._error": "error", "._invalid": "invalid"}

@@ -46,6 +46,14 @@ Guide: `docs/azure-service-bus-python.md`. Code: `python/src/polytransit/azure_s
 - **Same wire as .NET.** Topic = contract name, subscription = application name, broker `MessageId` = `x-message-id`, headers = application properties, retry copies carry `x-target-application`. Change entity names or properties in `docs/azure-service-bus.md` and the .NET adapter first, then Python.
 - **Events and commands.** Request/reply, notifications and scheduling raise `UnsupportedTransportCapabilityError`; never degrade a command to an event. A command goes to the queue `<endpoint>/<contract>._command` and a missing queue is `EndpointNotFoundError`, never created by a sender. A missing topic is *not sent* (`TransportResourceMissingError`), a timeout *unknown*.
 
+## Failed messages in Python (Azure Service Bus and AWS SNS/SQS)
+
+Design: `docs/failed-messages-design.md`. Code: `python/src/polytransit/failed_messages.py` (the neutral record, no cloud import), `azure_servicebus_admin.py`, `aws_sns_sqs_admin.py` (optional extras); tests: `python/tests/test_azure_servicebus_admin.py`, `test_aws_sns_sqs_admin.py`.
+
+- **Same semantics as .NET** (`AzureFailedMessageAdmin`, `AwsFailedMessageAdmin`): inspect, count, replay; purge is reserved and never implemented. Change a rule in the design and .NET first. Each provider defines its own `ReplayOptions`/`ReplayReport`; only the record and count are shared.
+- **Never invent data**: a field a broker does not give is `None`. Azure diagnostics are read from the .NET properties *and* from the Python description `key=value` pairs. SQS has no peek: inspect receives and releases, so `ApproximateReceiveCount` is a diagnostic, never `attempts`.
+- **Replay settles the original only after the copy was accepted**; AWS replays to the source queue, never the topic; a refused permission raises `UnsupportedTransportCapabilityError` naming the capability, bad credentials are not reported as a missing permission.
+
 ## AWS SNS/SQS in Python (events and commands)
 
 Guide: `docs/aws-sns-sqs-python.md`. Code: `python/src/polytransit/aws_sns_sqs.py` (optional extra `polytransit[aws]`); tests: `python/tests/test_aws_sns_sqs.py` (LocalStack 4.4, `POLYTRANSIT_AWS_ENDPOINT_URL`).

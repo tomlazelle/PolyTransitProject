@@ -10,7 +10,7 @@ from .notifications import ContractPublished
 from .pipeline import ConsumerPipeline, Disposition, InboundResult, MessageContext
 
 __all__ = [
-    "Messaging", "Contract", "ContractIdentity", "SchemaValidator", "ConsumerPipeline", "Disposition", "InboundResult",
+    "FailedMessageCount", "FailedMessageRecord", "FailureStage", "Messaging", "Contract", "ContractIdentity", "SchemaValidator", "ConsumerPipeline", "Disposition", "InboundResult",
     "MessageContext", "ContractValidationError", "PolyTransitError", "StartupError", "TopologyConflictError", "TransportUnavailableError",
     "ContractPublished", "InvalidMessageError", "InvalidResponseError", "RequestFailedError", "RequestFailure", "RequestTimeoutError", "EndpointNotFoundError", "ValidationError", "PublishRejectedError", "UnroutableMessageError", "PublishOutcomeUnknownError",
 ]
@@ -29,6 +29,7 @@ from .transport import (  # noqa: E402
     OutboundTransportMessage, PublishOutcome, RequestTransport, TransportCapabilities, TransportProvisioningMode, TransportResourceMissingError,
     UnsupportedTransportCapabilityError, classify_publish_outcome,
 )
+from .failed_messages import FailedMessageCount, FailedMessageRecord, FailureStage  # noqa: E402
 from .rabbitmq import RabbitMqTransport  # noqa: E402
 from .memory_transport import InMemoryTransport  # noqa: E402
 from .outbox import (  # noqa: E402
