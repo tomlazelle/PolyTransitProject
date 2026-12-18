@@ -108,7 +108,7 @@ public class AwsSnsSqsUnitTests
         Assert.IsType<AwsSnsSqsTransport>(transport);
         Assert.Equal("aws-sns-sqs", transport.ProviderName());
         Assert.Equal(TransportCapabilities.Events | TransportCapabilities.Consuming | TransportCapabilities.Commands | TransportCapabilities.EventRouteProvisioning
-                     | TransportCapabilities.CreatesResources | TransportCapabilities.PreprovisionedResources | TransportCapabilities.FailedMessageInspect | TransportCapabilities.FailedMessageCount, transport.GetCapabilities());
+                     | TransportCapabilities.CreatesResources | TransportCapabilities.PreprovisionedResources | TransportCapabilities.FailedMessageInspect | TransportCapabilities.FailedMessageCount | TransportCapabilities.FailedMessageReplay, transport.GetCapabilities());
         Assert.True(transport.Supports(TransportCapabilities.Commands));         // point-to-point commands (PT-807)
         Assert.False(transport.Supports(TransportCapabilities.RequestReply));
         Assert.False(transport.Supports(TransportCapabilities.DelayedDelivery));
@@ -202,5 +202,23 @@ public class AwsSnsSqsUnitTests
         Assert.Equal("canonical", r.MessageId);
         Assert.Null(r.FailureStage);
         Assert.Null(r.ConsumerApplication);
+    }
+
+    [Fact]
+    public void A_replayed_header_set_keeps_identity_and_trace_drops_failure_state_and_records_the_replay()
+    {
+        var original = new Dictionary<string, string>
+        {
+            [Messages.MessageHeaders.MessageId] = "canonical", [Messages.MessageHeaders.CausationId] = "cause", [Messages.MessageHeaders.TraceParent] = "00-trace", [Messages.MessageHeaders.Source] = "billing",
+            [Messages.MessageHeaders.RetryCount] = "3", [Messages.MessageHeaders.RetryReason] = "boom", ["x-error-consumer"] = "shipping", ["x-invalid-errors"] = "[]", [Messages.MessageHeaders.ReplayCount] = "1",
+        };
+        var h = AwsFailedMessageAdmin.ReplayHeaders(original, "q__dlq");
+        Assert.Equal("canonical", h[Messages.MessageHeaders.MessageId]);
+        Assert.Equal("cause", h[Messages.MessageHeaders.CausationId]);
+        Assert.Equal("00-trace", h[Messages.MessageHeaders.TraceParent]);
+        Assert.Equal("2", h[Messages.MessageHeaders.ReplayCount]);
+        Assert.Equal("q__dlq", h[Messages.MessageHeaders.ReplayedFrom]);
+        Assert.True(h.ContainsKey(Messages.MessageHeaders.ReplayedAt));
+        Assert.DoesNotContain(h.Keys, k => k.StartsWith("x-retry-") || k.StartsWith("x-error-") || k.StartsWith("x-invalid-"));
     }
 }

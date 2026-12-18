@@ -56,7 +56,7 @@ public sealed class AwsSnsSqsTransport(
     public string Provider => "aws-sns-sqs";
 
     /// <summary>Events, consuming, commands and route provisioning come from the interfaces. The adapter creates topics, queues and subscriptions when asked and works against pre-created ones.</summary>
-    public TransportCapabilities Capabilities => TransportCapabilities.CreatesResources | TransportCapabilities.PreprovisionedResources | TransportCapabilities.FailedMessageInspect | TransportCapabilities.FailedMessageCount;
+    public TransportCapabilities Capabilities => TransportCapabilities.CreatesResources | TransportCapabilities.PreprovisionedResources | TransportCapabilities.FailedMessageInspect | TransportCapabilities.FailedMessageCount | TransportCapabilities.FailedMessageReplay;
 
     private string ApplicationName => messagingOptions.ApplicationName ?? "messaging";
 
