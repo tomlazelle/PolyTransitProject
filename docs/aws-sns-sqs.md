@@ -49,7 +49,7 @@ AWS names allow only letters, digits, `-` and `_`, so `.` is written `_p`, `/` i
 * **Who creates the queue.** The *receiving* application, when it starts its command handler: `CreateIfMissing` creates the queue and its parking queue, `VerifyExisting` (default) fails startup naming a missing one. A sender needs only `sqs:GetQueueUrl` and `sqs:SendMessage` and never creates a queue, so a mistyped endpoint is an error, not a new queue.
 * **One handler per delivery, not per command.** Workers of one endpoint share the queue and SQS Standard hands each delivery to one of them at a time. SQS Standard is **at-least-once**: a command can occasionally be delivered more than once (a publisher retry after an unknown outcome, a lost delete, a visibility timeout shorter than the handler), possibly to different workers, always with the same `x-message-id`. There is no exactly-once processing: make handlers idempotent, or use the [inbox](idempotency.md), which acknowledges a duplicate without running the handler (tested).
 * **Settlement, visibility, retry, parking and shutdown** are the same as for events. An invalid command is parked with its validation errors and never redelivered.
-* Not in scope: FIFO queues, request/response, native scheduling and DLQ replay tooling.
+* Not in scope: FIFO queues, request/response (a mapping with per-process reply queues `<prefix><application>__reply__<32 hex>` is proposed in the [design](request-response-cloud-design.md), awaiting approval; nothing of it exists yet) and native scheduling.
 
 ## Provisioning and permissions
 
