@@ -10,7 +10,7 @@ A message lands in `<queue>._error` when its handler kept failing, and in `<queu
 - **Payloads hidden by default:** add `--show-payload` only when you need to see the data.
 - **Safe replay:** a message returns to its original queue and the original is removed only after the broker confirms the copy.
 - **Same four SDKs:** the same commands in all four, and also available as a library.
-- **RabbitMQ has the command-line tool:** on Azure Service Bus and AWS SNS/SQS inspect, count and replay are a library in .NET and Python (no command, no purge); in TypeScript and Go replay is still an operator recipe.
+- **RabbitMQ has the command-line tool:** on Azure Service Bus and AWS SNS/SQS inspect, count and replay are a library in .NET, Python and TypeScript (no command, no purge); in Go replay is still an operator recipe.
 
 ## Install the tool
 
@@ -126,7 +126,7 @@ Grant it only to people who may see failed-message metadata and re-inject messag
 ## Azure Service Bus and AWS SNS/SQS
 
 ::: warning Support
-`polytransit-admin` reads RabbitMQ only, in all four SDKs. For the cloud transports, **.NET and Python** have a library (`AzureFailedMessageAdmin` and `AwsFailedMessageAdmin`: inspect, count, replay); TypeScript and Go have none yet and replay is an operator recipe (`docs/feature-matrix.json`, row `admin`). Purge is not offered anywhere.
+`polytransit-admin` reads RabbitMQ only, in all four SDKs. For the cloud transports, **.NET, Python and TypeScript** have a library (`AzureFailedMessageAdmin` and `AwsFailedMessageAdmin`: inspect, count, replay); Go has none yet and replay is an operator recipe (`docs/feature-matrix.json`, row `admin`). Purge is not offered anywhere.
 :::
 
 Where failures sit:
@@ -148,7 +148,7 @@ async with AzureFailedMessageAdmin(AzureServiceBusOptions(connection_string=conn
     await admin.replay_events("orders.placed", "billing", ReplayOptions(limit=5, dry_run=True))
 ```
 
-Without the library (TypeScript and Go), the recipe is the same idea: send the parked body and headers again to the same entity (the queue, not the SNS topic, on AWS) with the same `x-message-id`, minus the retry and failure properties, and remove the parked copy only after the send succeeded. Do not replay in bulk before the cause is fixed: the messages park again. The full steps and a .NET sample are in the implementation docs linked below. The permissions a replay identity needs are *Listen* on the dead-letter queue and *Send* on the entity (Azure), or `sqs:ReceiveMessage` and `DeleteMessage` on the parking queue plus `sqs:SendMessage` on the queue (AWS).
+Without the library (Go), the recipe is the same idea: send the parked body and headers again to the same entity (the queue, not the SNS topic, on AWS) with the same `x-message-id`, minus the retry and failure properties, and remove the parked copy only after the send succeeded. Do not replay in bulk before the cause is fixed: the messages park again. The full steps and a .NET sample are in the implementation docs linked below. The permissions a replay identity needs are *Listen* on the dead-letter queue and *Send* on the entity (Azure), or `sqs:ReceiveMessage` and `DeleteMessage` on the parking queue plus `sqs:SendMessage` on the queue (AWS).
 
 ## Next
 

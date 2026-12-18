@@ -115,6 +115,7 @@ class FakeSqs:
     def __init__(self, parked, fail=None, missing=()):
         self.parked, self.sent, self.deleted, self.released, self.fail, self.missing = list(parked), [], [], [], fail or {}, set(missing)
         self._hidden: set[str] = set()
+        self.renewed: list[str] = []
         self.calls: dict[str, int] = {}
 
     def _maybe(self, op):
@@ -148,8 +149,11 @@ class FakeSqs:
 
     async def change_message_visibility_batch(self, QueueUrl, Entries):
         for e in Entries:
-            self._hidden.discard(e["ReceiptHandle"])
-            self.released.append(e["ReceiptHandle"])
+            if e["VisibilityTimeout"] == 0:
+                self._hidden.discard(e["ReceiptHandle"])
+                self.released.append(e["ReceiptHandle"])
+            else:
+                self.renewed.append(e["ReceiptHandle"])
         return {}
 
     async def get_queue_attributes(self, QueueUrl, AttributeNames):
@@ -233,6 +237,12 @@ async def test_a_custom_header_keeps_its_casing_through_a_replay_and_a_garbled_c
     assert headers["X-Tenant"] == "acme" and "x-tenant" not in headers                  # a case-sensitive consumer still finds it
     assert headers["x-replay-count"] == "1"
     assert describe(parked, "q", "app-a", "q__dlq", False).replay_count == 0
+
+
+async def test_the_hold_of_the_whole_received_batch_is_renewed_while_a_rate_limit_pauses_the_run():
+    sqs = FakeSqs(_three())
+    await _admin(sqs).replay_events("orders.placed", APP, ReplayOptions(min_interval=0.001))
+    assert "rh-m-3" in sqs.renewed and len(sqs.deleted) == 3                              # the last message is renewed before the first is even handled
 
 
 async def test_an_audit_sink_that_throws_loses_nothing():

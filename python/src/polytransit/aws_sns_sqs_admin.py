@@ -368,8 +368,7 @@ class AwsFailedMessageAdmin:
                         held.append(m)
                         continue
                     if options.min_interval > 0:
-                        with contextlib.suppress(Exception):   # the hold is renewed per message so a long pause cannot expose the rest of the batch
-                            await self._sqs.change_message_visibility(QueueUrl=parking_url, ReceiptHandle=m["ReceiptHandle"], VisibilityTimeout=_HOLD_SECONDS)
+                        await self._renew(parking_url, [m, *unhandled])   # the hold of this message and of the rest of the batch is renewed, so a long pause cannot expose them
                     headers = read_headers(m)
                     mid = (headers or {}).get(H_MESSAGE_ID) or m["MessageId"]
                     if failure is not None or len(replayed) >= limit:
@@ -444,6 +443,13 @@ class AwsFailedMessageAdmin:
             if _is_denied(ex):
                 raise _refusal(capability, "sqs:GetQueueUrl", parking, ex) from ex
             raise
+
+    async def _renew(self, url: str, held: list[dict[str, Any]]) -> None:
+        """Extends the hold of the given messages by another 30 seconds. A failure is harmless here: a message whose hold lapsed fails its own send or delete and the run reports it."""
+        for i in range(0, len(held), 10):
+            with contextlib.suppress(Exception):
+                await self._sqs.change_message_visibility_batch(QueueUrl=url, Entries=[{"Id": str(n), "ReceiptHandle": m["ReceiptHandle"], "VisibilityTimeout": _HOLD_SECONDS}
+                                                                                       for n, m in enumerate(held[i:i + 10])])
 
     async def _release(self, url: str, held: list[dict[str, Any]]) -> None:
         """Makes every message visible again at once. A failure here, or an entry the batch reports as failed because its hold already expired, is harmless: the visibility timeout frees the

@@ -30,6 +30,9 @@ export const H = {
   invalidErrors: "x-invalid-errors",
   invalidTimestamp: "x-invalid-timestamp",
   invalidConsumer: "x-invalid-consumer",
+  replayCount: "x-replay-count",
+  replayedAt: "x-replayed-at",
+  replayedFrom: "x-replayed-from",
 } as const;
 
 export interface Envelope {

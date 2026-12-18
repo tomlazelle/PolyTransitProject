@@ -77,7 +77,9 @@ class ReplayReport:
 
 
 def _is_refused(error: BaseException) -> bool:
-    if isinstance(error, (ClientAuthenticationError, _sb.ServiceBusAuthorizationError, PermissionError)):
+    if isinstance(error, ClientAuthenticationError):
+        return False   # a credential that is wrong or expired is not a missing role: it surfaces as itself
+    if isinstance(error, (_sb.ServiceBusAuthorizationError, PermissionError)):
         return True
     if isinstance(error, HttpResponseError) and error.status_code in (401, 403):
         return True
@@ -86,6 +88,10 @@ def _is_refused(error: BaseException) -> bool:
 
 def _is_missing(error: BaseException) -> bool:
     return isinstance(error, (_sb.MessagingEntityNotFoundError, ResourceNotFoundError))
+
+
+def _missing_destination(destination: str, inner: BaseException) -> NoReturn:
+    raise TransportResourceMissingError(destination, f"The Service Bus destination '{destination}' does not exist, so there is nowhere to replay to; the dead-lettered messages are untouched. {inner}") from inner
 
 
 def _refusal(capability: TransportCapabilities, message: str, inner: BaseException) -> UnsupportedTransportCapabilityError:
@@ -237,7 +243,7 @@ class AzureFailedMessageAdmin:
         """How many failed messages ``application``'s subscription to ``contract`` holds."""
         topic, subscription = topic_for(contract), subscription_for(application)
         return await self._count(lambda: self._admin.get_subscription_runtime_properties(topic, subscription) if self._admin else None,
-                                 lambda: self._client.get_subscription_receiver(topic, subscription, sub_queue=_sub_queue(source)), f"{topic}/{subscription}", source)
+                                 lambda: self._client.get_subscription_receiver(topic, subscription, sub_queue=_sub_queue(source)), f"{topic}/Subscriptions/{subscription}", source)
 
     async def count_commands(self, endpoint: str, contract: str, *, source: str = DeadLetterSource.DEAD_LETTER) -> FailedMessageCount:
         """How many failed messages the command queue of ``endpoint`` for ``contract`` holds."""
@@ -282,20 +288,21 @@ class AzureFailedMessageAdmin:
             raise ValueError("contract and application are required")
         topic, subscription = topic_for(contract), subscription_for(application)
         return await self._replay(lambda: self._client.get_subscription_receiver(topic, subscription, sub_queue=ServiceBusSubQueue.DEAD_LETTER),
-                                  lambda: self._client.get_topic_sender(topic), application, f"{topic}/Subscriptions/{subscription}", options or ReplayOptions())
+                                  lambda: self._client.get_topic_sender(topic), application, f"{topic}/Subscriptions/{subscription}", options or ReplayOptions(), topic)
 
     async def replay_commands(self, endpoint: str, contract: str, options: ReplayOptions | None = None) -> ReplayReport:
         """Replay dead-lettered commands of the queue of ``endpoint`` for ``contract`` back into that queue."""
         if not endpoint.strip() or not contract.strip():
             raise ValueError("endpoint and contract are required")
         queue = command_queue_for(endpoint, contract)
-        return await self._replay(lambda: self._client.get_queue_receiver(queue, sub_queue=ServiceBusSubQueue.DEAD_LETTER), lambda: self._client.get_queue_sender(queue), None, queue, options or ReplayOptions())
+        return await self._replay(lambda: self._client.get_queue_receiver(queue, sub_queue=ServiceBusSubQueue.DEAD_LETTER), lambda: self._client.get_queue_sender(queue), None, queue, options or ReplayOptions(), queue)
 
     def _say(self, line: str) -> None:
         with contextlib.suppress(Exception):   # an audit sink that throws must not lose a replay that already happened
             self._audit(line)
 
-    async def _replay(self, open_receiver: Callable[[], ServiceBusReceiver], open_sender: Callable[[], Any], target_application: str | None, entity: str, options: ReplayOptions) -> ReplayReport:
+    async def _replay(self, open_receiver: Callable[[], ServiceBusReceiver], open_sender: Callable[[], Any], target_application: str | None, entity: str, options: ReplayOptions,
+                      sendto_name: str = "") -> ReplayReport:
         wanted = set(options.message_ids) if options.message_ids else None
         limit = len(wanted) if wanted is not None else options.limit   # naming ids takes exactly those, whatever limit says
         if not 1 <= limit <= MAX_LIMIT:
@@ -306,11 +313,16 @@ class AzureFailedMessageAdmin:
         try:
             async with open_receiver() as receiver:
                 if options.dry_run:
-                    start = 0   # peek: a dry run takes no lock and changes no delivery count
+                    start = 0   # peek: a dry run takes no lock and changes no delivery count; it reaches as far as a real run would (the scan cap) and reports `incomplete` by the same rule
+                    peeked_count = 0
                     while len(replayed) < limit and not incomplete:
-                        peeked = await receiver.peek_messages(_PAGE, sequence_number=start)
+                        if peeked_count >= MAX_LIMIT:
+                            incomplete = True
+                            break
+                        peeked = await receiver.peek_messages(min(_PAGE, MAX_LIMIT - peeked_count), sequence_number=start)
                         if not peeked:
                             break
+                        peeked_count += len(peeked)
                         for m in peeked:
                             start = m.sequence_number + 1
                             mid = _id_of(m)
@@ -321,6 +333,8 @@ class AzureFailedMessageAdmin:
                                 break
                             replayed.append(mid)
                             self._say(f"replay dry-run {entity} {mid}")
+                    if wanted is None and len(replayed) >= limit:
+                        incomplete = True   # the limit stopped the run: more may remain
                     return ReplayReport(replayed, incomplete, None, True)
 
                 async with open_sender() as sender:
@@ -355,12 +369,13 @@ class AzureFailedMessageAdmin:
                                 try:
                                     await sender.send_messages(build_copy(original, target_application, entity))
                                 except Exception as ex:  # noqa: BLE001
-                                    if _is_refused(ex) or _is_missing(ex):
-                                        held.append(original)
+                                    held.append(original)
+                                    if _is_missing(ex):
+                                        _missing_destination(sendto_name, ex)
+                                    if _is_refused(ex):
                                         raise
                                     failure = f"The copy of {mid} was not accepted ({type(ex).__name__}: {ex}); the original stays in the dead-letter queue and the replay stopped."
                                     self._say(f"replay stopped {entity} {mid}: {failure}")
-                                    held.append(original)
                                     continue
                                 try:
                                     await receiver.complete_message(original)
@@ -380,7 +395,7 @@ class AzureFailedMessageAdmin:
                             with contextlib.suppress(Exception):   # the lock expired or the link closed: the message is free again
                                 await receiver.abandon_message(m)
         except Exception as ex:  # noqa: BLE001
-            if replayed and not options.dry_run and (_is_refused(ex) or _is_missing(ex)):
+            if replayed and not options.dry_run and (_is_refused(ex) or _is_missing(ex) or isinstance(ex, TransportResourceMissingError)):
                 # Some messages are already gone from the dead-letter queue: the caller must learn which, so this is a report, not an exception.
                 failure = f"The replay stopped after {len(replayed)} message(s): {type(ex).__name__}: {ex}"
                 self._say(f"replay stopped {entity}: {failure}")
