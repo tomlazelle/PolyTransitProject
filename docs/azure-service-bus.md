@@ -42,7 +42,7 @@ Settings can also come from the `AzureServiceBus` configuration section (`Connec
 * **Competition.** Workers of one endpoint share the queue, so each command goes to exactly one of them. Command queues carry no application filter or target rule.
 * **Settlement.** The same as events: `Ack` completes; `Retry` and `Defer` schedule a copy back onto the queue and complete the original; `Fault` and `Invalid` dead-letter with reason `fault` / `invalid` (read them from the queue's dead-letter queue); a handler cancelled at shutdown abandons the message for another worker. At-least-once: a crash between scheduling a copy and completing can deliver twice with the same message id.
 * **Provisioned queue settings.** Lock duration 30-60 s, max delivery count 10, dead-lettering on message expiry as you prefer; sessions and duplicate detection are not used. No `UnroutableDetection` capability is declared: it describes publishes to something with no receivers, and a command to a missing queue is always reported.
-* Request/response stays unsupported until the base send and receive semantics are proven.
+* Request/response stays unsupported until it is implemented. The proposed mapping ([design](request-response-cloud-design.md), awaiting approval) adds the session-enabled reply queue `<application>._reply` (session = the process's 32-hex id); nothing of it exists yet.
 
 ## Provisioning and permissions
 
