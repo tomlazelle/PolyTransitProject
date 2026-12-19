@@ -43,6 +43,7 @@ public static partial class GatewayEndpoints
             {
                 apiVersion = ApiVersion,
                 provider = c.Provider,
+                transport = options.Transport.Id(),
                 events = c.Events,
                 commands = c.Commands,
                 cancel = c.Cancel,

@@ -167,7 +167,7 @@ def render(data):
              'A cell ends with **live YYYY-MM-DD** only when a recorded real-cloud run (listed under the SDK) exercised that feature on that transport; no marker means no real-cloud run, whatever the implementation or emulator coverage. '
              'Each run records its date, commit, features exercised and cleanup result (`swept` = the run\'s post-run sweep job passed).', '',
              'Scheduling uses a provider/worker, not broker-native delayed delivery. A gateway does not supply a native cloud adapter. '
-             'The shipped gateway selects RabbitMQ; cloud scheduling through that service is not currently offered. Native .NET providers use the neutral dispatcher, independently of the gateway.', '',
+             'The shipped gateway dispatches to one transport per deployment (RabbitMQ or Azure Service Bus; AWS SNS/SQS follows); a cloud scheduling cell is **gateway** only where the gateway is tested against that transport. Native .NET providers use the neutral dispatcher, independently of the gateway.', '',
              'Source and test links show implementation and coverage, **not execution results**. '
              'The .NET cloud adapters have emulator conformance coverage; see [transport conformance](transport-conformance.md). '
              'Real-cloud runs are separate, feature-scoped records. A passed smoke test never establishes every feature. '

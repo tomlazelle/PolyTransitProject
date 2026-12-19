@@ -27,6 +27,6 @@ services:
       SQL_SERVER: sqledge
       MSSQL_SA_PASSWORD: "Polytransit!Dev1"
     volumes:
-      - ./conformance/servicebus/emulator-config.json:/ServiceBus_Emulator/ConfigFiles/Config.json:ro
+      - ${POLYTRANSIT_ASB_CONFIG:-./conformance/servicebus/emulator-config.json}:/ServiceBus_Emulator/ConfigFiles/Config.json:ro
     ports:
       - "127.0.0.1:${POLYTRANSIT_ASB_AMQP_PORT:-5672}:5672"

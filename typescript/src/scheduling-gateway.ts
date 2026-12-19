@@ -7,7 +7,7 @@ import { ContractValidationError, type ValidationError } from "./errors.js";
 import type { RegistryToken } from "./registry.js";
 import {
   CANCEL_OUTCOMES, CREATE_OUTCOMES, RESCHEDULE_OUTCOMES, SCHEDULE_KINDS, SCHEDULE_STATUSES, ScheduleConflictError, ScheduleRejectedError, SchedulerAuthError,
-  SchedulerCapabilityError, SchedulerUnavailableError, SchedulingError, formatInstant, parseInstant, registerProvider, scheduleId,
+  SchedulerCapabilityError, SchedulerTransportMismatchError, SchedulerUnavailableError, SchedulingError, formatInstant, parseInstant, registerProvider, scheduleId,
   type CallOptions, type CancelOutcome, type RescheduleResult, type ScheduleInfo, type ScheduleProvider, type ScheduleRequest, type ScheduleResult,
   type SchedulerCapabilities,
 } from "./scheduling.js";
@@ -21,6 +21,11 @@ export interface GatewayScheduleProviderOptions {
   /** A bearer token, or a (sync or async) function called before every request so a rotated token is picked up. Never logged or put in an error. */
   token?: RegistryToken;
   timeoutMs?: number;
+  /**
+   * The transport of the adapter your application uses (`"rabbitmq"`, `"azureservicebus"` or `"awssnssqs"`). When the gateway reports another one, `open()` refuses it with
+   * `SchedulerTransportMismatchError`; a gateway that reports none (an older one) is accepted.
+   */
+  expectedTransport?: string;
   /** For tests; defaults to the global `fetch`. */
   fetch?: typeof fetch;
 }
@@ -48,6 +53,8 @@ export class GatewayScheduleProvider implements ScheduleProvider {
   private readonly doFetch: typeof fetch;
   /** From `GET /v1/capabilities`, after `open()`. */
   maxBodyBytes?: number;
+  /** The broker the gateway dispatches to, when it reports one. */
+  transport?: string;
   servedContracts: { name: string; version: string }[] = [];
 
   constructor(private readonly options: GatewayScheduleProviderOptions) {
@@ -67,6 +74,9 @@ export class GatewayScheduleProvider implements ScheduleProvider {
     if (status !== 200 || !isRecord(data)) throw this.error(status, data);
     if (data.apiVersion !== API_VERSION)
       throw new SchedulerCapabilityError(String(data.provider ?? "gateway"), `API version '${String(data.apiVersion)}' (this client speaks ${API_VERSION})`);
+    this.transport = typeof data.transport === "string" ? data.transport : undefined;
+    if (this.options.expectedTransport !== undefined && this.transport !== undefined && this.transport.toLowerCase() !== this.options.expectedTransport.trim().toLowerCase())
+      throw new SchedulerTransportMismatchError(this.options.expectedTransport, this.transport);
     this.caps = {
       provider: String(data.provider ?? "gateway"), events: data.events === true, commands: data.commands === true, cancel: data.cancel === true,
       reschedule: data.reschedule === true, idempotentCreate: data.idempotentCreate === true, durable: data.durable === true, ownerChecks: data.ownerChecks === true,

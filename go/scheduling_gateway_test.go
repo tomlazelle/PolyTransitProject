@@ -62,6 +62,45 @@ func newMockGateway(t *testing.T, handler func(w http.ResponseWriter, r *http.Re
 	return g
 }
 
+func TestGatewayForAnotherTransportIsRefusedAndAMissingOrMatchingOneIsAccepted(t *testing.T) {
+	serve := func(transport string) *httptest.Server {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			body := map[string]any{"apiVersion": "1", "provider": "native-postgres", "events": true, "commands": true, "cancel": true}
+			if transport != "" {
+				body["transport"] = transport
+			}
+			gwJSON(w, 200, body)
+		}))
+		t.Cleanup(srv.Close)
+		return srv
+	}
+	open := func(reported, expected string) (*GatewayScheduleProvider, error) {
+		p, err := NewGatewayScheduleProvider(GatewayConfig{BaseURL: serve(reported).URL, ExpectedTransport: expected})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p, p.Open(context.Background())
+	}
+
+	_, err := open("rabbitmq", "azureservicebus")
+	var mismatch *SchedulerTransportMismatchError
+	if !errors.As(err, &mismatch) || mismatch.Expected != "azureservicebus" || mismatch.Gateway != "rabbitmq" {
+		t.Fatalf("want a transport mismatch naming both, got %v", err)
+	}
+	if !errors.Is(err, ErrSchedulerTransportMismatch) || !errors.Is(err, ErrScheduling) {
+		t.Fatalf("a mismatch must match ErrSchedulerTransportMismatch and ErrScheduling: %v", err)
+	}
+	for _, c := range []struct{ reported, expected string }{{"azureservicebus", "AzureServiceBus"}, {"azureservicebus", "azureservicebus"}, {"azureservicebus", ""}, {"", "azureservicebus"}} {
+		p, err := open(c.reported, c.expected)
+		if err != nil {
+			t.Fatalf("reported %q expected %q: %v", c.reported, c.expected, err)
+		}
+		if p.Transport() != c.reported {
+			t.Fatalf("Transport() = %q, want %q", p.Transport(), c.reported)
+		}
+	}
+}
+
 func (g *mockGateway) last() gwSeen {
 	g.mu.Lock()
 	defer g.mu.Unlock()

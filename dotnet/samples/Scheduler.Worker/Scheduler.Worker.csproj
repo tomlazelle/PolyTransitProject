@@ -12,6 +12,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\PolyTransit.Client\PolyTransit.Client.csproj" />
     <ProjectReference Include="..\..\src\PolyTransit.RabbitMQ\PolyTransit.RabbitMQ.csproj" />
+    <ProjectReference Include="..\..\src\PolyTransit.AzureServiceBus\PolyTransit.AzureServiceBus.csproj" />
     <ProjectReference Include="..\..\src\PolyTransit.Scheduling.Postgres\PolyTransit.Scheduling.Postgres.csproj" />
   </ItemGroup>
 </Project>

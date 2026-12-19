@@ -32,6 +32,9 @@ type GatewayConfig struct {
 	TokenFunc TokenFunc
 	// Timeout bounds each request (default 10 s). The caller's context can end it sooner.
 	Timeout time.Duration
+	// ExpectedTransport is the transport of the adapter your application uses ("rabbitmq", "azureservicebus" or "awssnssqs"). When the gateway reports another one,
+	// Open fails with *SchedulerTransportMismatchError; a gateway that reports none (an older one) is accepted. Empty: no check.
+	ExpectedTransport string
 	// HTTPClient is for tests or custom transports; default is a plain client (the per-request Timeout applies through the context).
 	HTTPClient *http.Client
 }
@@ -48,8 +51,17 @@ type GatewayScheduleProvider struct {
 // gatewayInfo is what Open learned from GET /v1/capabilities, published atomically so other goroutines can read it while Open runs again.
 type gatewayInfo struct {
 	caps            SchedulerCapabilities
+	transport       string
 	maxBodyBytes    int64
 	servedContracts []ContractIdentity
+}
+
+// Transport is the broker the gateway dispatches to, as it reports it ("" before Open or from a gateway that reports none).
+func (g *GatewayScheduleProvider) Transport() string {
+	if i := g.opened.Load(); i != nil {
+		return i.transport
+	}
+	return ""
 }
 
 // MaxBodyBytes is the gateway's request size limit (0 before Open).
@@ -95,6 +107,7 @@ func (g *GatewayScheduleProvider) Capabilities() SchedulerCapabilities {
 type gwCapabilities struct {
 	APIVersion       string `json:"apiVersion"`
 	Provider         string `json:"provider"`
+	Transport        string `json:"transport"`
 	Events           bool   `json:"events"`
 	Commands         bool   `json:"commands"`
 	Cancel           bool   `json:"cancel"`
@@ -122,7 +135,11 @@ func (g *GatewayScheduleProvider) Open(ctx context.Context) error {
 	if c.APIVersion != gatewayAPIVersion {
 		return &SchedulerCapabilityError{Provider: orDefault(c.Provider, "gateway"), Capability: fmt.Sprintf("API version '%s' (this client speaks %s)", c.APIVersion, gatewayAPIVersion)}
 	}
+	if g.cfg.ExpectedTransport != "" && c.Transport != "" && !strings.EqualFold(c.Transport, strings.TrimSpace(g.cfg.ExpectedTransport)) {
+		return &SchedulerTransportMismatchError{Expected: g.cfg.ExpectedTransport, Gateway: c.Transport}
+	}
 	info := &gatewayInfo{
+		transport: c.Transport,
 		caps: SchedulerCapabilities{
 			Provider: orDefault(c.Provider, "gateway"), Events: c.Events, Commands: c.Commands, Cancel: c.Cancel, Reschedule: c.Reschedule,
 			IdempotentCreate: c.IdempotentCreate, Durable: c.Durable, OwnerChecks: c.OwnerChecks,
@@ -479,6 +496,9 @@ func init() {
 		}
 		if v, ok := settings["tokenFunc"].(TokenFunc); ok {
 			cfg.TokenFunc = v
+		}
+		if v, ok := settings["expectedTransport"].(string); ok {
+			cfg.ExpectedTransport = v
 		}
 		if v, ok := settings["timeout"].(time.Duration); ok {
 			cfg.Timeout = v

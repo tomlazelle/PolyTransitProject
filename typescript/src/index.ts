@@ -25,7 +25,7 @@ export { InMemoryInboxStore, PostgresInboxStore, InboxGuard, INBOX_SCHEMA, type 
 export { parseNotification, NotificationDeduper, type ContractPublished, type NotificationHandler, type ResyncHandler } from "./notifications.js";
 export { currentMessage, type CurrentMessage } from "./telemetry.js";
 export {
-  Scheduler, FakeScheduleProvider, SchedulingError, ScheduleConflictError, ScheduleRejectedError, SchedulerCapabilityError, SchedulerUnavailableError,
+  Scheduler, FakeScheduleProvider, SchedulingError, ScheduleConflictError, ScheduleRejectedError, SchedulerCapabilityError, SchedulerTransportMismatchError, SchedulerUnavailableError,
   SchedulerAuthError, SchedulerNotStartedError, SchedulerClosedError, registerProvider, createProvider, scheduleId, newScheduleId, isValidScheduleId,
   formatInstant, parseInstant, SCHEDULE_KINDS, SCHEDULE_STATUSES, CREATE_OUTCOMES, CANCEL_OUTCOMES, RESCHEDULE_OUTCOMES,
   type ScheduleProvider, type ScheduleId, type ScheduleKind, type ScheduleStatus, type CreateOutcome, type CancelOutcome, type RescheduleOutcome,

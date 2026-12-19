@@ -30,7 +30,7 @@ from .registry import RegistryClient, RegistryToken
 __all__ = [
     "Scheduler", "ScheduleProvider", "FakeScheduleProvider", "ScheduleId", "ScheduleKind", "ScheduleStatus", "CreateOutcome", "CancelOutcome",
     "RescheduleOutcome", "ScheduleRequest", "ScheduleResult", "ScheduleInfo", "RescheduleResult", "SchedulerCapabilities", "SchedulingError",
-    "ScheduleConflictError", "ScheduleRejectedError", "SchedulerCapabilityError", "SchedulerUnavailableError", "SchedulerAuthError", "SchedulerNotStartedError",
+    "ScheduleConflictError", "ScheduleRejectedError", "SchedulerCapabilityError", "SchedulerTransportMismatchError", "SchedulerUnavailableError", "SchedulerAuthError", "SchedulerNotStartedError",
     "SchedulerClosedError", "register_provider", "create_provider", "format_instant", "parse_instant",
 ]
 
@@ -209,6 +209,14 @@ class SchedulerCapabilityError(SchedulingError):
     def __init__(self, provider: str, capability: str):
         self.provider, self.capability = provider, capability
         super().__init__(f"Scheduler provider '{provider}' does not support {capability}.")
+
+
+class SchedulerTransportMismatchError(SchedulingError):
+    """The gateway dispatches to another broker than the one this application uses (``expected_transport``): scheduled messages would never arrive. Nothing was scheduled."""
+
+    def __init__(self, expected: str, gateway: str):
+        self.expected, self.gateway = expected, gateway
+        super().__init__(f"This application uses the '{expected}' transport but the scheduling gateway dispatches to '{gateway}'. Point the scheduler at a gateway for '{expected}'.")
 
 
 class SchedulerUnavailableError(SchedulingError):

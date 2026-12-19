@@ -19,7 +19,7 @@ from .registry import RegistryToken
 from .scheduling import (
     CancelOutcome, CreateOutcome, RescheduleOutcome, RescheduleResult, ScheduleConflictError, ScheduleId, ScheduleInfo, ScheduleKind,
     ScheduleProvider, ScheduleRejectedError, ScheduleRequest, ScheduleResult, ScheduleStatus, SchedulerAuthError, SchedulerCapabilities,
-    SchedulerCapabilityError, SchedulerUnavailableError, SchedulingError, format_instant, parse_instant, register_provider,
+    SchedulerCapabilityError, SchedulerTransportMismatchError, SchedulerUnavailableError, SchedulingError, format_instant, parse_instant, register_provider,
 )
 
 __all__ = ["GatewayScheduleProvider"]
@@ -32,13 +32,17 @@ class GatewayScheduleProvider(ScheduleProvider):
     """``GatewayScheduleProvider("https://scheduling.internal", token=...)``.
 
     ``token`` is a bearer token, or a (sync or async) callable asked before every request so it can rotate. ``client`` lets a test supply its own
-    ``httpx.AsyncClient``. ``open()`` (called by ``Scheduler.start``) reads ``GET /v1/capabilities`` and refuses a gateway whose API version is not 1.
+    ``httpx.AsyncClient``. ``expected_transport`` (``"rabbitmq"``, ``"azureservicebus"`` or ``"awssnssqs"``) is the transport of the adapter your application uses: when the
+    gateway reports another one, ``open()`` refuses it with :class:`SchedulerTransportMismatchError` (an older gateway that reports none is accepted). ``open()`` (called by ``Scheduler.start``) reads ``GET /v1/capabilities`` and refuses a gateway whose API version is not 1.
     """
 
-    def __init__(self, base_url: str, *, token: RegistryToken = None, timeout: float = 10.0, client: httpx.AsyncClient | None = None):
+    def __init__(self, base_url: str, *, token: RegistryToken = None, timeout: float = 10.0, client: httpx.AsyncClient | None = None,
+                 expected_transport: str | None = None):
         if not base_url and client is None:
             raise ValueError("base_url is required.")
         self._token = token
+        self.expected_transport = expected_transport
+        self.transport: str | None = None
         self._client = client or httpx.AsyncClient(base_url=base_url.rstrip("/"), timeout=timeout)
         self._owns = client is None
         self._caps: SchedulerCapabilities | None = None
@@ -58,6 +62,10 @@ class GatewayScheduleProvider(ScheduleProvider):
             raise self._error(status, body)
         if body.get("apiVersion") != _API_VERSION:
             raise SchedulerCapabilityError(str(body.get("provider", "gateway")), f"API version {body.get('apiVersion')!r} (this client speaks {_API_VERSION})")
+        reported = body.get("transport")
+        self.transport = reported if isinstance(reported, str) else None
+        if self.expected_transport is not None and self.transport is not None and self.transport.lower() != self.expected_transport.strip().lower():
+            raise SchedulerTransportMismatchError(self.expected_transport, self.transport)
         self._caps = SchedulerCapabilities(
             provider=str(body.get("provider", "gateway")), events=bool(body.get("events")), commands=bool(body.get("commands")),
             cancel=bool(body.get("cancel")), reschedule=bool(body.get("reschedule")), idempotent_create=bool(body.get("idempotentCreate")),

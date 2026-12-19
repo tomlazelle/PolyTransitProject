@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
   ContractValidationError, GatewayScheduleProvider, Scheduler, ScheduleConflictError, ScheduleRejectedError, SchedulerAuthError, SchedulerCapabilityError,
-  SchedulerUnavailableError, createProvider, formatInstant, parseInstant, scheduleId, type ScheduleRequest,
+  SchedulerTransportMismatchError, SchedulerUnavailableError, SchedulingError, createProvider, formatInstant, parseInstant, scheduleId, type ScheduleRequest,
 } from "../src/index.js";
 
 const NAME = "orders.order-cancelled";
@@ -55,6 +55,20 @@ describe("gateway provider", () => {
     expect(p.capabilities).toMatchObject({ provider: "native-postgres", ownerChecks: true, cancel: true });
     expect(p.maxBodyBytes).toBe(1048576);
     expect(p.servedContracts).toEqual([{ name: NAME, version: "1.0" }]);
+  });
+
+  it("a gateway for another transport is refused before anything is scheduled; no expectation or no reported transport is accepted", async () => {
+    const reporting = (transport?: string) => (async () => json(200, transport ? { ...CAPS, transport } : CAPS)) as unknown as typeof fetch;
+    const mismatch = await new GatewayScheduleProvider({ baseUrl: "http://x", fetch: reporting("rabbitmq"), expectedTransport: "azureservicebus" }).open().catch((e) => e);
+    expect(mismatch).toBeInstanceOf(SchedulerTransportMismatchError);
+    expect(mismatch).toBeInstanceOf(SchedulingError);
+    expect(mismatch).toMatchObject({ expected: "azureservicebus", gateway: "rabbitmq" });
+    expect(String(mismatch.message)).toMatch(/azureservicebus.*rabbitmq/);
+    for (const [reported, expected] of [["azureservicebus", "AzureServiceBus"], ["azureservicebus", "azureservicebus"], ["azureservicebus", undefined], [undefined, "azureservicebus"]] as const) {
+      const p = new GatewayScheduleProvider({ baseUrl: "http://x", fetch: reporting(reported), expectedTransport: expected });
+      await p.open();
+      expect(p.transport).toBe(reported);
+    }
   });
 
   it("capabilities before open is a clear error; a wrong API version is refused", async () => {

@@ -88,7 +88,7 @@ The rules live in the gateway and its engine and are independent of the transpor
 Shared gateway tests, run once per transport (RabbitMQ is the reference; the same fixtures are run against the Service Bus emulator and LocalStack):
 
 1. Schedule an event with `dueAtUtc` shortly ahead: published once at or after the due time, never before; a raw consumer on the transport receives the envelope with the same `messageId` and headers.
-2. Schedule a command to an existing endpoint: the queue receives it; to a missing endpoint: the schedule ends `failed` after the engine's bounded retries (assert only the final state), no queue is created.
+2. Schedule a command to an existing endpoint: the queue receives it; to a missing endpoint: the dispatch is retried by the engine's bounded retries (the test asserts the recorded attempt and that nothing was delivered; the final `failed` state after the default ten attempts is the engines' own tested behaviour), no queue is created.
 3. Idempotency: same key + content returns the original; same key + different content is `409`; keys are owner-scoped.
 4. Cancel before due: nothing is published. Cancel during dispatch: `409 too_late`. Reschedule moves the delivery.
 5. A crash between publish and bookkeeping redelivers the same `messageId` (at-least-once), and a consumer with the inbox processes it once.
