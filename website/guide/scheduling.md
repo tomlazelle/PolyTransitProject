@@ -174,6 +174,8 @@ services.AddMessaging(o => o.UseRabbitMq());
 services.AddPostgresScheduling(connectionString);   // runWorker: true by default
 ```
 
+A .NET application can also schedule through the gateway like the other SDKs: install `PolyTransit.Scheduling.Gateway` and call `services.AddGatewayScheduling(o => { o.BaseUrl = ...; o.TokenProvider = ...; o.ExpectedTransport = "rabbitmq"; })`; `IMessageScheduler` then calls the gateway and start-up refuses a gateway for another transport.
+
 Hangfire uses `AddHangfireScheduling()` next to your Hangfire storage and `AddHangfireServer`, and Quartz uses `AddQuartzScheduling()` next to your Quartz job store and scheduler nodes. Their registration is in the [Scheduling wiki page](https://github.com/tomlazelle/PolyTransitProject/wiki/Scheduling).
 
 Observable differences: Hangfire rounds a due time up to the next second. Quartz never drops a missed or past-due schedule; it dispatches as soon as a node is back, and `GetStatus` shows `dispatched` with a dispatch time later than the due time. A failed dispatch retries with backoff and then ends `Failed`, keeping its error. A command to an endpoint nobody has started keeps retrying until the attempt limit.

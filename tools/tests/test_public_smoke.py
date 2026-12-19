@@ -46,7 +46,7 @@ class RunTests(unittest.TestCase):
 
     def test_everything_served_passes_and_the_report_validates_against_the_documented_shape(self):
         ids = published.nuget_ids()
-        self.assertEqual(len(ids), 19)
+        self.assertEqual(len(ids), 20)
         fixture = {f"https://api.nuget.org/v3-flatcontainer/{i.lower()}/0.1.0-alpha.2/{i.lower()}.nuspec": (200, b"<package/>") for i in ids}
         fixture["https://registry.npmjs.org/polytransit/0.1.0-alpha.2"] = (200, json.dumps({"dist": {"integrity": "sha512-x"}}).encode())
         fixture["https://pypi.org/pypi/polytransit/0.1.0a2/json"] = (200, json.dumps({"urls": [{"filename": "x.whl", "digests": {"sha256": "ab"}}]}).encode())
@@ -56,7 +56,7 @@ class RunTests(unittest.TestCase):
         code, doc, _ = self.run_with("0.1.0-alpha.2", fixture)
         self.assertEqual(code, 0)
         self.assertEqual(doc["overall"], "pass")
-        self.assertEqual(len(doc["results"]), 19 + 1 + 1 + 3 + 1)
+        self.assertEqual(len(doc["results"]), 20 + 1 + 1 + 3 + 1)
         for key in SCHEMA["required"]:
             self.assertIn(key, doc)
         item = SCHEMA["properties"]["results"]["items"]["properties"]
@@ -87,7 +87,7 @@ class RunTests(unittest.TestCase):
         fixture["https://registry.npmjs.org/polytransit/0.1.0-alpha.2"] = (200, b"<html>captive portal</html>")
         code, doc, _ = self.run_with("0.1.0-alpha.2", fixture)
         self.assertEqual(code, 1)
-        self.assertEqual(sum(r["outcome"] == "pass" for r in doc["results"] if r["ecosystem"] == "nuget"), 19)
+        self.assertEqual(sum(r["outcome"] == "pass" for r in doc["results"] if r["ecosystem"] == "nuget"), 20)
         npm = [r for r in doc["results"] if r["ecosystem"] == "npm"][0]
         self.assertEqual(npm["outcome"], "fail")
         self.assertIn("502", npm["detail"])

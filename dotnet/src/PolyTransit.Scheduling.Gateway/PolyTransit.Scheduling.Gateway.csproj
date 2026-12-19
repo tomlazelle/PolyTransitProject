@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <ProjectReference Include="..\PolyTransit.Abstractions\PolyTransit.Abstractions.csproj" />
+    <ProjectReference Include="..\PolyTransit.Client\PolyTransit.Client.csproj" />
+  </ItemGroup>
+
+  <PropertyGroup>
+    <IsPackable>true</IsPackable>
+    <Description>PolyTransit scheduling gateway client for .NET: schedule events and commands through the HTTP scheduling gateway, the same way Python, TypeScript and Go do.</Description>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);CS1591</NoWarn>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="PolyTransit.Client.Tests" />
+  </ItemGroup>
+
+</Project>

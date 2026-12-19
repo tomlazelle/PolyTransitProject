@@ -118,7 +118,7 @@ The target framework, version and shared package metadata are set in one place, 
 
 | SDK | Path | Install / use | Status |
 | --- | --- | --- | --- |
-| .NET (reference) | [`dotnet/`](dotnet) | 19 NuGet packages (`PolyTransit.*`), see the .NET projects below | alpha |
+| .NET (reference) | [`dotnet/`](dotnet) | 20 NuGet packages (`PolyTransit.*`), see the .NET projects below | alpha |
 | Python 3.11+ | [`python/`](python/README.md) | `pip install -e python` (aio-pika, jsonschema) | alpha |
 | TypeScript / Node 20+ | [`typescript/`](typescript/README.md) | `npm ci && npm run build` in `typescript/` (amqplib, ajv) | alpha |
 | Go 1.26+ | [`go/`](go/README.md) | `go get github.com/tomlazelle/PolyTransitProject/go` (amqp091-go, jsonschema) | alpha |
