@@ -24,9 +24,10 @@ from botocore.exceptions import ClientError  # noqa: E402
 from polytransit import (  # noqa: E402
     Contract, ContractIdentity, ContractValidationError, EndpointNotFoundError, InMemoryInboxStore, Messaging, PublishOutcome, PublishOutcomeUnknownError, PublishRejectedError, SchemaValidator, StartupError,
     TransportCapabilities, TransportProvisioningMode, TransportResourceMissingError, TransportUnavailableError, UnsupportedTransportCapabilityError, classify_publish_outcome,
+    RequestFailedError, RequestFailure, RequestTimeoutError,
 )
 from polytransit.aws_sns_sqs import (  # noqa: E402
-    HEADERS_ATTRIBUTE, PARKED_REASON_ATTRIBUTE, AwsSnsSqsOptions, AwsSnsSqsTransport, command_queue_for, escape, parking_queue_for, queue_for, topic_for,
+    HEADERS_ATTRIBUTE, PARKED_REASON_ATTRIBUTE, AwsSnsSqsOptions, AwsSnsSqsTransport, command_queue_for, escape, parking_queue_for, queue_for, reply_queue_for, reply_queue_prefix_for, topic_for,
 )
 from polytransit.pipeline import Disposition, InboundResult  # noqa: E402
 from polytransit.retry import RetrySchedule  # noqa: E402
@@ -155,18 +156,34 @@ def test_the_default_mode_creates_nothing_and_credentials_come_from_the_aws_chai
     assert o.provisioning_mode is TransportProvisioningMode.VERIFY_EXISTING and o.access_key_id is None and o.profile is None and o.name_prefix == "pt-"
 
 
-def test_capabilities_are_events_and_commands_and_unsupported_ones_fail_deterministically():
+def test_capabilities_are_events_commands_and_requests_and_unsupported_ones_fail_deterministically():
     t = AwsSnsSqsTransport("app", AwsSnsSqsOptions())
     assert t.provider == "aws-sns-sqs"
-    for capability in (TransportCapabilities.EVENTS, TransportCapabilities.CONSUMING, TransportCapabilities.COMMANDS, TransportCapabilities.EVENT_ROUTE_PROVISIONING, TransportCapabilities.CREATES_RESOURCES,
-                       TransportCapabilities.PREPROVISIONED_RESOURCES):
+    for capability in (TransportCapabilities.EVENTS, TransportCapabilities.CONSUMING, TransportCapabilities.COMMANDS, TransportCapabilities.REQUEST_REPLY,
+                       TransportCapabilities.EVENT_ROUTE_PROVISIONING, TransportCapabilities.CREATES_RESOURCES, TransportCapabilities.PREPROVISIONED_RESOURCES):
         assert capability in t.capabilities
-    for capability in (TransportCapabilities.REQUEST_REPLY, TransportCapabilities.NOTIFICATIONS, TransportCapabilities.DELAYED_DELIVERY):
+    for capability in (TransportCapabilities.NOTIFICATIONS, TransportCapabilities.DELAYED_DELIVERY):
         assert capability not in t.capabilities
     m = Messaging("app", transport=t)
     m.sends("scratch.do:1.0", validate=False)                                     # commands are supported now
+    m.requests("a.ask:1.0", "a.answer:1.0", validate=False)                       # so are requests (docs/request-response-cloud-design.md)
     with pytest.raises(UnsupportedTransportCapabilityError) as ex:
-        m.requests("a.ask:1.0", "a.answer:1.0", validate=False)
+        t.require(TransportCapabilities.NOTIFICATIONS)
+    assert ex.value.provider == "aws-sns-sqs" and ex.value.capability is TransportCapabilities.NOTIFICATIONS
+
+
+def test_reply_queue_names_follow_the_net_adapter():
+    sid = "0123456789abcdef0123456789abcdef"
+    assert reply_queue_prefix_for("pt-", "my.app") == "pt-my_papp__reply__"
+    assert reply_queue_for("pt-", f"my.app._reply.{sid}") == f"pt-my_papp__reply__{sid}"
+    assert reply_queue_for("", f"billing._reply.{sid}") == f"billing__reply__{sid}"
+    for bad in ("", "billing._reply", f"billing._reply.{sid.upper()}", f"billing.cmd.{sid}", f"/{sid}", None, 5):
+        with pytest.raises(ValueError):
+            reply_queue_for("pt-", bad)
+    t = AwsSnsSqsTransport("x", AwsSnsSqsOptions())
+    t.validate_reply_owner("billing")
+    with pytest.raises(ValueError, match="cannot be"):
+        t.validate_reply_owner("x" * 45)                       # 3 + 45 + 9 + 32 is more than SQS's 80 characters
 
 
 def test_the_consumer_name_is_the_one_every_sdk_keys_its_inbox_on():
@@ -747,6 +764,189 @@ async def test_a_slow_handler_keeps_its_message_by_extending_the_visibility_time
 
 # -- real AWS (gated; docs/live-cloud.md) -------------------------------------------------------------------------------
 # Every name carries the prefix ``ptsmoke-``: the account's IAM policy and the workflow's sweep only cover ``ptsmoke-*``. Whatever a test creates it deletes in ``finally``.
+# -- request / response (docs/request-response-cloud-design.md), against LocalStack ---------------------------------------
+def _req_bus(app: str, contract: str, *, ask: bool = False, answer=None, **options) -> Messaging:
+    m = Messaging(app, transport=AwsSnsSqsTransport(app, _options(**options)), retry_initial_delay=0.0, retry_jitter=False, max_consumer_attempts=1, shutdown_timeout=5.0)
+    if ask:
+        m.requests(f"{contract}:1.0", f"{contract}.answer:1.0", validate=False)
+    if answer is not None:
+        m.responds(f"{contract}:1.0", f"{contract}.answer:1.0", answer, validate=False)
+    return m
+
+
+def _sqs():
+    return aioboto3.Session(aws_access_key_id="test", aws_secret_access_key="test", region_name="us-east-1").client("sqs", endpoint_url=ENDPOINT)
+
+
+async def _reply_queues(app: str) -> list[str]:
+    async with _sqs() as sqs:
+        return (await sqs.list_queues(QueueNamePrefix=reply_queue_prefix_for("pt-", app))).get("QueueUrls", [])
+
+
+async def _double(ctx):
+    if ctx.payload.get("reject"):
+        raise RequestFailure("not-allowed", "nope")
+    return {"doubled": ctx.payload["n"] * 2}
+
+
+@localstack
+async def test_a_request_gets_its_answer_and_the_reply_queue_lives_only_while_the_process_runs():
+    contract, server, caller_app = _unique(), "rsp" + uuid.uuid4().hex[:8], "cal" + uuid.uuid4().hex[:8]
+    responder, caller = _req_bus(server, contract, answer=_double), _req_bus(caller_app, contract, ask=True)
+    await responder.start()
+    await caller.start()
+    try:
+        assert await _reply_queues(caller_app) == []                                           # nothing yet: no request, no queue, no polling
+        assert await caller.request(contract, server, {"n": 21}, correlation_id="c-ask", timeout=20) == {"doubled": 42}
+        (url,) = await _reply_queues(caller_app)
+        async with _sqs() as sqs:
+            assert (await sqs.get_queue_attributes(QueueUrl=url, AttributeNames=["MessageRetentionPeriod"]))["Attributes"]["MessageRetentionPeriod"] == "60"
+            assert (await sqs.list_queue_tags(QueueUrl=url))["Tags"]["polytransit:owner"] == caller_app
+        with pytest.raises(RequestFailedError) as failed:                                      # a deliberate rejection is not retried
+            await caller.request(contract, server, {"n": 1, "reject": True}, timeout=20)
+        assert failed.value.code == "not-allowed"
+        answers = await asyncio.gather(*(caller.request(contract, server, {"n": n}, timeout=30) for n in range(1, 11)))
+        assert answers == [{"doubled": n * 2} for n in range(1, 11)]
+        with pytest.raises(EndpointNotFoundError):                                             # an endpoint nobody provisioned: reported, never created, nothing awaited
+            await caller.request(contract, "nobody-home", {"n": 1}, timeout=5)
+        assert caller._pending == {} and caller._transport._pending_replies == {}
+    finally:
+        await caller.stop()
+        await responder.stop()
+    assert await _reply_queues(caller_app) == []                                               # deleted at a graceful stop
+
+
+@localstack
+async def test_a_timeout_releases_the_request_a_late_answer_is_dropped_and_a_stopped_caller_is_not_an_error():
+    contract, server, caller_app = _unique(), "rsp" + uuid.uuid4().hex[:8], "cal" + uuid.uuid4().hex[:8]
+    release = asyncio.Event()
+
+    async def slow(ctx):
+        await release.wait()
+        return {"doubled": 0}
+
+    responder, caller = _req_bus(server, contract, answer=slow), _req_bus(caller_app, contract, ask=True)
+    await responder.start()
+    await caller.start()
+    try:
+        with pytest.raises(RequestTimeoutError):
+            await caller.request(contract, server, {"n": 1}, timeout=1)
+        assert caller._pending == {}
+        release.set()
+        await asyncio.sleep(3)                                                                 # the late answer lands in the queue (or is dropped) and nothing breaks
+        assert caller._pending == {}
+        release.clear()
+        pending = asyncio.ensure_future(caller.request(contract, server, {"n": 2}, timeout=30))
+        await asyncio.sleep(2)
+        pending.cancel()
+        await caller.stop()                                                                    # the caller goes away; its queue with it
+        release.set()
+        await asyncio.sleep(3)
+        assert responder.is_ready                                                              # the answer to a queue that no longer exists was dropped, not raised
+    finally:
+        release.set()
+        await asyncio.gather(caller.stop(), responder.stop(), return_exceptions=True)
+
+
+@localstack
+async def test_a_sibling_starting_never_takes_a_live_queue_and_a_deleted_queue_is_created_again():
+    contract, server, caller_app = _unique(), "rsp" + uuid.uuid4().hex[:8], "cal" + uuid.uuid4().hex[:8]
+    responder, first, second = _req_bus(server, contract, answer=_double), _req_bus(caller_app, contract, ask=True), _req_bus(caller_app, contract, ask=True)
+    await responder.start()
+    await first.start()
+    try:
+        assert await first.request(contract, server, {"n": 1}, timeout=20) == {"doubled": 2}
+        await second.start()                                                                   # same application: its start sweeps abandoned queues, but the first one's is fresh
+        assert await second.request(contract, server, {"n": 3}, timeout=20) == {"doubled": 6}
+        assert len(await _reply_queues(caller_app)) == 2
+        assert await first.request(contract, server, {"n": 4}, timeout=20) == {"doubled": 8}
+        async with _sqs() as sqs:
+            for url in await _reply_queues(caller_app):                                        # taken from under both
+                await sqs.delete_queue(QueueUrl=url)
+        answered = None
+        for _ in range(3):
+            try:
+                answered = await first.request(contract, server, {"n": 5}, timeout=6)
+                break
+            except RequestTimeoutError:
+                pass                                                                           # a reply sent while the queue was missing is lost; the next request finds it created again
+        assert answered == {"doubled": 10}
+    finally:
+        await asyncio.gather(first.stop(), second.stop(), responder.stop(), return_exceptions=True)
+
+
+@localstack
+async def test_requests_cross_sdks_a_net_style_requester_gets_a_python_answer_and_a_python_requester_gets_a_net_style_answer():
+    contract, server, caller_app = _unique(), "rsp" + uuid.uuid4().hex[:8], "cal" + uuid.uuid4().hex[:8]
+    queue = command_queue_for("pt-", server, contract)
+
+    def wire(message_id: str, kind: str, extra: dict[str, str], payload: dict, name: str) -> tuple[str, dict[str, str]]:
+        envelope = {"messageId": message_id, "messageType": name, "contractVersion": "1.0", "timestamp": "2026-01-01T00:00:00.000Z", "source": "dotnet-app",
+                    "correlationId": "net-corr", "payload": payload, **({"causationId": extra["x-in-reply-to"]} if "x-in-reply-to" in extra else {})}
+        headers = {"x-message-id": message_id, "x-message-type": name, "x-contract-version": "1.0", "x-messaging-protocol-version": "1", "x-source": "dotnet-app",
+                   "x-correlation-id": "net-corr", "x-message-kind": kind, **extra}
+        return json.dumps(envelope), headers
+
+    async def read(sqs, url: str, wait: int = 15) -> tuple[dict, dict]:
+        deadline = time.monotonic() + wait
+        while time.monotonic() < deadline:
+            messages = (await sqs.receive_message(QueueUrl=url, MaxNumberOfMessages=1, WaitTimeSeconds=2, MessageAttributeNames=["All"])).get("Messages", [])
+            if messages:
+                await sqs.delete_message(QueueUrl=url, ReceiptHandle=messages[0]["ReceiptHandle"])
+                return json.loads(messages[0]["MessageAttributes"][HEADERS_ATTRIBUTE]["StringValue"]), json.loads(messages[0]["Body"])
+        raise AssertionError("nothing arrived")
+
+    # A request written the way the .NET requester writes one (to its own per-process reply queue), answered by Python.
+    responder = _req_bus(server, contract, answer=_double)
+    await responder.start()
+    session, request_id = uuid.uuid4().hex, str(uuid.uuid4())
+    reply_name = f"pt-{escape(caller_app)}__reply__{session}"
+    try:
+        async with _sqs() as sqs:
+            reply_url = (await sqs.create_queue(QueueName=reply_name, Attributes={"MessageRetentionPeriod": "60"}))["QueueUrl"]
+            expires = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(time.time() + 60)) + ".000Z"
+            body, headers = wire(request_id, "request", {"x-endpoint": server, "x-reply-to": f"{caller_app}._reply.{session}", "x-expires-at": expires}, {"n": 21}, contract)
+            await sqs.send_message(QueueUrl=(await sqs.get_queue_url(QueueName=queue))["QueueUrl"], MessageBody=body,
+                                   MessageAttributes={HEADERS_ATTRIBUTE: {"DataType": "String", "StringValue": json.dumps(headers)}})
+            reply_headers, envelope = await read(sqs, reply_url)
+            await sqs.delete_queue(QueueUrl=reply_url)
+        assert reply_headers["x-message-kind"] == "response" and reply_headers["x-in-reply-to"] == request_id and reply_headers["x-reply-status"] == "ok"
+        assert reply_headers["x-message-type"] == f"{contract}.answer" and envelope["payload"] == {"doubled": 42} and envelope["causationId"] == request_id
+        assert envelope["correlationId"] == "net-corr"
+    finally:
+        await responder.stop()
+
+    # A request written by Python, answered the way the .NET responder answers: a message in the caller's reply queue.
+    caller = _req_bus(caller_app, contract, ask=True)
+    await caller.start()
+    try:
+        task = asyncio.ensure_future(caller.request(contract, server, {"n": 4}, timeout=40))
+        async with _sqs() as sqs:
+            request_url = None
+            for _ in range(20):
+                with contextlib.suppress(ClientError):
+                    request_url = (await sqs.get_queue_url(QueueName=queue))["QueueUrl"]
+                    break
+                await asyncio.sleep(0.5)
+            if request_url is None:                                                            # the responder's queue was deleted with its stop: the endpoint is gone
+                with pytest.raises(EndpointNotFoundError):
+                    await task
+                request_url = (await sqs.create_queue(QueueName=queue))["QueueUrl"]
+                task = asyncio.ensure_future(caller.request(contract, server, {"n": 4}, timeout=40))
+            props, envelope = await read(sqs, request_url)
+            assert props["x-message-kind"] == "request" and props["x-endpoint"] == server and props["x-expires-at"].endswith("Z")
+            assert props["x-reply-to"].startswith(f"{caller_app}._reply.") and envelope["payload"] == {"n": 4}
+            reply_to = props["x-reply-to"]
+            reply_id = str(uuid.uuid4())
+            body, headers = wire(reply_id, "response", {"x-in-reply-to": props["x-message-id"], "x-reply-status": "ok"}, {"doubled": 8}, f"{contract}.answer")
+            await sqs.send_message(QueueUrl=(await sqs.get_queue_url(QueueName=reply_queue_for("pt-", reply_to)))["QueueUrl"], MessageBody=body,
+                                   MessageAttributes={HEADERS_ATTRIBUTE: {"DataType": "String", "StringValue": json.dumps(headers)}})
+            await sqs.delete_queue(QueueUrl=request_url)
+        assert await task == {"doubled": 8}
+    finally:
+        await caller.stop()
+
+
 REAL_PREFIX = "ptsmoke-"
 
 

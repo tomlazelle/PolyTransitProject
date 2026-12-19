@@ -8,7 +8,7 @@ PolyTransit has three broker adapters. RabbitMQ is built into every SDK. Azure S
 
 - **Same application code:** for events and commands, switching broker changes how `Messaging` is built, not how you publish or consume.
 - **Three adapters:** RabbitMQ is built into every SDK; Azure Service Bus and AWS SNS/SQS are optional packages, so a RabbitMQ-only service pulls in no cloud SDK.
-- **RabbitMQ does the most:** all three carry events and commands; request and response, registry notifications and `polytransit-admin` are RabbitMQ only.
+- **RabbitMQ does the most:** all three carry events and commands; request and response also works on Azure and AWS in .NET and Python, while registry notifications and `polytransit-admin` are RabbitMQ only.
 - **Fail loudly, never emulate:** a missing capability raises an unsupported-capability error; a command is never published as an event.
 - **One provisioning model:** `CreateIfMissing` or `VerifyExisting` on the Azure and AWS adapters, defaulting to `VerifyExisting`; RabbitMQ always declares its topology.
 - **Five publish outcomes:** accepted, not sent, rejected, unroutable and unknown are the same everywhere, except that unroutable is only reported where the broker can tell (RabbitMQ).
@@ -19,7 +19,7 @@ PolyTransit has three broker adapters. RabbitMQ is built into every SDK. Azure S
 | --- | --- | --- | --- |
 | Events (publish and subscribe) | yes | yes | yes |
 | Commands (one queue per endpoint and contract) | yes | yes | yes |
-| Request and response | yes | no | no |
+| Request and response | yes | .NET and Python | .NET and Python |
 | Registry change notifications | yes | no | no |
 | Delayed retry (retry delays) | yes, in broker wait queues | yes, scheduled copies | yes, delivery delay, at most 15 minutes |
 | Report a publish nobody received (`FailOnUnroutable`) | yes, opt-in | no | no |
@@ -30,7 +30,7 @@ PolyTransit has three broker adapters. RabbitMQ is built into every SDK. Azure S
 A feature the transport lacks fails loudly: at startup when you register a command or request handler, otherwise at the call, with an "unsupported capability" error that names the adapter and the capability. Nothing is emulated. A command is never published as an event, and a scheduled message is never delivered immediately.
 
 ::: warning Support
-Request and response, registry notifications and the `polytransit-admin` tool work on RabbitMQ only, in every SDK. See the [feature matrix](/reference/feature-matrix) (`docs/feature-matrix.json`, rows `replies`, `notifications`, `admin`).
+Registry notifications and the `polytransit-admin` tool work on RabbitMQ only, in every SDK. Request and response works on RabbitMQ in every SDK and on Azure Service Bus and AWS SNS/SQS in .NET and Python (TypeScript and Go: not yet). See the [feature matrix](/reference/feature-matrix) (`docs/feature-matrix.json`, rows `replies`, `notifications`, `admin`).
 :::
 
 ## Which adapter exists in which SDK

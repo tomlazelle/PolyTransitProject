@@ -48,7 +48,7 @@ Real-cloud evidence: rabbitmq: **not-applicable**; azure-service-bus: **passed**
 | --- | --- | --- | --- |
 | pubsub | native ([python-pubsub](#evidence-python-pubsub)) | native ([python-azure-events](#evidence-python-azure-events)) · **live 2026-12-16** | native ([python-aws-events](#evidence-python-aws-events)) · **live 2026-12-16** |
 | commands | native ([python-commands](#evidence-python-commands)) | native ([python-azure-events](#evidence-python-azure-events)) · **live 2026-12-16** | native ([python-aws-events](#evidence-python-aws-events)) · **live 2026-12-16** |
-| replies | native ([python-replies](#evidence-python-replies)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
+| replies | native ([python-replies](#evidence-python-replies)) | native ([python-azure-replies](#evidence-python-azure-replies)) | native ([python-aws-replies](#evidence-python-aws-replies)) |
 | validation | native ([python-validation](#evidence-python-validation)) | native ([python-azure-events](#evidence-python-azure-events)) | native ([python-aws-events](#evidence-python-aws-events)) |
 | inbox | native ([python-inbox](#evidence-python-inbox)) | native ([python-azure-events](#evidence-python-azure-events)) · **live 2026-12-16** | native ([python-aws-events](#evidence-python-aws-events)) · **live 2026-12-16** |
 | outbox | native ([python-outbox](#evidence-python-outbox)) | native ([python-azure-events](#evidence-python-azure-events), [python-outbox](#evidence-python-outbox)) · **live 2026-12-16** | native ([python-aws-events](#evidence-python-aws-events), [python-outbox](#evidence-python-outbox)) · **live 2026-12-16** |
@@ -144,7 +144,7 @@ Tests: No shipped implementation to test.
 
 ### Evidence net-cloud-limits
 
-Request/reply on the clouds is .NET only (net-azure-replies, net-aws-replies). The cloud adapters implement no registry notification listeners. Failed-message inspection, counting and replay on the clouds are a library API (net-cloud-admin), not a CLI.
+Request/reply on the clouds is .NET and Python only (net-azure-replies, net-aws-replies, python-azure-replies, python-aws-replies). The cloud adapters implement no registry notification listeners. Failed-message inspection, counting and replay on the clouds are a library API (net-cloud-admin), not a CLI.
 
 Sources: [docs/transports.md](../docs/transports.md), [docs/failed-messages.md](../docs/failed-messages.md).
 
@@ -200,7 +200,7 @@ Tests: [dotnet/tests/PolyTransit.IntegrationTests/AwsSnsSqsTransportConformanceT
 
 ### Evidence net-replies
 
-Request/reply is supported on RabbitMQ and, for .NET, on Azure Service Bus (net-azure-replies) and AWS SNS/SQS (net-aws-replies).
+Request/reply is supported on RabbitMQ and, for .NET and Python, on Azure Service Bus (net-azure-replies, python-azure-replies) and AWS SNS/SQS (net-aws-replies, python-aws-replies).
 
 Sources: [dotnet/src/PolyTransit.Client/Publishing/RequestSender.cs](../dotnet/src/PolyTransit.Client/Publishing/RequestSender.cs).
 
@@ -621,6 +621,22 @@ Request/reply on AWS SNS/SQS: one short-lived reply queue per process, created b
 Sources: [dotnet/src/PolyTransit.AwsSnsSqs/AwsSnsSqsTransport.Replies.cs](../dotnet/src/PolyTransit.AwsSnsSqs/AwsSnsSqsTransport.Replies.cs), [docs/request-response-cloud-design.md](../docs/request-response-cloud-design.md), [docs/aws-sns-sqs.md](../docs/aws-sns-sqs.md).
 
 Tests: [dotnet/tests/PolyTransit.IntegrationTests/AwsRequestResponseTests.cs](../dotnet/tests/PolyTransit.IntegrationTests/AwsRequestResponseTests.cs), [dotnet/tests/PolyTransit.IntegrationTests/AwsSnsSqsTransportConformanceTests.cs](../dotnet/tests/PolyTransit.IntegrationTests/AwsSnsSqsTransportConformanceTests.cs), [dotnet/tests/PolyTransit.Transport.Conformance/TransportConformanceTests.cs](../dotnet/tests/PolyTransit.Transport.Conformance/TransportConformanceTests.cs).
+
+### Evidence python-azure-replies
+
+Request/reply on Azure Service Bus with the .NET wire: one session-enabled queue <application>._reply, one session per process, replies with a one-minute TTL. Tests run against the Service Bus emulator, including a requester and a responder written the way the .NET transport writes its messages (raw wire, not the .NET assembly); no real-namespace run yet.
+
+Sources: [python/src/polytransit/azure_servicebus.py](../python/src/polytransit/azure_servicebus.py), [docs/request-response-cloud-design.md](../docs/request-response-cloud-design.md), [docs/azure-service-bus-python.md](../docs/azure-service-bus-python.md).
+
+Tests: [python/tests/test_azure_servicebus.py](../python/tests/test_azure_servicebus.py).
+
+### Evidence python-aws-replies
+
+Request/reply on AWS SNS/SQS with the .NET wire: one short-lived reply queue per process, created by the first request, read only while a request is pending, deleted at a graceful stop, abandoned ones swept at the next start. Tests run against LocalStack, including a requester and a responder written the way the .NET transport writes its messages (raw wire, not the .NET assembly); no real-account run yet.
+
+Sources: [python/src/polytransit/aws_sns_sqs.py](../python/src/polytransit/aws_sns_sqs.py), [docs/request-response-cloud-design.md](../docs/request-response-cloud-design.md), [docs/aws-sns-sqs-python.md](../docs/aws-sns-sqs-python.md).
+
+Tests: [python/tests/test_aws_sns_sqs.py](../python/tests/test_aws_sns_sqs.py).
 
 ## Maintenance gate
 
