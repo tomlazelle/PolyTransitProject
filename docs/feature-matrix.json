@@ -18,7 +18,7 @@
       "tests": [
         "dotnet/tests/PolyTransit.Client.Tests/TransportCapabilityTests.cs"
       ],
-      "note": "Request/reply on the clouds is .NET only (net-azure-replies, net-aws-replies). The cloud adapters implement no registry notification listeners. Failed-message inspection, counting and replay on the clouds are a library API (net-cloud-admin), not a CLI."
+      "note": "Request/reply on the clouds is .NET and Python only (net-azure-replies, net-aws-replies, python-azure-replies, python-aws-replies). The cloud adapters implement no registry notification listeners. Failed-message inspection, counting and replay on the clouds are a library API (net-cloud-admin), not a CLI."
     },
     "python-outbox": {
       "sources": [
@@ -99,7 +99,7 @@
       "tests": [
         "dotnet/tests/PolyTransit.Client.Tests/RequestTests.cs"
       ],
-      "note": "Request/reply is supported on RabbitMQ and, for .NET, on Azure Service Bus (net-azure-replies) and AWS SNS/SQS (net-aws-replies)."
+      "note": "Request/reply is supported on RabbitMQ and, for .NET and Python, on Azure Service Bus (net-azure-replies, python-azure-replies) and AWS SNS/SQS (net-aws-replies, python-aws-replies)."
     },
     "net-validation": {
       "sources": [
@@ -630,6 +630,28 @@
         "dotnet/tests/PolyTransit.Transport.Conformance/TransportConformanceTests.cs"
       ],
       "note": "Request/reply on AWS SNS/SQS: one short-lived reply queue per process, created by the first request, read only while a request is pending, deleted at a graceful stop, abandoned ones swept at the next start. Shared conformance scenarios and end-to-end tests run against LocalStack; no real-account run yet."
+    },
+    "python-azure-replies": {
+      "sources": [
+        "python/src/polytransit/azure_servicebus.py",
+        "docs/request-response-cloud-design.md",
+        "docs/azure-service-bus-python.md"
+      ],
+      "tests": [
+        "python/tests/test_azure_servicebus.py"
+      ],
+      "note": "Request/reply on Azure Service Bus with the .NET wire: one session-enabled queue <application>._reply, one session per process, replies with a one-minute TTL. Tests run against the Service Bus emulator, including a requester and a responder written the way the .NET transport writes its messages (raw wire, not the .NET assembly); no real-namespace run yet."
+    },
+    "python-aws-replies": {
+      "sources": [
+        "python/src/polytransit/aws_sns_sqs.py",
+        "docs/request-response-cloud-design.md",
+        "docs/aws-sns-sqs-python.md"
+      ],
+      "tests": [
+        "python/tests/test_aws_sns_sqs.py"
+      ],
+      "note": "Request/reply on AWS SNS/SQS with the .NET wire: one short-lived reply queue per process, created by the first request, read only while a request is pending, deleted at a graceful stop, abandoned ones swept at the next start. Tests run against LocalStack, including a requester and a responder written the way the .NET transport writes its messages (raw wire, not the .NET assembly); no real-account run yet."
     }
   },
   "rows": [
@@ -1056,9 +1078,9 @@
           ]
         },
         "replies": {
-          "implementation": "unsupported",
+          "implementation": "native",
           "evidence": [
-            "cloud-gaps"
+            "python-azure-replies"
           ]
         },
         "validation": {
@@ -1165,9 +1187,9 @@
           ]
         },
         "replies": {
-          "implementation": "unsupported",
+          "implementation": "native",
           "evidence": [
-            "cloud-gaps"
+            "python-aws-replies"
           ]
         },
         "validation": {

@@ -83,6 +83,26 @@
               "MaxDeliveryCount": 10,
               "RequiresSession": false
             }
+          },
+          {
+            "Name": "azapp1._reply",
+            "Properties": {
+              "DeadLetteringOnMessageExpiration": false,
+              "DefaultMessageTimeToLive": "PT1H",
+              "LockDuration": "PT30S",
+              "MaxDeliveryCount": 1,
+              "RequiresSession": true
+            }
+          },
+          {
+            "Name": "azapp2._reply",
+            "Properties": {
+              "DeadLetteringOnMessageExpiration": false,
+              "DefaultMessageTimeToLive": "PT1H",
+              "LockDuration": "PT30S",
+              "MaxDeliveryCount": 1,
+              "RequiresSession": true
+            }
           }
         ],
         "Topics": [

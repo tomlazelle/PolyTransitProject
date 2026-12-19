@@ -7,8 +7,8 @@ queue; two applications each get their own copy. A Python producer and a .NET co
 The queue message body is the canonical JSON envelope; every header travels in one message attribute (``polytransit-headers``, a JSON object, because AWS allows ten
 attributes per message). Messages a handler gave up on are moved to the queue's parking queue (``<queue>__dlq``) with a reason attribute.
 
-This module needs the optional ``aws`` extra (``pip install "polytransit[aws]"``); importing ``polytransit`` itself never loads it. Point-to-point commands (PT-941) go straight to one SQS queue per endpoint and contract. Request/response,
-notifications and native scheduling are not supported here and fail deterministically
+This module needs the optional ``aws`` extra (``pip install "polytransit[aws]"``); importing ``polytransit`` itself never loads it. Point-to-point commands (PT-941) go straight to one SQS queue per endpoint and contract. Request/response
+(docs/request-response-cloud-design.md) gives every process one short-lived reply queue. Notifications and native scheduling are not supported here and fail deterministically
 (:class:`~polytransit.transport.UnsupportedTransportCapabilityError`).
 
 >>> from polytransit.aws_sns_sqs import AwsSnsSqsOptions, AwsSnsSqsTransport
@@ -23,9 +23,11 @@ import json
 import logging
 import re
 import time
+import uuid
 from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
-from typing import Any
+from datetime import datetime, timezone
+from typing import Any, Awaitable, Callable
 
 try:
     import aioboto3
@@ -37,8 +39,8 @@ except ImportError as _ex:   # pragma: no cover - exercised only without the ext
 from . import topology
 from .contracts import ContractIdentity
 from .envelope import (
-    H_ERROR_CONSUMER, H_ERROR_TIMESTAMP, H_INVALID_CONSUMER, H_INVALID_ERRORS, H_INVALID_TIMESTAMP, H_MESSAGE_ID, H_RETRY_COUNT, H_RETRY_REASON, H_RETRY_TIMESTAMP,
-    utc_now,
+    H_ERROR_CONSUMER, H_ERROR_TIMESTAMP, H_EXPIRES_AT, H_IN_REPLY_TO, H_INVALID_CONSUMER, H_INVALID_ERRORS, H_INVALID_TIMESTAMP, H_MESSAGE_ID, H_MESSAGE_KIND,
+    H_REPLY_TO, H_RETRY_COUNT, H_RETRY_REASON, H_RETRY_TIMESTAMP, utc_now,
 )
 from .errors import EndpointNotFoundError, PublishOutcomeUnknownError, PublishRejectedError, StartupError, TransportUnavailableError
 from .pipeline import Disposition, InboundResult, read_retry_count
@@ -56,6 +58,10 @@ MAX_QUEUE_LENGTH = 80
 PARKING_SUFFIX = "__dlq"
 SUBSCRIPTION_DEAD_LETTER_SUFFIX = "__sdl"
 COMMAND_SUFFIX = "__cmd"
+REPLY_INFIX = "__reply__"
+#: A reply queue of a crashed process is deleted by the next start of the same application once it is this idle (a live process touches its queue more often).
+REPLY_QUEUE_MAX_IDLE = 15 * 60.0
+REPLY_QUEUE_TOUCH_EVERY = 5 * 60.0
 SEPARATOR = "__"
 HEADERS_ATTRIBUTE = "polytransit-headers"
 PARKED_REASON_ATTRIBUTE = "polytransit-parked-reason"
@@ -107,6 +113,21 @@ def command_queue_for(prefix: str, endpoint: str, contract_name: str) -> str:
     for names that can never be a queue."""
     return _check(prefix + escape(endpoint) + SEPARATOR + escape(contract_name) + COMMAND_SUFFIX, MAX_QUEUE_LENGTH - len(PARKING_SUFFIX), f"{endpoint} / {contract_name}",
                   "an SQS command queue (and its parking queue)")
+
+
+def reply_queue_prefix_for(prefix: str, application_name: str) -> str:
+    """The name every reply queue of ``application_name`` starts with (what the start-up sweep lists)."""
+    return prefix + escape(application_name) + REPLY_INFIX
+
+
+def reply_queue_for(prefix: str, reply_address: str) -> str:
+    """The queue and nothing else a validated reply address names: ``<application>._reply.<32 hex>`` maps to ``<prefix><application>__reply__<hex>``, so a hostile
+    ``x-reply-to`` can name only a reply queue. Raises ``ValueError`` for an invalid address or a name SQS cannot take."""
+    if not topology.valid_reply_address(reply_address):
+        raise ValueError(f"'{reply_address}' is not a valid reply address.")
+    split = len(reply_address) - 33   # '.' + 32 hex
+    application = reply_address[:split - len("._reply")]
+    return _check(reply_queue_prefix_for(prefix, application) + reply_address[split + 1:], MAX_QUEUE_LENGTH, application, "an SQS reply queue")
 
 
 def parking_queue_for(queue: str) -> str:
@@ -233,7 +254,8 @@ class AwsSnsSqsTransport(MessageTransport):
             raise ValueError("application_name is required")
         self.application_name = application_name
         self._options = options
-        self.capabilities = (TransportCapabilities.EVENTS | TransportCapabilities.CONSUMING | TransportCapabilities.COMMANDS | TransportCapabilities.EVENT_ROUTE_PROVISIONING
+        self.capabilities = (TransportCapabilities.EVENTS | TransportCapabilities.CONSUMING | TransportCapabilities.COMMANDS | TransportCapabilities.REQUEST_REPLY
+                             | TransportCapabilities.EVENT_ROUTE_PROVISIONING
                              | TransportCapabilities.CREATES_RESOURCES | TransportCapabilities.PREPROVISIONED_RESOURCES | TransportCapabilities.FAILED_MESSAGE_INSPECT
                              | TransportCapabilities.FAILED_MESSAGE_COUNT | TransportCapabilities.FAILED_MESSAGE_REPLAY)
         self._publishes: list[ContractIdentity] = []
@@ -244,6 +266,16 @@ class AwsSnsSqsTransport(MessageTransport):
         self._caller: str | None = None
         self._topic_arns: dict[str, str] = {}
         self._command_urls: dict[str, str] = {}
+        self._reply_address: str | None = None             # request/response: this process's address, its queue (created by the first request), what is awaited
+        self._reply_queue: str | None = None
+        self._reply_url: str | None = None
+        self._on_reply: Callable[[InboundTransportMessage], Awaitable[None]] | None = None
+        self._pending_replies: dict[str, float] = {}       # request message id -> deadline (epoch seconds)
+        self._reply_targets: dict[str, str] = {}           # reply queue name -> url (queues of callers this process answers)
+        self._reply_loop_task: asyncio.Task[None] | None = None
+        self._reply_keepalive_task: asyncio.Task[None] | None = None
+        self._reply_queue_lock = asyncio.Lock()
+        self._touch_toggle = False
         self._workers: list[asyncio.Task[None]] = []
         self._retry = RetrySchedule(5, 0.0, 0.0, 1.0, False)
         self._stopping = asyncio.Event()
@@ -312,8 +344,10 @@ class AwsSnsSqsTransport(MessageTransport):
 
     async def _dispose_clients(self) -> None:
         self._started = False
+        await self._cancel_reply_tasks()
         self._topic_arns.clear()
         self._command_urls.clear()
+        self._reply_targets.clear()
         stack, self._stack = self._stack, None
         self._sns = self._sqs = None
         if stack is not None:
@@ -322,6 +356,7 @@ class AwsSnsSqsTransport(MessageTransport):
 
     async def stop(self) -> None:
         await self.stop_consuming()
+        await self._stop_replies()   # after the handlers drained: one of them may still be asking
         await self._dispose_clients()
 
     # -- provisioning ---------------------------------------------------------------------------------------
@@ -557,8 +592,13 @@ class AwsSnsSqsTransport(MessageTransport):
                     if isinstance(ex, ClientError) and _is_denied(ex):
                         raise PublishRejectedError(f"Not authorized to look up the command queue '{queue}': {ex}") from ex
                     raise TransportUnavailableError(f"AWS could not look up the command queue '{queue}' ({ex}); nothing was sent.") from ex
-            await sqs.send_message(QueueUrl=url, MessageBody=message.body.decode("utf-8"),
-                                         MessageAttributes={HEADERS_ATTRIBUTE: {"DataType": "String", "StringValue": json.dumps(dict(message.headers))}})
+            armed = await self._arm_reply(message)   # a request of this process: its reply queue exists and is read before the request can be answered
+            try:
+                await sqs.send_message(QueueUrl=url, MessageBody=message.body.decode("utf-8"),
+                                       MessageAttributes={HEADERS_ATTRIBUTE: {"DataType": "String", "StringValue": json.dumps(dict(message.headers))}})
+            except BaseException:
+                self._pending_replies.pop(armed or "", None)   # it never left: nothing can answer it, so nothing should be polled for it
+                raise
             self._last_problem = 0.0
             self.stats.published += 1
         except Exception as ex:  # noqa: BLE001
@@ -591,6 +631,227 @@ class AwsSnsSqsTransport(MessageTransport):
                 return PublishRejectedError(f"{service} refused the message for {kind} '{topic}': {ex}")
         self._note_problem()   # a timeout, a connection failure or a server error: the message may or may not have been accepted
         return PublishOutcomeUnknownError(f"{service} did not confirm the message for {kind} '{topic}' ({ex}). It may or may not have been accepted.")
+
+    # -- request / response (docs/request-response-cloud-design.md) -----------------------------------------
+    # SQS cannot receive "only my messages" from a shared queue, so every process owns a short-lived queue <prefix><application>__reply__<32 hex>, created when its
+    # first request starts and read only while a request is pending.
+    def validate_reply_owner(self, application_name: str) -> None:
+        reply_queue_for(self._options.name_prefix, topology.reply_queue_name(application_name, "0" * 32))
+
+    def is_valid_reply_address(self, address: object) -> bool:
+        return topology.valid_reply_address(address)
+
+    async def start_reply_consumer(self, on_reply: Callable[[InboundTransportMessage], Awaitable[None]]) -> str:
+        """The reply address of this process (new at every start). Its queue is created by the first request; abandoned queues of this application are swept now."""
+        if self._sqs is None or not self._started:
+            raise StartupError("The AWS SNS/SQS transport has not been started.")
+        await self._stop_replies()   # a second start replaces the first
+        address = topology.reply_queue_name(self.application_name, uuid.uuid4().hex)
+        queue = reply_queue_for(self._options.name_prefix, address)   # validates the length now, not at the first request
+        self._on_reply, self._reply_address, self._reply_queue, self._reply_url = on_reply, address, queue, None
+        await self._sweep_abandoned_reply_queues(queue)
+        log.info("Reply address %s ready (the queue %s is created by the first request)", address, queue)
+        return address
+
+    async def _arm_reply(self, message: OutboundTransportMessage) -> str | None:
+        """Called before a command leaves: when it is a request of this process, make sure its reply queue exists and is read until the request's deadline."""
+        headers = message.headers
+        request_id = headers.get(H_MESSAGE_ID)
+        if (self._reply_address is None or headers.get(H_MESSAGE_KIND) != "request" or headers.get(H_REPLY_TO) != self._reply_address or not request_id):
+            return None
+        deadline = time.time() + (message.ttl_seconds or 60.0)
+        try:
+            if headers.get(H_EXPIRES_AT):
+                deadline = datetime.fromisoformat(headers[H_EXPIRES_AT].replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            log.warning("Request %s has an unreadable %s header; its reply is awaited for %gs", request_id, H_EXPIRES_AT, message.ttl_seconds or 60.0)
+        await self._ensure_reply_queue()
+        key = request_id.lower()
+        self._pending_replies[key] = deadline
+        if self._reply_loop_task is None or self._reply_loop_task.done():
+            self._reply_loop_task = asyncio.create_task(self._reply_loop(), name=f"sqs-reply:{self._reply_queue}")
+        if self._reply_keepalive_task is None or self._reply_keepalive_task.done():
+            self._reply_keepalive_task = asyncio.create_task(self._keep_reply_queue_alive(), name=f"sqs-reply-touch:{self._reply_queue}")
+        return key
+
+    async def _ensure_reply_queue(self) -> None:
+        if self._reply_url is not None:
+            return
+        async with self._reply_queue_lock:
+            if self._reply_url is not None:
+                return
+            sqs, queue = self._sqs, self._reply_queue
+            if sqs is None or queue is None:
+                raise TransportUnavailableError("Cannot request: the transport is not started (or was stopped).")
+            try:
+                # Created even under VERIFY_EXISTING (the single exception, docs/request-response-cloud-design.md): a per-process queue cannot exist in infrastructure code.
+                self._reply_url = (await sqs.create_queue(QueueName=queue, Attributes={"MessageRetentionPeriod": "60", "VisibilityTimeout": "30"},
+                                                          tags={"polytransit:owner": self.application_name}))["QueueUrl"]
+                log.info("Reply queue %s created", queue)
+            except ClientError as ex:
+                if _is_denied(ex):
+                    raise TransportResourceMissingError(queue, f"Not authorized to create the reply queue '{queue}' (sqs:CreateQueue and sqs:TagQueue on "
+                                                               f"'{reply_queue_prefix_for(self._options.name_prefix, self.application_name)}*'). A requesting application needs this even "
+                                                               "with VERIFY_EXISTING: its reply queue is private to the process and cannot be pre-created.") from ex
+                if self.is_unreachable(ex):
+                    raise TransportUnavailableError(f"AWS could not be reached while creating the reply queue '{queue}': {ex}") from ex
+                raise
+            except BotoCoreError as ex:
+                raise TransportUnavailableError(f"AWS could not be reached while creating the reply queue '{queue}': {ex}") from ex
+
+    async def _reply_loop(self) -> None:
+        """Reads the reply queue while any request is pending: long polling, so nothing is received, and nothing is billed beyond one poll per wait, once none is."""
+        opts = self._options
+        while True:
+            now = time.time()
+            for key in [k for k, deadline in self._pending_replies.items() if deadline < now]:
+                del self._pending_replies[key]
+            if not self._pending_replies:
+                return   # idle: no receive calls until the next request (decided with no await in between, so a request arming now starts a new loop)
+            sqs, url = self._sqs, self._reply_url
+            try:
+                if sqs is None:
+                    return
+                if url is None:   # taken from under us (the keep-alive saw it gone): create it again so the next reply can land
+                    await self._ensure_reply_queue()
+                    continue
+                response = await sqs.receive_message(QueueUrl=url, MaxNumberOfMessages=10, WaitTimeSeconds=opts.wait_time_seconds, MessageAttributeNames=["All"])
+                self._last_problem = 0.0
+                batch = response.get("Messages", [])
+                for message in batch:
+                    try:
+                        headers = self._read_headers(message)
+                        if headers is not None and H_MESSAGE_ID in headers:
+                            self._pending_replies.pop((headers.get(H_IN_REPLY_TO) or "").lower(), None)
+                            assert self._on_reply is not None
+                            await self._on_reply(InboundTransportMessage(message["Body"].encode("utf-8"), headers, headers.get(H_MESSAGE_ID)))
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception:  # noqa: BLE001
+                        log.warning("Could not process a reply from %s", self._reply_queue, exc_info=True)
+                    try:   # a reply is never retried: a lost reply is a timeout
+                        await sqs.delete_message(QueueUrl=url, ReceiptHandle=message["ReceiptHandle"])
+                    except Exception as ex:  # noqa: BLE001
+                        if isinstance(ex, asyncio.CancelledError):
+                            raise
+                        log.debug("Could not delete a reply message: %s", ex)
+                if not batch and opts.wait_time_seconds == 0:
+                    await asyncio.sleep(1.0)   # short polling returns at once: never a tight request loop
+            except asyncio.CancelledError:
+                raise
+            except Exception as ex:  # noqa: BLE001
+                if isinstance(ex, ClientError) and _code(ex) in _NO_QUEUE:
+                    # Taken from under us (an operator, a sweeper): create it again so the next reply can land; replies already sent to it are lost and those requests time out.
+                    log.warning("The reply queue %s disappeared; creating it again", self._reply_queue)
+                    self._reply_url = None
+                    try:
+                        await self._ensure_reply_queue()
+                    except Exception as inner:  # noqa: BLE001
+                        if isinstance(inner, asyncio.CancelledError):
+                            raise
+                        log.warning("Could not create the reply queue %s again: %s", self._reply_queue, inner)
+                        await asyncio.sleep(2.0)
+                    continue
+                self._note_problem()
+                log.warning("Receiving from the reply queue %s failed; trying again shortly (pending requests time out if it does not recover): %s", self._reply_queue, ex)
+                await asyncio.sleep(2.0)
+
+    async def _keep_reply_queue_alive(self) -> None:
+        """Touches the queue every few minutes for as long as the transport runs, so a sibling instance starting later never takes an idle but live process's queue for an
+        abandoned one (the queue is only read while a request is pending, but it must stay alive in between)."""
+        while True:
+            await asyncio.sleep(REPLY_QUEUE_TOUCH_EVERY)
+            try:
+                # A different value each time: SQS may not count an unchanged attribute as a modification.
+                self._touch_toggle = not self._touch_toggle
+                if self._sqs is not None and self._reply_url is not None:
+                    await self._sqs.set_queue_attributes(QueueUrl=self._reply_url, Attributes={"VisibilityTimeout": "31" if self._touch_toggle else "30"})
+            except asyncio.CancelledError:
+                raise
+            except Exception as ex:  # noqa: BLE001
+                if isinstance(ex, ClientError) and _code(ex) in _NO_QUEUE:
+                    self._reply_url = None   # taken from under us: the next request creates it again
+                else:
+                    log.warning("Could not refresh the reply queue %s (sqs:SetQueueAttributes): a sibling instance of this application may delete it as abandoned: %s",
+                                self._reply_queue, ex)
+
+    async def publish_reply(self, reply_to: str, message: OutboundTransportMessage) -> None:
+        """Send a reply to the caller's queue. A caller whose queue no longer exists is gone: nobody is waiting, so the reply is dropped (as RabbitMQ drops an unroutable one)."""
+        sqs = self._sqs
+        if sqs is None or not self._started:
+            raise TransportUnavailableError("Cannot reply: the transport is not started (or was stopped).")
+        queue = reply_queue_for(self._options.name_prefix, reply_to)   # only ever a reply queue
+        try:
+            url = self._reply_targets.get(queue)
+            if url is None:
+                owner = self._options.command_queue_owner_account_id
+                url = (await sqs.get_queue_url(QueueName=queue, **({"QueueOwnerAWSAccountId": owner} if owner else {})))["QueueUrl"]
+                if len(self._reply_targets) > 1000:
+                    self._reply_targets.clear()
+                self._reply_targets[queue] = url
+            await sqs.send_message(QueueUrl=url, MessageBody=message.body.decode("utf-8"),
+                                   MessageAttributes={HEADERS_ATTRIBUTE: {"DataType": "String", "StringValue": json.dumps(dict(message.headers))}})
+            self._last_problem = 0.0
+        except Exception as ex:  # noqa: BLE001
+            if isinstance(ex, (asyncio.CancelledError, GeneratorExit)):
+                raise
+            if isinstance(ex, ClientError) and _code(ex) in _NO_QUEUE:
+                self._reply_targets.pop(queue, None)
+                log.debug("Dropped a reply to %s: the caller no longer exists", reply_to)   # nobody is waiting; as on RabbitMQ, not an error
+                return
+            raise self._translate(queue, ex, "SQS", "queue") from ex
+
+    async def _sweep_abandoned_reply_queues(self, own_queue: str) -> None:
+        """Deletes this application's reply queues that nothing has touched for 15 minutes: the leftovers of crashed processes. Best effort, never a startup failure."""
+        sqs = self._sqs
+        prefix = reply_queue_prefix_for(self._options.name_prefix, self.application_name)
+        try:
+            token: str | None = None
+            while True:
+                page = await sqs.list_queues(QueueNamePrefix=prefix, MaxResults=100, **({"NextToken": token} if token else {}))
+                for url in page.get("QueueUrls", []):
+                    name = url[url.rfind("/") + 1:]
+                    if name == own_queue or len(name) != len(prefix) + 32:
+                        continue
+                    try:
+                        attributes = (await sqs.get_queue_attributes(QueueUrl=url, AttributeNames=["LastModifiedTimestamp"]))["Attributes"]
+                        if time.time() - float(attributes["LastModifiedTimestamp"]) < REPLY_QUEUE_MAX_IDLE:
+                            continue
+                        await sqs.delete_queue(QueueUrl=url)
+                        log.info("Deleted the abandoned reply queue %s", name)
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as ex:  # noqa: BLE001
+                        log.debug("Could not clean up reply queue %s: %s", name, ex)
+                token = page.get("NextToken")
+                if not token:
+                    break
+        except asyncio.CancelledError:
+            raise
+        except Exception as ex:  # noqa: BLE001
+            log.warning("Could not list this application's reply queues to remove abandoned ones (sqs:ListQueues, sqs:GetQueueAttributes, sqs:DeleteQueue on '%s*'); "
+                        "they expire on their own only if deleted by hand: %s", prefix, ex)
+
+    async def _cancel_reply_tasks(self) -> None:
+        tasks = [t for t in (self._reply_loop_task, self._reply_keepalive_task) if t is not None]
+        self._reply_loop_task = self._reply_keepalive_task = None
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.wait(tasks, timeout=10)
+        self._pending_replies.clear()
+
+    async def _stop_replies(self) -> None:
+        """At a graceful stop: stop reading and delete this process's reply queue."""
+        await self._cancel_reply_tasks()
+        url, self._reply_url = self._reply_url, None
+        if url is not None and self._sqs is not None:
+            try:
+                await self._sqs.delete_queue(QueueUrl=url)
+                log.info("Reply queue %s deleted", self._reply_queue)
+            except Exception as ex:  # noqa: BLE001
+                log.debug("Could not delete the reply queue %s; the next start of this application removes it: %s", self._reply_queue, ex)
+        self._reply_address = None
 
     # -- consuming ------------------------------------------------------------------------------------------
     def consumer_name(self, contract: ContractIdentity, command: bool) -> str:
@@ -815,5 +1076,5 @@ class AwsSnsSqsTransport(MessageTransport):
         await self._delete(url, original)
 
 
-__all__ = ["AwsSnsSqsOptions", "AwsSnsSqsTransport", "TransportStats", "command_queue_for", "topic_for", "queue_for", "parking_queue_for", "escape", "HEADERS_ATTRIBUTE",
+__all__ = ["AwsSnsSqsOptions", "AwsSnsSqsTransport", "TransportStats", "command_queue_for", "reply_queue_for", "reply_queue_prefix_for", "topic_for", "queue_for", "parking_queue_for", "escape", "HEADERS_ATTRIBUTE",
            "PARKED_REASON_ATTRIBUTE", "PARKED_DETAIL_ATTRIBUTE"]

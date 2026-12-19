@@ -22,7 +22,7 @@ What PolyTransit does **not** do:
 - **Broad .NET feature depth.** PolyTransit's .NET SDK is alpha and does not claim MassTransit's breadth; compare feature lists before you choose.
 - **Exactly-once delivery.** Publishing and consuming are at-least-once; consumers deduplicate on the message id (an optional inbox helps).
 - **Every transport in every language.** Python, TypeScript and Go speak RabbitMQ and have optional Azure Service Bus and AWS SNS/SQS
-  adapters for events and commands. Request/response is RabbitMQ only. See the [feature matrix](/reference/feature-matrix).
+  adapters for events and commands. Request/response works on RabbitMQ in every SDK and on the clouds in .NET and Python. See the [feature matrix](/reference/feature-matrix).
 - **Replace your broker's features.** Replay tooling is RabbitMQ-only; on Azure and AWS you replay parked messages with documented operator recipes.
 
 Choose MassTransit when everything is .NET and you need its breadth. Choose PolyTransit when services in several languages must agree on

@@ -2,7 +2,7 @@
 
 Contract-governed **events** over Azure Service Bus topics and subscriptions, and point-to-point **commands** over queues, for the Python SDK (PT-930, PT-931). It uses the same entity names, message properties and settlement
 behaviour as the .NET adapter ([Azure Service Bus (.NET)](azure-service-bus.md), ADR 016), so a Python producer and a .NET consumer (or the
-reverse, or two Python services) exchange real Service Bus messages. Request/response, registry notifications and native scheduling are **not** supported and fail
+reverse, or two Python services) exchange real Service Bus messages. Request/response is supported ([below](#requestresponse)); registry notifications and native scheduling are **not** and fail
 explicitly.
 
 The adapter is separately optional: `pip install "polytransit[azure]"` (adds `azure-servicebus`, `azure-identity` and `aiohttp`). `import polytransit` never loads the Azure SDK, so a
@@ -168,7 +168,7 @@ Invalid settings raise `ValueError` when the transport is constructed, before an
 
 ## Tests
 
-* `python/tests/test_azure_servicebus.py` without a broker: names and limits, options validation, capabilities and the explicit refusal of commands and requests, outcome classification, consumer naming.
+* `python/tests/test_azure_servicebus.py` without a broker: names and limits, options validation, capabilities, reply names, outcome classification, consumer naming.
 * The same file against the **Service Bus emulator** (`docker compose -f docker-compose.servicebus.yml up -d --wait`, then wait for `Emulator Service is Successfully Up!` in its log;
   `POLYTRANSIT_ASB_CONNECTION_STRING=Endpoint=sb://localhost;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;`): one copy per subscribed
   application with the envelope intact, work sharing across workers, the wire format read and written the way the .NET adapter does, schema validation (a payload that breaks the contract is refused
@@ -207,9 +207,18 @@ async with AzureFailedMessageAdmin(options, audit=print) as admin:
 * **Transport capabilities.** `AzureServiceBusTransport.capabilities` now includes `FAILED_MESSAGE_INSPECT | FAILED_MESSAGE_COUNT | FAILED_MESSAGE_REPLAY`; purge is reserved and not offered.
 * **Tests.** `python/tests/test_azure_servicebus_admin.py`: fake-client tests of a refused permission, a copy rejected midway and a lost lock, and emulator tests of a real failing consumer inspected, counted, replayed (dry run, by id, two operators). The emulator cannot peek the transfer dead-letter queue, which is therefore only exercised against a real namespace (#295).
 
+## Request/response
+
+`m.requests(...)`, `m.responds(...)` and `await m.request(...)` work as on RabbitMQ ([request-response.md](request-response.md)), with the design and wire of [request-response-cloud-design.md](request-response-cloud-design.md) and the .NET adapter ([Request/response](azure-service-bus.md#requestresponse)): a request is a command to `<endpoint>/<contract>._command` with the request timeout as the message's time to live; the reply goes into **one session-enabled queue per application**, `<application>._reply`, and **one session per process** (`<application>._reply.<32 hex>`, the hex being the session id), so instances of one application never see each other's replies.
+
+* **Who creates the queue.** The requesting application, when it starts: `CREATE_IF_MISSING` creates it (`requires_session`, time to live one hour, max delivery count 1, no dead-lettering on expiry; Manage), `VERIFY_EXISTING` opens a probe session and fails startup naming the queue if it is missing or does not require sessions (Listen). A responder needs only **Send** on the requester's reply queue and never creates it.
+* **Replies.** A reply lives one minute, or the time left until `x-expires-at` when the response carries it (1 second to 1 hour). A reply to an application whose reply queue does not exist is dropped and logged; a reply to a caller that stopped expires unread. Replies are received and deleted (never retried: a lost reply is a timeout).
+* **Concurrent sends.** The Azure SDK's sender breaks its link when sends overlap, so this transport sends one message at a time per queue or topic (events included).
+* **Tests.** `python/tests/test_azure_servicebus.py` on the emulator: round trip, rejection, twin processes, a stopped caller, timeout with a late reply, a missing endpoint, and a requester and a responder written the way the .NET transport writes its messages (raw wire, not the .NET assembly). The emulator needs `<application>._reply` queues with sessions (`azapp1` and `azapp2` in `conformance/servicebus/emulator-config.json`). No real-namespace run yet (#295).
+
 ## Limitations
 
-* Events and commands only. Request/response, registry notifications (`refresh_on_notification`) and native scheduling are refused (`UnsupportedTransportCapabilityError`).
+* Events, commands and requests. Registry notifications (`refresh_on_notification`) and native scheduling are refused (`UnsupportedTransportCapabilityError`).
 * A topic with no subscription accepts and drops a message (no unroutable detection).
 * At-least-once: a crash between scheduling a retry copy and completing the original delivers the message twice, with the same message id.
 * Subscription names are limited to 50 characters, so the application name must be too.

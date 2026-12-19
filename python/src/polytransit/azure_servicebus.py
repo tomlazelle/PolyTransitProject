@@ -6,7 +6,8 @@ application** on it (named exactly like the application). Workers of one applica
 applications each get their own copy. A Python producer and a .NET consumer (or the reverse) exchange real messages.
 
 This module needs the optional ``azure`` extra (``pip install "polytransit[azure]"``); importing ``polytransit`` itself never loads it, so a
-RabbitMQ-only application pulls in no Azure SDK. Request/response, notifications and native scheduling are not supported and fail
+RabbitMQ-only application pulls in no Azure SDK. Request/response (docs/request-response-cloud-design.md) uses one session-enabled reply queue per
+application, one session per process. Notifications and native scheduling are not supported and fail
 deterministically (:class:`~polytransit.transport.UnsupportedTransportCapabilityError`).
 
 >>> from polytransit.azure_servicebus import AzureServiceBusOptions, AzureServiceBusTransport
@@ -24,11 +25,11 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from typing import Any, NoReturn
+from typing import Any, Awaitable, Callable, NoReturn
 
 try:
     from azure.core.exceptions import ClientAuthenticationError, HttpResponseError, ResourceExistsError, ResourceNotFoundError
-    from azure.servicebus import ServiceBusMessage, ServiceBusReceivedMessage
+    from azure.servicebus import ServiceBusMessage, ServiceBusReceivedMessage, ServiceBusReceiveMode
     from azure.servicebus import exceptions as _sb
     from azure.servicebus.aio import AutoLockRenewer, ServiceBusClient, ServiceBusReceiver, ServiceBusSender
     from azure.servicebus.aio.management import ServiceBusAdministrationClient
@@ -39,7 +40,7 @@ except ImportError as _ex:   # pragma: no cover - exercised only without the ext
 from . import topology
 from .contracts import ContractIdentity
 from .envelope import (
-    H_CORRELATION_ID, H_ERROR_CONSUMER, H_ERROR_TIMESTAMP, H_INVALID_CONSUMER, H_INVALID_ERRORS, H_INVALID_TIMESTAMP, H_RETRY_COUNT, H_RETRY_REASON,
+    H_CORRELATION_ID, H_ERROR_CONSUMER, H_EXPIRES_AT, H_MESSAGE_KIND, H_ERROR_TIMESTAMP, H_INVALID_CONSUMER, H_INVALID_ERRORS, H_INVALID_TIMESTAMP, H_RETRY_COUNT, H_RETRY_REASON,
     H_RETRY_TIMESTAMP, utc_now,
 )
 from .errors import (
@@ -96,6 +97,29 @@ def command_queue_for(endpoint: str, contract_name: str) -> str:
         raise ValueError(f"The endpoint '{endpoint}' and contract '{contract_name}' cannot be a Service Bus queue name (letters, digits, '.', '_', '-', '/', "
                          f"at most {MAX_TOPIC_LENGTH} characters, starting and ending with a letter or digit).")
     return name
+
+
+REPLY_QUEUE_SUFFIX = "._reply"
+#: A reply to a caller that is gone expires unread after this long when the response carries no ``x-expires-at`` (a live caller gets it in milliseconds).
+REPLY_TTL_SECONDS = 60.0
+
+
+def reply_queue_for(application_name: str) -> str:
+    """The session-enabled reply queue of an application: ``<application>._reply``. Raises ``ValueError`` for a name that can never own one."""
+    name = f"{application_name}{REPLY_QUEUE_SUFFIX}"
+    if len(name) > MAX_TOPIC_LENGTH or not _TOPIC.match(name) or not topology.valid_reply_address(topology.reply_queue_name(application_name, "0" * 32)):
+        raise ValueError(f"The application '{application_name}' cannot own a Service Bus reply queue (letters, digits, '.', '_', '-', at most {MAX_TOPIC_LENGTH} "
+                         "characters, starting and ending with a letter or digit).")
+    return name
+
+
+def reply_target_for(address: str) -> tuple[str, str]:
+    """The queue and session a validated reply address names (``<application>._reply.<32 hex>``). The broker entity is derived from the address, so a hostile
+    ``x-reply-to`` can name nothing but the reply queue of an application."""
+    if not topology.valid_reply_address(address):
+        raise ValueError(f"'{address}' is not a valid reply address.")
+    split = len(address) - 33   # '.' + 32 hex
+    return reply_queue_for(address[:split - len(REPLY_QUEUE_SUFFIX)]), address[split + 1:]
 
 
 def target_filter(application_name: str) -> str:
@@ -205,7 +229,8 @@ class AzureServiceBusTransport(MessageTransport):
             raise ValueError("application_name is required")
         self.application_name = application_name
         self._options = options
-        self.capabilities = (TransportCapabilities.EVENTS | TransportCapabilities.CONSUMING | TransportCapabilities.COMMANDS | TransportCapabilities.EVENT_ROUTE_PROVISIONING
+        self.capabilities = (TransportCapabilities.EVENTS | TransportCapabilities.CONSUMING | TransportCapabilities.COMMANDS | TransportCapabilities.REQUEST_REPLY
+                             | TransportCapabilities.EVENT_ROUTE_PROVISIONING
                              | TransportCapabilities.PREPROVISIONED_RESOURCES | TransportCapabilities.FAILED_MESSAGE_INSPECT | TransportCapabilities.FAILED_MESSAGE_COUNT
                              | TransportCapabilities.FAILED_MESSAGE_REPLAY
                              | (TransportCapabilities.CREATES_RESOURCES if options.use_management_api else TransportCapabilities.NONE))
@@ -214,9 +239,12 @@ class AzureServiceBusTransport(MessageTransport):
         self._admin: ServiceBusAdministrationClient | None = None
         self._credential_owned = False
         self._senders: dict[str, ServiceBusSender] = {}
+        self._send_locks: dict[str, asyncio.Lock] = {}     # one send at a time per sender
         self._topics: set[str] = set()
         self._renewer: AutoLockRenewer | None = None
         self._workers: list[asyncio.Task[None]] = []
+        self._reply_task: asyncio.Task[None] | None = None
+        self._reply_stop = asyncio.Event()
         self._retry = RetrySchedule(5, 0.0, 0.0, 1.0, False)
         self._stopping = asyncio.Event()
         self._last_problem = 0.0   # time.monotonic() of the last connection problem; 0 = none
@@ -278,7 +306,9 @@ class AzureServiceBusTransport(MessageTransport):
 
     async def _dispose_clients(self) -> None:
         self._started = False
+        await self._stop_reply_consumer()
         senders, self._senders = list(self._senders.values()), {}
+        self._send_locks.clear()
         self._topics.clear()
         renewer, self._renewer = self._renewer, None
         admin, self._admin = self._admin, None
@@ -365,12 +395,17 @@ class AzureServiceBusTransport(MessageTransport):
         except (_sb.ServiceBusAuthorizationError, _sb.ServiceBusAuthenticationError) as ex:
             raise self._unauthorized(f"{topic}/{subscription}", "listen on", ex) from ex
 
-    async def _ensure_queue(self, queue: str) -> None:
+    async def _ensure_queue(self, queue: str, *, reply: bool = False) -> None:
         opts = self._options
         if opts.provisioning_mode is TransportProvisioningMode.CREATE_IF_MISSING:
             assert self._admin is not None
             try:
-                await self._admin.create_queue(queue, lock_duration=timedelta(seconds=opts.lock_duration), max_delivery_count=opts.max_delivery_count)
+                if reply:
+                    # The longest request lives one hour; a reply to a caller that is gone expires unread, never dead-lettered (nobody would look).
+                    await self._admin.create_queue(queue, lock_duration=timedelta(seconds=opts.lock_duration), max_delivery_count=1, requires_session=True,
+                                                   default_message_time_to_live=timedelta(hours=1), dead_lettering_on_message_expiration=False)
+                else:
+                    await self._admin.create_queue(queue, lock_duration=timedelta(seconds=opts.lock_duration), max_delivery_count=opts.max_delivery_count)
                 log.info("Topology created: queue %s", queue)
             except ResourceExistsError:
                 pass   # never altered afterwards
@@ -378,6 +413,11 @@ class AzureServiceBusTransport(MessageTransport):
                 if isinstance(ex, ClientAuthenticationError) or ex.status_code in (401, 403):
                     raise self._unauthorized(queue, "create", ex) from ex
                 raise
+            if reply:
+                await self._verify_reply_queue(queue)   # an existing queue is never altered, so one without sessions must fail now, not at the first timeout
+            return
+        if reply:
+            await self._verify_reply_queue(queue)
             return
         # VERIFY_EXISTING: a read-only look at the queue on the data plane (Listen is enough); nothing is created.
         assert self._client is not None
@@ -389,6 +429,28 @@ class AzureServiceBusTransport(MessageTransport):
         except (_sb.ServiceBusAuthorizationError, _sb.ServiceBusAuthenticationError) as ex:
             raise self._unauthorized(queue, "listen on", ex) from ex
 
+    async def _verify_reply_queue(self, queue: str) -> None:
+        """Checks that the reply queue exists and requires sessions, on the data plane (Listen is enough): a session is opened on a random id. A queue without
+        sessions refuses it, so a misconfigured queue fails startup instead of timing out every request."""
+        assert self._client is not None
+
+        def missing(what: str) -> str:
+            return f"The Service Bus reply queue '{queue}' {what}. Create it with requires_session=True, or set provisioning_mode to CREATE_IF_MISSING."
+
+        try:
+            async with self._client.get_queue_receiver(queue, session_id=uuid.uuid4().hex, max_wait_time=1) as probe:
+                await probe.receive_messages(max_message_count=1, max_wait_time=1)
+        except _sb.MessagingEntityNotFoundError as ex:
+            raise TransportResourceMissingError(queue, missing("does not exist")) from ex
+        except (_sb.ServiceBusAuthorizationError, _sb.ServiceBusAuthenticationError) as ex:
+            raise self._unauthorized(queue, "listen on", ex) from ex
+        except (_sb.ServiceBusConnectionError, _sb.ServiceBusCommunicationError, _sb.OperationTimeoutError, _sb.ServiceBusServerBusyError):
+            raise
+        except _sb.ServiceBusError as ex:
+            if "session" not in str(ex).lower():   # anything but "a sessionful receiver cannot be created on an entity that does not require sessions": not a verdict on the queue
+                raise
+            raise TransportResourceMissingError(queue, missing(f"could not be opened as a session queue ({ex})")) from ex
+
     # -- publishing -----------------------------------------------------------------------------------------
     def _sender(self, entity: str, queue: bool = False) -> ServiceBusSender:
         assert self._client is not None
@@ -397,6 +459,13 @@ class AzureServiceBusTransport(MessageTransport):
         if sender is None:
             sender = self._senders[key] = self._client.get_queue_sender(entity) if queue else self._client.get_topic_sender(entity)
         return sender
+
+    async def _send(self, entity: str, queue: bool, message: ServiceBusMessage) -> None:
+        """Send on the shared sender of ``entity``, one at a time: the SDK's sender breaks its link (and every other send on it fails) when sends overlap."""
+        key = ("q:" if queue else "t:") + entity
+        sender = self._sender(entity, queue)
+        async with self._send_locks.setdefault(key, asyncio.Lock()):
+            await sender.send_messages(message, timeout=self._options.operation_timeout)
 
     async def _raise_missing(self, endpoint: str | None, topic: str, cause: BaseException) -> NoReturn:
         """A send went to a queue or topic that does not exist: a command is unroutable (never created by a sender), an event is not sent. The cached sender is discarded so an entity created later is found."""
@@ -452,7 +521,7 @@ class AzureServiceBusTransport(MessageTransport):
                                time_to_live=timedelta(seconds=message.ttl_seconds) if message.ttl_seconds else None)   # persistent=False has no Service Bus meaning: always durable
         try:
             # CancelledError is deliberately not caught: before the send it means "not sent", after it "outcome unknown".
-            await self._sender(topic, queue=endpoint is not None).send_messages(sb, timeout=self._options.operation_timeout)
+            await self._send(topic, endpoint is not None, sb)
             self._last_problem = 0.0
             self.stats.published += 1
         except _sb.MessagingEntityNotFoundError as ex:
@@ -473,6 +542,131 @@ class AzureServiceBusTransport(MessageTransport):
         except (TimeoutError, asyncio.TimeoutError, ConnectionError, OSError) as ex:
             self._note_problem()
             raise PublishOutcomeUnknownError(f"The Service Bus connection failed before the message for '{topic}' was confirmed ({ex}). It may or may not have been accepted.") from ex
+
+    # -- request / response (docs/request-response-cloud-design.md) -----------------------------------------
+    def validate_reply_owner(self, application_name: str) -> None:
+        reply_queue_for(application_name)
+
+    def is_valid_reply_address(self, address: object) -> bool:
+        return topology.valid_reply_address(address)
+
+    async def start_reply_consumer(self, on_reply: Callable[[InboundTransportMessage], Awaitable[None]]) -> str:
+        """Open this process's session (new at every start) on the application's reply queue and return its address ``<application>._reply.<session>``."""
+        if self._client is None or not self._started:
+            raise StartupError("The Azure Service Bus transport has not been started.")
+        queue = reply_queue_for(self.application_name)
+        try:
+            await self._ensure_queue(queue, reply=True)
+        except TransportResourceMissingError:
+            raise
+        except Exception as ex:  # noqa: BLE001
+            raise StartupError(f"Azure Service Bus unavailable: {ex}") from ex
+        await self._stop_reply_consumer()   # a second start replaces the first, it never leaks it
+        session = uuid.uuid4().hex
+        self._reply_stop = asyncio.Event()
+        self._reply_task = asyncio.create_task(self._reply_loop(queue, session, on_reply), name=f"asb:{queue}#{session}")
+        address = topology.reply_queue_name(self.application_name, session)
+        log.info("Reply queue %s session %s ready", queue, address)
+        return address
+
+    async def _stop_reply_consumer(self) -> None:
+        task, self._reply_task = self._reply_task, None
+        self._reply_stop.set()
+        if task is None:
+            return
+        _, pending = await asyncio.wait([task], timeout=self._options.receive_wait + 5)
+        for t in pending:
+            t.cancel()
+        if pending:
+            await asyncio.wait(pending, timeout=5)
+
+    async def _reply_loop(self, queue: str, session: str, on_reply: Callable[[InboundTransportMessage], Awaitable[None]]) -> None:
+        """Receives this process's replies until the transport stops. A reply is never retried (a lost reply is a timeout), so they are received and deleted; a session
+        that cannot be held or renewed is opened again after a pause."""
+        stop = self._reply_stop
+        while not stop.is_set():
+            try:
+                client = self._client
+                if client is None:
+                    return
+                receiver = client.get_queue_receiver(queue, session_id=session, receive_mode=ServiceBusReceiveMode.RECEIVE_AND_DELETE, max_wait_time=self._options.receive_wait,
+                                                     prefetch_count=self._options.prefetch_count)
+                async with receiver:
+                    renewed = time.monotonic()
+                    window = 0.0   # the session lock lasts as long as the queue's lock duration (unknown for an existing queue: learned from the first lock)
+                    while not stop.is_set():
+                        batch = await receiver.receive_messages(max_message_count=10, max_wait_time=self._options.receive_wait)
+                        if batch:
+                            self._last_problem = 0.0
+                        for message in batch:
+                            try:
+                                await on_reply(InboundTransportMessage(_body(message), _headers(message.application_properties), message.message_id))
+                            except asyncio.CancelledError:
+                                raise
+                            except Exception:  # noqa: BLE001
+                                log.warning("Could not process a reply from %s", queue, exc_info=True)
+                        locked_until = receiver.session.locked_until_utc
+                        if window == 0.0 and locked_until is not None:
+                            window = max(1.0, (locked_until - datetime.now(timezone.utc)).total_seconds())
+                        if window and time.monotonic() - renewed > window / 3:
+                            await receiver.session.renew_lock()
+                            renewed = time.monotonic()
+            except asyncio.CancelledError:
+                raise
+            except Exception as ex:  # noqa: BLE001 - the SDK reconnects by itself; back off so a broken namespace is not a hot loop
+                self._note_problem()
+                if isinstance(ex, (_sb.MessagingEntityNotFoundError, _sb.ServiceBusAuthorizationError, _sb.ServiceBusAuthenticationError)):
+                    log.error("Cannot receive replies from %s: %s", queue, ex)
+                else:
+                    log.warning("Service Bus error on reply queue %s: %s", queue, ex)
+                with contextlib.suppress(asyncio.TimeoutError):
+                    await asyncio.wait_for(stop.wait(), 1.0)
+
+    async def publish_reply(self, reply_to: str, message: OutboundTransportMessage) -> None:
+        """Send a reply into the caller's session. A reply to a queue that does not exist, nobody is waiting for: dropped and logged, never created here."""
+        if self._client is None or not self._started:
+            raise TransportUnavailableError("Cannot reply: the transport is not started (or was stopped).")
+        queue, session = reply_target_for(reply_to)
+        headers = dict(message.headers)
+        # A live caller receives a reply in milliseconds; the TTL only bounds one to a caller that is gone. A response carries no x-expires-at today, so one minute
+        # applies; when present it bounds the reply (1 second to 1 hour).
+        ttl = REPLY_TTL_SECONDS
+        try:
+            expires = headers.get(H_EXPIRES_AT)
+            if expires:
+                ttl = (datetime.fromisoformat(expires.replace("Z", "+00:00")) - datetime.now(timezone.utc)).total_seconds()
+        except ValueError:
+            pass
+        ttl = min(max(ttl, 1.0), 3600.0)
+        sb = ServiceBusMessage(message.body, content_type="application/json", message_id=message.message_id, correlation_id=headers.get(H_CORRELATION_ID),
+                               application_properties=headers, session_id=session, time_to_live=timedelta(seconds=ttl))
+        try:
+            await self._send(queue, True, sb)
+            self._last_problem = 0.0
+        except (asyncio.CancelledError, GeneratorExit):
+            raise
+        except _sb.MessagingEntityNotFoundError:
+            await self._drop_reply_queue(reply_to, queue)
+        except (_sb.ServiceBusAuthorizationError, _sb.ServiceBusAuthenticationError) as ex:
+            # A real namespace reports a send to a queue that does not exist as an authentication error.
+            if await self._entity_missing(queue, queue=True):
+                await self._drop_reply_queue(reply_to, queue)
+                return
+            raise PublishRejectedError(f"Not authorized to send to '{queue}': {ex}") from ex
+        except (_sb.MessageSizeExceededError, _sb.MessagingEntityDisabledError) as ex:
+            raise PublishRejectedError(f"Service Bus refused the reply for '{queue}': {ex}") from ex
+        except (_sb.ServiceBusServerBusyError, _sb.ServiceBusQuotaExceededError) as ex:
+            raise TransportUnavailableError(f"Service Bus did not accept the reply for '{queue}' ({ex}); try again later.") from ex
+        except _sb.ServiceBusError as ex:
+            self._note_problem()
+            raise PublishOutcomeUnknownError(f"Service Bus did not confirm the reply for '{queue}' ({ex}).") from ex
+        except (TimeoutError, asyncio.TimeoutError, ConnectionError, OSError) as ex:
+            self._note_problem()
+            raise PublishOutcomeUnknownError(f"The Service Bus connection failed before the reply for '{queue}' was confirmed ({ex}).") from ex
+
+    async def _drop_reply_queue(self, reply_to: str, queue: str) -> None:
+        await self._drop_sender("q:" + queue)
+        log.warning("Dropped a reply to %s: the reply queue %s does not exist", reply_to, queue)
 
     # -- consuming ------------------------------------------------------------------------------------------
     def consumer_name(self, contract: ContractIdentity, command: bool) -> str:
@@ -624,11 +818,14 @@ class AzureServiceBusTransport(MessageTransport):
             properties[TARGET_APPLICATION_PROPERTY] = self.application_name   # a command queue belongs to one endpoint already
         copy = ServiceBusMessage(_body(original), content_type=original.content_type, message_id=uuid.uuid4().hex, correlation_id=original.correlation_id,
                                  application_properties=properties)
+        if headers.get(H_MESSAGE_KIND) == "request" and original.expires_at_utc is not None:   # a request keeps its deadline across a retry
+            copy.time_to_live = timedelta(seconds=max(1.0, (original.expires_at_utc - datetime.now(timezone.utc)).total_seconds()))
         sender = self._sender(topic, queue)
-        if delay <= 0:
-            await sender.send_messages(copy)
-        else:
-            await sender.schedule_messages(copy, datetime.now(timezone.utc) + timedelta(seconds=delay))
+        async with self._send_locks.setdefault(("q:" if queue else "t:") + topic, asyncio.Lock()):
+            if delay <= 0:
+                await sender.send_messages(copy)
+            else:
+                await sender.schedule_messages(copy, datetime.now(timezone.utc) + timedelta(seconds=delay))
 
 
 def _label(entity: str, subscription: str | None) -> str:
@@ -642,4 +839,4 @@ def _description(reason: str, *pairs: str) -> str:
     return text if len(text) <= _DESCRIPTION_LIMIT else text[:_DESCRIPTION_LIMIT - 1] + "…"
 
 
-__all__ = ["AzureServiceBusOptions", "AzureServiceBusTransport", "TransportStats", "topic_for", "subscription_for", "command_queue_for", "target_filter", "TARGET_APPLICATION_PROPERTY", "TARGET_RULE_NAME"]
+__all__ = ["AzureServiceBusOptions", "AzureServiceBusTransport", "TransportStats", "topic_for", "subscription_for", "command_queue_for", "reply_queue_for", "reply_target_for", "target_filter", "TARGET_APPLICATION_PROPERTY", "TARGET_RULE_NAME"]

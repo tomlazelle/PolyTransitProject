@@ -15,6 +15,7 @@ import os
 import subprocess
 import time
 import uuid
+from datetime import timedelta
 
 import pytest
 
@@ -25,10 +26,10 @@ from azure.servicebus.aio import ServiceBusClient  # noqa: E402
 
 from polytransit import (  # noqa: E402
     Contract, ContractIdentity, ContractValidationError, Messaging, PublishOutcome, PublishOutcomeUnknownError, PublishRejectedError, SchemaValidator, EndpointNotFoundError, InMemoryInboxStore,
-    StartupError, TransportCapabilities, TransportUnavailableError, TransportProvisioningMode, TransportResourceMissingError, UnsupportedTransportCapabilityError, classify_publish_outcome,
+    StartupError, TransportCapabilities, RequestFailedError, RequestFailure, RequestTimeoutError, TransportUnavailableError, TransportProvisioningMode, TransportResourceMissingError, UnsupportedTransportCapabilityError, classify_publish_outcome,
 )
 from polytransit.azure_servicebus import (  # noqa: E402
-    AzureServiceBusOptions, AzureServiceBusTransport, command_queue_for, subscription_for, target_filter, topic_for,
+    AzureServiceBusOptions, AzureServiceBusTransport, command_queue_for, reply_queue_for, reply_target_for, subscription_for, target_filter, topic_for,
 )
 from polytransit.transport import OutboundTransportMessage  # noqa: E402
 
@@ -127,19 +128,30 @@ def test_the_default_mode_creates_nothing():
     assert AzureServiceBusOptions(connection_string="x").provisioning_mode is TransportProvisioningMode.VERIFY_EXISTING
 
 
-def test_capabilities_are_events_and_commands_and_requests_fail_when_declared():
+def test_capabilities_are_events_commands_and_requests_and_notifications_fail_when_declared():
     t = AzureServiceBusTransport("app", AzureServiceBusOptions(connection_string="x"))
     assert t.provider == "azure-service-bus"
-    for capability in (TransportCapabilities.EVENTS, TransportCapabilities.CONSUMING, TransportCapabilities.COMMANDS, TransportCapabilities.EVENT_ROUTE_PROVISIONING,
-                       TransportCapabilities.CREATES_RESOURCES, TransportCapabilities.PREPROVISIONED_RESOURCES):
+    for capability in (TransportCapabilities.EVENTS, TransportCapabilities.CONSUMING, TransportCapabilities.COMMANDS, TransportCapabilities.REQUEST_REPLY,
+                       TransportCapabilities.EVENT_ROUTE_PROVISIONING, TransportCapabilities.CREATES_RESOURCES, TransportCapabilities.PREPROVISIONED_RESOURCES):
         assert capability in t.capabilities
-    for capability in (TransportCapabilities.REQUEST_REPLY, TransportCapabilities.NOTIFICATIONS, TransportCapabilities.DELAYED_DELIVERY, TransportCapabilities.UNROUTABLE_DETECTION):
+    for capability in (TransportCapabilities.NOTIFICATIONS, TransportCapabilities.DELAYED_DELIVERY, TransportCapabilities.UNROUTABLE_DETECTION):
         assert capability not in t.capabilities
     m = Messaging("app", transport=t)
     m.sends("scratch.do:1.0", validate=False)                                     # commands are supported now
-    with pytest.raises(UnsupportedTransportCapabilityError) as ex:
-        m.requests("a.ask:1.0", "a.answer:1.0", validate=False)
-    assert ex.value.provider == "azure-service-bus" and ex.value.capability is TransportCapabilities.REQUEST_REPLY
+    m.requests("a.ask:1.0", "a.answer:1.0", validate=False)                       # so are requests (docs/request-response-cloud-design.md)
+
+
+def test_reply_queue_names_follow_the_net_adapter():
+    assert reply_queue_for("azapp1") == "azapp1._reply"
+    sid = "0123456789abcdef0123456789abcdef"
+    assert reply_target_for(f"azapp1._reply.{sid}") == ("azapp1._reply", sid)
+    assert reply_target_for(f"my.app-1._reply.{sid}") == ("my.app-1._reply", sid)
+    for bad in ("", "azapp1._reply", "azapp1._reply.ABCDEF0123456789ABCDEF0123456789", f"azapp1.cmd.{sid}", f"amq.x._reply.{sid}", f"/{sid}", None, 5):
+        with pytest.raises(ValueError):
+            reply_target_for(bad)
+    for application in ("", "-a", "a b", "a" * 300):
+        with pytest.raises(ValueError, match="reply queue"):
+            AzureServiceBusTransport("x", AzureServiceBusOptions(connection_string="x")).validate_reply_owner(application)
 
 
 def test_command_queue_names_follow_the_net_adapter():
@@ -636,6 +648,171 @@ async def test_a_command_keeps_its_identity_headers_and_the_wire_shape_of_the_ne
         await worker.stop()
     assert str(got[0].message_id) == str(sent_id) and got[0].correlation_id == "c-7" and got[0].payload == {"text": "wait for me"}
     assert str(got[1].message_id) == net_id and got[1].source == "dotnet-app" and got[1].correlation_id == "net-corr"
+
+
+# -- request / response (docs/request-response-cloud-design.md) -------------------------------------------------------
+# azapp2 asks, azapp1 answers: the emulator has the session-enabled queues azapp1._reply and azapp2._reply, and the command queues azapp1/conf.cmd5..7._command left
+# by the command tests (each used once here, so a fresh emulator per run).
+_REQ = {"n": 21}
+
+
+def _req_bus(app: str, contract: str, *, ask: bool = False, answer=None, timeout_retries: int = 1, **options) -> Messaging:
+    m = Messaging(app, transport=AzureServiceBusTransport(app, _options(**options)), retry_initial_delay=0.0, retry_jitter=False, max_consumer_attempts=timeout_retries,
+                  shutdown_timeout=5.0)
+    if ask:
+        m.requests(f"{contract}:1.0", f"{contract}.answer:1.0", validate=False)
+    if answer is not None:
+        m.responds(f"{contract}:1.0", f"{contract}.answer:1.0", answer, validate=False)
+    return m
+
+
+async def _raw_reply_session(session_id: str, wait: float = 10.0) -> list:
+    async with ServiceBusClient.from_connection_string(EMULATOR) as client:
+        async with client.get_queue_receiver("azapp2._reply", session_id=session_id, max_wait_time=wait) as receiver:
+            messages = await receiver.receive_messages(max_message_count=10, max_wait_time=wait)
+            for message in messages:
+                await receiver.complete_message(message)
+            return messages
+
+
+@emulator
+async def test_a_request_gets_its_answer_only_the_asking_process_hears_it_and_a_stopped_caller_is_not_an_error():
+    contract = next_command()
+    seen = []
+
+    async def answer(ctx):
+        seen.append(ctx)
+        if ctx.payload.get("reject"):
+            raise RequestFailure("not-allowed", "nope")
+        return {"doubled": ctx.payload["n"] * 2}
+
+    responder = _req_bus("azapp1", contract, answer=answer)
+    asker, twin = _req_bus("azapp2", contract, ask=True), _req_bus("azapp2", contract, ask=True)
+    await responder.start()
+    await asker.start()
+    await twin.start()
+    try:
+        assert await asker.request(contract, "azapp1", {"n": 21}, correlation_id="c-ask", timeout=15) == {"doubled": 42}
+        h = seen[0].headers
+        assert h["x-message-kind"] == "request" and h["x-endpoint"] == "azapp1" and h["x-expires-at"].endswith("Z") and seen[0].correlation_id == "c-ask"
+        assert h["x-reply-to"].startswith("azapp2._reply.") and h["x-reply-to"] == asker._reply_queue and asker._reply_queue != twin._reply_queue
+        with pytest.raises(RequestFailedError) as failed:
+            await asker.request(contract, "azapp1", {"n": 1, "reject": True}, timeout=15)
+        assert failed.value.code == "not-allowed" and len(seen) == 2                      # a deliberate rejection is not retried
+        # two processes of one application each ask at the same time: each gets its own answers
+        mine = await asyncio.gather(*(asker.request(contract, "azapp1", {"n": n}, timeout=20) for n in range(1, 6)),
+                                    *(twin.request(contract, "azapp1", {"n": n}, timeout=20) for n in range(11, 16)))
+        assert mine == [{"doubled": n * 2} for n in [*range(1, 6), *range(11, 16)]]
+        # the caller stops while the responder is still working: the answer is left in a session nobody holds and expires; the responder is not harmed
+        release = asyncio.Event()
+
+        async def slow(ctx):
+            await release.wait()
+            return {"doubled": 0}
+
+        await responder.stop()
+        responder = _req_bus("azapp1", contract, answer=slow)
+        await responder.start()
+        gone_session = twin._reply_queue.rsplit(".", 1)[1]
+        pending = asyncio.ensure_future(twin.request(contract, "azapp1", {"n": 1}, timeout=30))
+        await asyncio.sleep(1)
+        pending.cancel()
+        await twin.stop()
+        release.set()
+        await asyncio.sleep(2)
+        assert responder.is_ready
+        orphan = await _raw_reply_session(gone_session, wait=3)
+        assert len(orphan) == 1 and orphan[0].application_properties[b"x-message-kind"] == b"response"
+    finally:
+        await asyncio.gather(responder.stop(), asker.stop(), twin.stop(), return_exceptions=True)
+
+
+@emulator
+async def test_a_request_that_times_out_is_released_and_its_late_answer_is_dropped():
+    contract = next_command()
+    release = asyncio.Event()
+
+    async def slow(ctx):
+        await release.wait()
+        return {"doubled": 0}
+
+    responder, asker = _req_bus("azapp1", contract, answer=slow), _req_bus("azapp2", contract, ask=True)
+    await responder.start()
+    await asker.start()
+    try:
+        with pytest.raises(RequestTimeoutError):
+            await asker.request(contract, "azapp1", _REQ, timeout=1)
+        assert asker._pending == {}
+        release.set()
+        await asyncio.sleep(2)                                                          # the late answer arrives and is dropped
+        assert asker._pending == {}
+        with pytest.raises(EndpointNotFoundError):                                      # an endpoint nobody provisioned: reported, never created
+            await asker.request(contract, "nobody", _REQ, timeout=5)
+        assert await asker.request(contract, "azapp1", _REQ, timeout=15) == {"doubled": 0}   # still usable
+    finally:
+        release.set()
+        await asyncio.gather(responder.stop(), asker.stop(), return_exceptions=True)
+
+
+def _raw_wire(contract: str, message_id: str, kind: str, extra: dict[str, str], payload: dict, name: str, source: str) -> tuple[bytes, dict[str, str]]:
+    """What the .NET transport writes for a request or a response: the envelope as the body and every header as an application property."""
+    envelope = {"messageId": message_id, "messageType": name, "contractVersion": "1.0", "timestamp": "2026-01-01T00:00:00.000Z", "source": source,
+                "correlationId": "net-corr", "payload": payload, **({"causationId": extra["x-in-reply-to"]} if "x-in-reply-to" in extra else {})}
+    headers = {"x-message-id": message_id, "x-message-type": name, "x-contract-version": "1.0", "x-messaging-protocol-version": "1", "x-source": source,
+               "x-correlation-id": "net-corr", "x-message-kind": kind, **extra}
+    return json.dumps(envelope).encode(), headers
+
+
+@emulator
+async def test_requests_cross_sdks_a_net_style_requester_gets_a_python_answer_and_a_python_requester_gets_a_net_style_answer():
+    contract = next_command()
+    queue = command_queue_for("azapp1", contract)
+
+    # A request written the way the .NET requester writes one, answered by Python.
+    async def answer(ctx):
+        return {"doubled": ctx.payload["n"] * 2}
+
+    responder = _req_bus("azapp1", contract, answer=answer)
+    await responder.start()
+    session, request_id = uuid.uuid4().hex, str(uuid.uuid4())
+    try:
+        expires = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(time.time() + 60)) + ".000Z"
+        body, headers = _raw_wire(contract, request_id, "request", {"x-endpoint": "azapp1", "x-reply-to": f"azapp2._reply.{session}", "x-expires-at": expires}, {"n": 21}, contract, "dotnet-app")
+        async with ServiceBusClient.from_connection_string(EMULATOR) as client:
+            async with client.get_queue_sender(queue) as sender:
+                await sender.send_messages(ServiceBusMessage(body, content_type="application/json", message_id=request_id, correlation_id="net-corr", application_properties=headers,
+                                                             time_to_live=timedelta(seconds=60)))
+        (reply,) = await _raw_reply_session(session)
+        props = {(k.decode() if isinstance(k, bytes) else k): (v.decode() if isinstance(v, bytes) else v) for k, v in reply.application_properties.items()}
+        assert props["x-message-kind"] == "response" and props["x-in-reply-to"] == request_id and props["x-reply-status"] == "ok" and props["x-message-type"] == f"{contract}.answer"
+        assert reply.session_id == session and reply.content_type == "application/json" and reply.message_id == props["x-message-id"]
+        envelope = json.loads(b"".join(bytes(s) for s in reply.body))
+        assert envelope["payload"] == {"doubled": 42} and envelope["causationId"] == request_id and envelope["correlationId"] == "net-corr"
+    finally:
+        await responder.stop()
+
+    # A request written by Python, answered the way the .NET responder answers: the reply is a message in the caller's session.
+    asker = _req_bus("azapp2", contract, ask=True)
+    await asker.start()
+    try:
+        task = asyncio.ensure_future(asker.request(contract, "azapp1", {"n": 4}, timeout=30))
+        async with ServiceBusClient.from_connection_string(EMULATOR) as client:
+            async with client.get_queue_receiver(queue, max_wait_time=15) as receiver:
+                (raw,) = await receiver.receive_messages(max_message_count=1, max_wait_time=15)
+                await receiver.complete_message(raw)
+            props = {(k.decode() if isinstance(k, bytes) else k): (v.decode() if isinstance(v, bytes) else v) for k, v in raw.application_properties.items()}
+            assert props["x-message-kind"] == "request" and props["x-endpoint"] == "azapp1" and props["x-reply-to"].startswith("azapp2._reply.") and props["x-expires-at"].endswith("Z")
+            assert raw.time_to_live <= timedelta(seconds=30) and raw.message_id == props["x-message-id"]
+            reply_id = str(uuid.uuid4())
+            body, headers = _raw_wire(contract, reply_id, "response", {"x-in-reply-to": props["x-message-id"], "x-reply-status": "ok"}, {"doubled": 8}, f"{contract}.answer", "dotnet-app")
+            async with client.get_queue_sender(command_reply := "azapp2._reply") as sender:
+                await sender.send_messages(ServiceBusMessage(body, content_type="application/json", message_id=reply_id, session_id=props["x-reply-to"].rsplit(".", 1)[1],
+                                                             application_properties=headers, time_to_live=timedelta(minutes=1)))
+        assert command_reply == "azapp2._reply"
+        assert await task == {"doubled": 8}
+    finally:
+        await asker.stop()
+
 
 
 @emulator
