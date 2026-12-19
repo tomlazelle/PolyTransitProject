@@ -213,12 +213,12 @@ func TestCreatesNothingByDefaultAndDeclaresWhatItSupports(t *testing.T) {
 		t.Error("the default provisioning mode creates resources")
 	}
 	c := tr.Capabilities()
-	for _, want := range []polytransit.Capabilities{polytransit.CapEvents, polytransit.CapConsuming, polytransit.CapCommands, polytransit.CapEventRouteProvisioning, polytransit.CapPreprovisionedResources, polytransit.CapCreatesResources} {
+	for _, want := range []polytransit.Capabilities{polytransit.CapEvents, polytransit.CapConsuming, polytransit.CapCommands, polytransit.CapRequestReply, polytransit.CapEventRouteProvisioning, polytransit.CapPreprovisionedResources, polytransit.CapCreatesResources} {
 		if !c.Has(want) {
 			t.Errorf("missing %s", want)
 		}
 	}
-	for _, not := range []polytransit.Capabilities{polytransit.CapRequestReply, polytransit.CapDelayedDelivery, polytransit.CapNotifications} {
+	for _, not := range []polytransit.Capabilities{polytransit.CapDelayedDelivery, polytransit.CapNotifications} {
 		if c.Has(not) {
 			t.Errorf("claims %s", not)
 		}
@@ -236,16 +236,14 @@ func TestCreatesNothingByDefaultAndDeclaresWhatItSupports(t *testing.T) {
 	}
 }
 
-func TestRequestReplyFailsExplicitlyAndCommandsAreSupported(t *testing.T) {
+func TestRequestReplyAndCommandsAreSupportedAndSchedulingIsNot(t *testing.T) {
 	tr, _ := New("app", Options{ConnectionString: "Endpoint=sb://localhost;SharedAccessKeyName=k;SharedAccessKey=v;"})
 	m, err := polytransit.New(polytransit.Config{ApplicationName: "app", Transport: tr})
 	must(t, err)
-	if err := m.Requests("a.ask:1.0", "a.answer:1.0", polytransit.Unvalidated()); !errors.Is(err, polytransit.ErrUnsupportedCapability) {
-		t.Errorf("requests: %v", err)
-	}
+	must(t, m.Requests("a.ask:1.0", "a.answer:1.0", polytransit.Unvalidated()))
 	must(t, m.Sends("a.cmd:1.0", polytransit.Unvalidated()))
 	must(t, m.Handles("a.cmd:1.0", func(context.Context, *polytransit.Message) error { return nil }, polytransit.Unvalidated()))
-	if !tr.Capabilities().Has(polytransit.CapCommands) || tr.Capabilities().Has(polytransit.CapRequestReply) || tr.Capabilities().Has(polytransit.CapDelayedDelivery) {
+	if !tr.Capabilities().Has(polytransit.CapCommands) || !tr.Capabilities().Has(polytransit.CapRequestReply) || tr.Capabilities().Has(polytransit.CapDelayedDelivery) {
 		t.Errorf("capabilities %s", tr.Capabilities())
 	}
 	id, _ := polytransit.NewContractIdentity("a.cmd", "1.0")

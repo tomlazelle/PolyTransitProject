@@ -190,6 +190,8 @@ type Transport struct {
 	runCancel context.CancelFunc
 	handlers  sync.WaitGroup
 
+	replies replyState
+
 	sendProblem  atomic.Int64 // unix nanoseconds of the last publishing problem; 0 = none
 	recvProblem  atomic.Int64 // the same for receiving: a success on one side never hides a failure on the other
 	pollerFailed atomic.Bool
@@ -281,7 +283,7 @@ func New(applicationName string, o Options) (*Transport, error) {
 func (t *Transport) Provider() string { return Provider }
 
 func (t *Transport) Capabilities() polytransit.Capabilities {
-	return polytransit.CapEvents | polytransit.CapConsuming | polytransit.CapCommands | polytransit.CapEventRouteProvisioning | polytransit.CapCreatesResources | polytransit.CapPreprovisionedResources |
+	return polytransit.CapEvents | polytransit.CapConsuming | polytransit.CapCommands | polytransit.CapRequestReply | polytransit.CapEventRouteProvisioning | polytransit.CapCreatesResources | polytransit.CapPreprovisionedResources |
 		polytransit.CapFailedMessageInspect | polytransit.CapFailedMessageCount | polytransit.CapFailedMessageReplay
 }
 
@@ -493,11 +495,12 @@ func (t *Transport) start(ctx context.Context) error {
 		t.log.Info("Consumer started", "queue", p.queue, "contract", p.ep.Contract.String())
 	}
 	t.mu.Unlock()
-	return nil
+	return t.startReplies(ctx)
 }
 
 // teardown forgets every client (a failed start, and the end of Stop).
 func (t *Transport) teardown() {
+	t.stopReplies() // before the clients are forgotten: it deletes this process's reply queue
 	t.mu.Lock()
 	t.started = false
 	cancel, loops := t.runCancel, t.loops
@@ -967,11 +970,16 @@ func (t *Transport) sendCommand(ctx context.Context, msg polytransit.OutboundMes
 		}
 		t.mu.Unlock()
 	}
+	armed, err := t.armReply(ctx, msg) // a request of this process: its reply queue exists and is read before the request can be answered
+	if err != nil {
+		return err
+	}
 	headers, _ := json.Marshal(msg.Headers)
 	c, cancel := t.opCtx(ctx)
 	defer cancel()
 	if _, err := sqsc.SendMessage(c, &sqs.SendMessageInput{QueueUrl: aws.String(url), MessageBody: aws.String(string(msg.Body)),
 		MessageAttributes: map[string]sqstypes.MessageAttributeValue{HeadersAttribute: sqsStringAttr(string(headers))}}); err != nil {
+		t.disarmReply(armed) // it never left: nothing can answer it
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}

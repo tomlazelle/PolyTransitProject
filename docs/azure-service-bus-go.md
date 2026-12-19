@@ -1,8 +1,8 @@
 # Azure Service Bus transport (Go)
 
-Contract-governed **events** over Azure Service Bus topics and subscriptions (PT-936) and point-to-point **commands** over queues (PT-937) for the Go SDK. It uses the same entity names, message properties and settlement behaviour as the
+Contract-governed **events** over Azure Service Bus topics and subscriptions (PT-936) point-to-point **commands** over queues (PT-937) and **request/response** (#301) for the Go SDK. It uses the same entity names, message properties and settlement behaviour as the
 .NET adapter ([Azure Service Bus (.NET)](azure-service-bus.md), ADR 016) and the [Python](azure-service-bus-python.md) and [TypeScript](azure-service-bus-typescript.md) adapters, so a Go producer and a .NET, Python or
-TypeScript consumer (or the reverse) exchange real Service Bus messages. **Request/response, registry notifications and native scheduling are not supported** here and fail
+TypeScript consumer (or the reverse) exchange real Service Bus messages. **Registry notifications and native scheduling are not supported** here and fail
 explicitly (`*polytransit.UnsupportedCapabilityError`); settlement, lock renewal and loss, redelivery, dead-lettering and the PostgreSQL outbox through this adapter are described under [Reliability](#reliability-how-settlement-maps-to-service-bus) (PT-938).
 
 The adapter is **its own Go module**, `github.com/tomlazelle/PolyTransitProject/go/azureservicebus` (directory `go/azureservicebus`), so a RabbitMQ-only application's `go.mod` never lists an Azure SDK:
@@ -162,8 +162,16 @@ report, _ := admin.ReplayEvents(ctx, "orders.placed", "billing", azureservicebus
 * **Transfer dead-letter queue.** The Azure SDK for Go cannot open it, so inspecting or peek-counting it returns an `UnsupportedCapabilityError`; only its count through the management API (`TransferDeadLetter`) is offered.
 * **Tests.** `go/azureservicebus/admin_test.go`: fake-receiver tests of a refused permission, a bad credential, a copy rejected midway, a lost lock, a missing destination and the dry-run bounds, and an emulator test of a real failing consumer inspected, counted and replayed (the emulator has no management API, so the count is by peek).
 
+## Request/response
+
+`m.Requests(...)`, `m.Responds(...)` and `m.Request(...)` work as on RabbitMQ ([request-response.md](request-response.md)), with the design and wire of [request-response-cloud-design.md](request-response-cloud-design.md) and the .NET adapter ([Request/response](azure-service-bus.md#requestresponse)): a request is a command to `<endpoint>/<contract>._command` with the request timeout as the message's time to live; the reply goes into **one session-enabled queue per application**, `<application>._reply`, and **one session per process** (`<application>._reply.<32 hex>`, the hex being the session id), so instances of one application never see each other's replies.
+
+* **Who creates the queue.** The requesting application, when it starts: `CreateIfMissing` creates it (`RequiresSession`, time to live one hour, max delivery count 1, no dead-lettering on expiry; Manage), `VerifyExisting` opens a probe session and fails startup naming the queue (`*polytransit.ResourceMissingError`) if it is missing or does not require sessions (Listen). A responder needs only **Send** on the requester's reply queue and never creates it.
+* **Replies.** A reply lives one minute, or the time left until `x-expires-at` when the response carries it (1 second to 1 hour). A reply to an application whose reply queue does not exist is dropped and logged; a reply to a caller that stopped expires unread. Replies are received and deleted (never retried: a lost reply is a timeout); the session lock is renewed while the process waits and a lost session is opened again.
+* **Tests.** `go/azureservicebus/requests_test.go` on the emulator: round trip, a failed response, timeout with a late reply, a requester without a reply queue, and a requester and a responder written the way the .NET transport writes its messages (raw wire, not the .NET assembly). The emulator needs `<application>._reply` queues with sessions (`azapp1` and `azapp2` in `conformance/servicebus/emulator-config.json`). No real-namespace run yet (#295).
+
 ## Limits
 
-* Events and commands only; request/response, notifications, native scheduling and FIFO are not supported. There is no command-line failed-message tool; the library is [below](#failed-messages-inspect-count-replay).
+* Events, commands and requests; notifications, native scheduling and FIFO are not supported. There is no command-line failed-message tool; the library is [below](#failed-messages-inspect-count-replay).
 * The .NET standalone outbox dispatcher is not run against this adapter in CI, there is no OpenTelemetry meter, the real-namespace run covers retry, poison, inbox duplicates and the outbox redelivery identity ([run](https://github.com/tomlazelle/PolyTransitProject/actions/runs/49916154018)) but not the paused-broker scenarios, and the sample `Outbox.Worker` publishes over RabbitMQ only, so it cannot be pointed at this adapter without extending the sample.
 * Ordering is not guaranteed and delivery is at-least-once: use the [inbox](idempotency.md).

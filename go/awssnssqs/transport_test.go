@@ -220,12 +220,12 @@ func TestCreatesNothingByDefaultAndDeclaresWhatItSupports(t *testing.T) {
 		t.Error("the default provisioning mode creates resources")
 	}
 	caps := tr.Capabilities()
-	for _, c := range []polytransit.Capabilities{polytransit.CapEvents, polytransit.CapConsuming, polytransit.CapCommands, polytransit.CapEventRouteProvisioning, polytransit.CapCreatesResources, polytransit.CapPreprovisionedResources} {
+	for _, c := range []polytransit.Capabilities{polytransit.CapEvents, polytransit.CapConsuming, polytransit.CapCommands, polytransit.CapRequestReply, polytransit.CapEventRouteProvisioning, polytransit.CapCreatesResources, polytransit.CapPreprovisionedResources} {
 		if caps&c == 0 {
 			t.Errorf("capability %v missing", c)
 		}
 	}
-	for _, c := range []polytransit.Capabilities{polytransit.CapRequestReply, polytransit.CapNotifications, polytransit.CapDelayedDelivery} {
+	for _, c := range []polytransit.Capabilities{polytransit.CapNotifications, polytransit.CapDelayedDelivery} {
 		if caps&c != 0 {
 			t.Errorf("capability %v is claimed", c)
 		}
@@ -238,13 +238,14 @@ func TestCreatesNothingByDefaultAndDeclaresWhatItSupports(t *testing.T) {
 	}
 }
 
-func TestRequestReplyNotificationsAndSchedulingAreRefusedNotDegraded(t *testing.T) {
+func TestRequestsAreAcceptedAndANameThatCannotOwnAReplyQueueIsRefused(t *testing.T) {
 	tr, err := New("app", Options{})
 	must(t, err)
 	m, _ := polytransit.New(polytransit.Config{ApplicationName: "app", Transport: tr})
-	var unsupported *polytransit.UnsupportedCapabilityError
-	if err := m.Requests("orders.x:1.0", "orders.y:1.0", polytransit.Unvalidated()); err == nil || !errors.As(err, &unsupported) {
-		t.Errorf("Requests: %v", err)
+	must(t, m.Requests("orders.x:1.0", "orders.y:1.0", polytransit.Unvalidated()))
+	long, _ := New(strings.Repeat("a", 70), Options{})
+	if long.ValidateReplyOwner(strings.Repeat("a", 70)) == nil {
+		t.Error("an application whose reply queue name is over the SQS limit was accepted")
 	}
 }
 

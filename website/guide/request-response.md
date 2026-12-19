@@ -10,7 +10,7 @@ caller ◀─ response (orders.total) ── <caller>._reply.<id> ◀───�
 ```
 
 ::: warning Support
-Request/response is native on RabbitMQ in all four SDKs and, in .NET, Python and TypeScript, on Azure Service Bus (a session-enabled reply queue per application, one session per process) and AWS SNS/SQS (a short-lived reply queue per process). It is still `unsupported` on both clouds in Go: `requests`, `responds` and `request` fail explicitly with an unsupported-capability error there, and nothing degrades to a command. See `docs/feature-matrix.json` and the [feature matrix](/reference/feature-matrix).
+Request/response is native in all four SDKs on RabbitMQ, on Azure Service Bus (a session-enabled reply queue per application, one session per process) and AWS SNS/SQS (a short-lived reply queue per process). Nothing degrades to a command where it is not available. See `docs/feature-matrix.json` and the [feature matrix](/reference/feature-matrix).
 :::
 
 ## At a glance

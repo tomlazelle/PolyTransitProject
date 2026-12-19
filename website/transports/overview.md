@@ -30,7 +30,7 @@ PolyTransit has three broker adapters. RabbitMQ is built into every SDK. Azure S
 A feature the transport lacks fails loudly: at startup when you register a command or request handler, otherwise at the call, with an "unsupported capability" error that names the adapter and the capability. Nothing is emulated. A command is never published as an event, and a scheduled message is never delivered immediately.
 
 ::: warning Support
-Registry notifications and the `polytransit-admin` tool work on RabbitMQ only, in every SDK. Request and response works on RabbitMQ in every SDK and on Azure Service Bus and AWS SNS/SQS in .NET, Python and TypeScript (Go: not yet). See the [feature matrix](/reference/feature-matrix) (`docs/feature-matrix.json`, rows `replies`, `notifications`, `admin`).
+Registry notifications and the `polytransit-admin` tool work on RabbitMQ only, in every SDK. Request and response works on RabbitMQ in every SDK and on Azure Service Bus and AWS SNS/SQS in every SDK. See the [feature matrix](/reference/feature-matrix) (`docs/feature-matrix.json`, rows `replies`, `notifications`, `admin`).
 :::
 
 ## Which adapter exists in which SDK

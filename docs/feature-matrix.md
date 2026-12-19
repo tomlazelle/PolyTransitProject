@@ -108,7 +108,7 @@ Real-cloud evidence: rabbitmq: **not-applicable**; azure-service-bus: **passed**
 | --- | --- | --- | --- |
 | pubsub | native ([go-pubsub](#evidence-go-pubsub)) | native ([go-azure-events](#evidence-go-azure-events)) · **live 2026-12-16** | native ([go-aws-events](#evidence-go-aws-events)) · **live 2026-12-16** |
 | commands | native ([go-commands](#evidence-go-commands)) | native ([go-azure-events](#evidence-go-azure-events)) · **live 2026-12-16** | native ([go-aws-events](#evidence-go-aws-events)) · **live 2026-12-16** |
-| replies | native ([go-replies](#evidence-go-replies)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
+| replies | native ([go-replies](#evidence-go-replies)) | native ([go-azure-replies](#evidence-go-azure-replies)) | native ([go-aws-replies](#evidence-go-aws-replies)) |
 | validation | native ([go-validation](#evidence-go-validation)) | native ([go-azure-validation](#evidence-go-azure-validation)) | native ([go-aws-validation](#evidence-go-aws-validation)) |
 | inbox | native ([go-inbox](#evidence-go-inbox)) | native ([go-azure-events](#evidence-go-azure-events)) · **live 2026-12-16** | native ([go-aws-events](#evidence-go-aws-events)) · **live 2026-12-16** |
 | outbox | native ([go-outbox](#evidence-go-outbox)) | native ([go-azure-events](#evidence-go-azure-events), [go-outbox](#evidence-go-outbox)) · **live 2026-12-16** | native ([go-aws-events](#evidence-go-aws-events), [go-outbox](#evidence-go-outbox)) · **live 2026-12-16** |
@@ -144,7 +144,7 @@ Tests: No shipped implementation to test.
 
 ### Evidence net-cloud-limits
 
-Request/reply on the clouds is .NET, Python and TypeScript only (net-azure-replies, net-aws-replies, python-azure-replies, python-aws-replies, typescript-azure-replies, typescript-aws-replies). The cloud adapters implement no registry notification listeners. Failed-message inspection, counting and replay on the clouds are a library API (net-cloud-admin), not a CLI.
+Request/reply on the clouds is supported by all four SDKs (net-azure-replies, net-aws-replies, python-azure-replies, python-aws-replies, typescript-azure-replies, typescript-aws-replies, go-azure-replies, go-aws-replies). The cloud adapters implement no registry notification listeners. Failed-message inspection, counting and replay on the clouds are a library API (net-cloud-admin), not a CLI.
 
 Sources: [docs/transports.md](../docs/transports.md), [docs/failed-messages.md](../docs/failed-messages.md).
 
@@ -200,7 +200,7 @@ Tests: [dotnet/tests/PolyTransit.IntegrationTests/AwsSnsSqsTransportConformanceT
 
 ### Evidence net-replies
 
-Request/reply is supported on RabbitMQ and, for .NET, Python and TypeScript, on Azure Service Bus (net-azure-replies, python-azure-replies, typescript-azure-replies) and AWS SNS/SQS (net-aws-replies, python-aws-replies, typescript-aws-replies).
+Request/reply is supported on RabbitMQ and, for all four SDKs, on Azure Service Bus (net-azure-replies, python-azure-replies, typescript-azure-replies, go-azure-replies) and AWS SNS/SQS (net-aws-replies, python-aws-replies, typescript-aws-replies, go-aws-replies).
 
 Sources: [dotnet/src/PolyTransit.Client/Publishing/RequestSender.cs](../dotnet/src/PolyTransit.Client/Publishing/RequestSender.cs).
 
@@ -653,6 +653,22 @@ Request/reply on AWS SNS/SQS with the .NET wire: one short-lived reply queue per
 Sources: [typescript/src/aws-sns-sqs.ts](../typescript/src/aws-sns-sqs.ts), [docs/request-response-cloud-design.md](../docs/request-response-cloud-design.md), [docs/aws-sns-sqs-typescript.md](../docs/aws-sns-sqs-typescript.md).
 
 Tests: [typescript/test/aws-sns-sqs.test.ts](../typescript/test/aws-sns-sqs.test.ts).
+
+### Evidence go-azure-replies
+
+Request/reply on Azure Service Bus with the .NET wire: one session-enabled queue <application>._reply, one session per process, replies with a one-minute TTL. Tests run against the Service Bus emulator, including a requester and a responder written the way the .NET transport writes its messages (raw wire, not the .NET assembly); no real-namespace run yet.
+
+Sources: [go/azureservicebus/replies.go](../go/azureservicebus/replies.go), [docs/request-response-cloud-design.md](../docs/request-response-cloud-design.md), [docs/azure-service-bus-go.md](../docs/azure-service-bus-go.md).
+
+Tests: [go/azureservicebus/requests_test.go](../go/azureservicebus/requests_test.go).
+
+### Evidence go-aws-replies
+
+Request/reply on AWS SNS/SQS with the .NET wire: one short-lived reply queue per process, created by the first request, read only while a request is pending, deleted at a graceful stop, abandoned ones swept at the next start. Tests run against LocalStack, including a requester and a responder written the way the .NET transport writes its messages (raw wire, not the .NET assembly); no real-account run yet.
+
+Sources: [go/awssnssqs/replies.go](../go/awssnssqs/replies.go), [docs/request-response-cloud-design.md](../docs/request-response-cloud-design.md), [docs/aws-sns-sqs-go.md](../docs/aws-sns-sqs-go.md).
+
+Tests: [go/awssnssqs/requests_test.go](../go/awssnssqs/requests_test.go).
 
 ## Maintenance gate
 
