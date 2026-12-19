@@ -69,7 +69,7 @@ Status: alpha. Node 20+, ESM only.
 | Transport | Import | Optional peers | Supports |
 | --- | --- | --- | --- |
 | RabbitMQ (the default) | `polytransit` | none | Events, commands, request/reply, notifications, scheduling through the gateway, admin and replay |
-| Azure Service Bus | `polytransit/azure-servicebus` | `@azure/service-bus` | Events and commands; the rest throws `UnsupportedTransportCapabilityError` ([guide](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/azure-service-bus-typescript.md)) |
+| Azure Service Bus | `polytransit/azure-servicebus` | `@azure/service-bus` | Events, commands and request/reply; notifications and scheduling throw `UnsupportedTransportCapabilityError` (schedule through the gateway, which can dispatch to Azure Service Bus) ([guide](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/azure-service-bus-typescript.md)) |
 | AWS SNS/SQS | `polytransit/aws-sns-sqs` | `@aws-sdk/client-sns`, `client-sqs`, `client-sts` | Events and commands, same limits ([guide](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/aws-sns-sqs-typescript.md)) |
 
 A core install requires no Azure or AWS package. The transactional outbox and inbox use PostgreSQL (`polytransit/outbox`, `polytransit/inbox`, peer `pg`). Requires Node.js 20 or newer. The exact capability per transport is in the [feature matrix](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/feature-matrix.md).

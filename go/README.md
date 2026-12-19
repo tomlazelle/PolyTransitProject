@@ -46,7 +46,7 @@ cd go && go run ./examples/quickstart
 | Transport | Module | Supports |
 | --- | --- | --- |
 | RabbitMQ (the default) | `github.com/tomlazelle/PolyTransitProject/go` | Events, commands, request/reply, notifications, scheduling through the gateway, admin and replay |
-| Azure Service Bus | `github.com/tomlazelle/PolyTransitProject/go/azureservicebus` (own module) | Events and commands; the rest returns `UnsupportedCapabilityError` ([guide](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/azure-service-bus-go.md)) |
+| Azure Service Bus | `github.com/tomlazelle/PolyTransitProject/go/azureservicebus` (own module) | Events, commands and request/response; notifications and scheduling return `UnsupportedCapabilityError` (schedule through the gateway, which can dispatch to Azure Service Bus) ([guide](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/azure-service-bus-go.md)) |
 | AWS SNS/SQS | `github.com/tomlazelle/PolyTransitProject/go/awssnssqs` (own module) | Events and commands, same limits ([guide](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/aws-sns-sqs-go.md)) |
 
 The core module lists no Azure or AWS dependency; you add the adapter module you use. Requires Go 1.26 or newer. The exact capability per transport is in the [feature matrix](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/feature-matrix.md).

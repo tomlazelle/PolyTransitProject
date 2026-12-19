@@ -28,10 +28,11 @@ public static class GatewayApp
 
         builder.Services.AddMessaging(builder.Configuration.GetSection("Messaging"), options =>
     {
-        options.UseRabbitMq();
+        options.Use(gateway.Transport);
         foreach (var contract in gateway.Contracts) options.AddDynamicContract(contract.Name, contract.Version);
     });
 
+        builder.Services.AddSchedulingTransportCheck(gateway.ConnectionString, gateway.Transport.Id());   // a worker or gateway configured for another broker refuses to start
         var (configureScheduling, hasBodyStore) = BodyStorage.Configure(builder.Services, builder.Configuration);
 
         switch (gateway.Backend)

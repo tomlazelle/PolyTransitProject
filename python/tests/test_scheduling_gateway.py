@@ -11,7 +11,7 @@ import pytest
 
 from polytransit import (
     CancelOutcome, ContractValidationError, CreateOutcome, GatewayScheduleProvider, RescheduleOutcome, ScheduleConflictError, ScheduleKind,
-    ScheduleRejectedError, ScheduleStatus, Scheduler, SchedulerAuthError, SchedulerCapabilityError, SchedulerUnavailableError, create_provider,
+    ScheduleRejectedError, ScheduleStatus, Scheduler, SchedulerAuthError, SchedulerCapabilityError, SchedulerTransportMismatchError, SchedulerUnavailableError, SchedulingError, create_provider,
 )
 from polytransit.scheduling import ScheduleId, ScheduleRequest, format_instant, parse_instant
 from conftest import ROOT
@@ -69,6 +69,27 @@ async def test_open_reads_capabilities_and_scheduler_uses_them() -> None:
     p, _ = await provider_for(lambda r: err(500, "x"))
     assert p.capabilities.provider == "native-postgres" and p.capabilities.owner_checks and p.max_body_bytes == 1048576
     assert p.served_contracts == [(NAME, "1.0")]
+
+
+async def test_a_gateway_for_another_transport_is_refused_before_anything_is_scheduled() -> None:
+    caps = {**CAPS, "transport": "rabbitmq"}
+    def handler(r: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=caps) if r.url.path == "/v1/capabilities" else created()
+    client = httpx.AsyncClient(base_url="http://gw.test", transport=httpx.MockTransport(handler))
+    p = GatewayScheduleProvider("http://gw.test", client=client, expected_transport="azureservicebus")
+    with pytest.raises(SchedulerTransportMismatchError) as ex:
+        await p.open()
+    assert ex.value.expected == "azureservicebus" and ex.value.gateway == "rabbitmq"
+    assert "azureservicebus" in str(ex.value) and "rabbitmq" in str(ex.value)
+    assert isinstance(ex.value, SchedulingError)
+
+
+async def test_the_same_transport_no_expectation_or_an_older_gateway_without_the_field_is_accepted() -> None:
+    for caps, expected in (({**CAPS, "transport": "azureservicebus"}, "AzureServiceBus"), ({**CAPS, "transport": "azureservicebus"}, "azureservicebus"), ({**CAPS, "transport": "azureservicebus"}, None), (CAPS, "azureservicebus")):
+        client = httpx.AsyncClient(base_url="http://gw.test", transport=httpx.MockTransport(lambda r, c=caps: httpx.Response(200, json=c)))
+        p = GatewayScheduleProvider("http://gw.test", client=client, expected_transport=expected)
+        await p.open()
+        assert p.transport == caps.get("transport")
 
 
 async def test_capabilities_before_open_is_a_clear_error() -> None:

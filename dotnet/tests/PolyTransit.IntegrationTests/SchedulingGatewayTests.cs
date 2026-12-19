@@ -32,7 +32,7 @@ public sealed class GatewayInstance : IAsyncDisposable
     private GatewayInstance(WebApplication app) => (_app, Client) = (app, app.GetTestClient());
 
     public static async Task<GatewayInstance> StartAsync(
-        string backend, string connection, TestRegistry registry, RabbitMqFixture rabbit, bool dispatch = true, Dictionary<string, string?>? extra = null)
+        string backend, string connection, TestRegistry registry, RabbitMqFixture? rabbit, bool dispatch = true, Dictionary<string, string?>? extra = null)
     {
         await registry.SeedOrderSubmittedAsync();
         await registry.SeedAsync("orders.order-cancelled", "1.0");
@@ -42,6 +42,7 @@ public sealed class GatewayInstance : IAsyncDisposable
         var settings = new Dictionary<string, string?>
         {
             ["Gateway:Backend"] = backend,
+            ["Gateway:Transport"] = "rabbitmq",
             ["Gateway:ConnectionString"] = connection,
             ["Gateway:Contracts:0"] = "orders.order-submitted:1.0",
             ["Gateway:Contracts:1"] = "orders.order-cancelled:1.0",
@@ -52,10 +53,10 @@ public sealed class GatewayInstance : IAsyncDisposable
             ["Auth:Jwt:SymmetricKey"] = Key,
             ["Messaging:ApplicationName"] = "scheduling-gateway",
             ["Messaging:ContractRegistry:BaseUrl"] = "http://registry",
-            ["Messaging:RabbitMq:Host"] = rabbit.Host,
-            ["Messaging:RabbitMq:Port"] = rabbit.Port.ToString(),
-            ["Messaging:RabbitMq:UserName"] = "test",
-            ["Messaging:RabbitMq:Password"] = "test",
+            ["Messaging:RabbitMq:Host"] = rabbit?.Host,
+            ["Messaging:RabbitMq:Port"] = rabbit?.Port.ToString(),
+            ["Messaging:RabbitMq:UserName"] = rabbit is null ? null : "test",
+            ["Messaging:RabbitMq:Password"] = rabbit is null ? null : "test",
         };
         foreach (var (k, v) in extra ?? []) settings[k] = v;
         foreach (var (k, v) in settings.Where(s => s.Value is null).ToList()) settings.Remove(k);

@@ -231,6 +231,20 @@ func (e *SchedulerCapabilityError) Error() string {
 }
 func (e *SchedulerCapabilityError) Is(target error) bool { return target == ErrScheduling }
 
+// ErrSchedulerTransportMismatch matches (errors.Is) a *SchedulerTransportMismatchError.
+var ErrSchedulerTransportMismatch = errors.New("polytransit: the scheduling gateway dispatches to another transport")
+
+// SchedulerTransportMismatchError: the gateway dispatches to another broker than the one this application uses (GatewayConfig.ExpectedTransport), so scheduled
+// messages would never arrive. Nothing was scheduled.
+type SchedulerTransportMismatchError struct{ Expected, Gateway string }
+
+func (e *SchedulerTransportMismatchError) Error() string {
+	return fmt.Sprintf("polytransit: this application uses the '%s' transport but the scheduling gateway dispatches to '%s'; point the scheduler at a gateway for '%s'", e.Expected, e.Gateway, e.Expected)
+}
+func (e *SchedulerTransportMismatchError) Is(target error) bool {
+	return target == ErrScheduling || target == ErrSchedulerTransportMismatch
+}
+
 // SchedulerUnavailableError: the scheduling backend could not be reached or failed. Publishing and consuming are unaffected. MaybeApplied is false when the
 // request provably never took effect (not sent, or the backend said it failed before changing anything): the call is safe to repeat. It is true when the outcome
 // is unknown (a timeout or a lost response after the request was sent): the schedule may exist, so repeat a create only with an idempotency key, and check the

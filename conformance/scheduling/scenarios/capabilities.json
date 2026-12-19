@@ -13,6 +13,7 @@
     "body": {
      "apiVersion": "1",
      "provider": "$any",
+     "transport": "$any",
      "events": true,
      "commands": true,
      "cancel": true,

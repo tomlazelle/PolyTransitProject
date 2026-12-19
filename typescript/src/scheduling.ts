@@ -155,6 +155,13 @@ export class SchedulerCapabilityError extends SchedulingError {
   }
 }
 
+/** The gateway dispatches to another broker than the one this application uses (`expectedTransport`): scheduled messages would never arrive. Nothing was scheduled. */
+export class SchedulerTransportMismatchError extends SchedulingError {
+  constructor(readonly expected: string, readonly gateway: string) {
+    super(`This application uses the '${expected}' transport but the scheduling gateway dispatches to '${gateway}'. Point the scheduler at a gateway for '${expected}'.`);
+  }
+}
+
 /**
  * The scheduling backend could not be reached or failed. Publishing and consuming are unaffected. `maybeApplied` is false when the request provably never took
  * effect (not sent, or the backend said it failed before changing anything): the call is safe to repeat. It is true when the outcome is unknown (a timeout or a

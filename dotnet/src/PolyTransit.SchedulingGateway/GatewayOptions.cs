@@ -13,6 +13,9 @@ public sealed class GatewayOptions
     /// <summary><c>postgres</c> (the native scheduler), <c>hangfire</c> or <c>quartz</c>. Required: there is no default engine.</summary>
     public GatewayBackend Backend { get; private init; }
 
+    /// <summary>The broker the gateway (and its dispatch workers) publish to. Required: there is no default broker.</summary>
+    public GatewayTransport Transport { get; private init; }
+
     /// <summary>The PostgreSQL database the chosen engine stores its schedules in.</summary>
     public string ConnectionString { get; private init; } = "";
 
@@ -35,6 +38,7 @@ public sealed class GatewayOptions
             throw new InvalidOperationException("Gateway:Backend is not set. Use 'postgres' (native scheduler), 'hangfire' or 'quartz'. See docs/scheduling-gateway.md.");
         if (!Enum.TryParse<GatewayBackend>(raw, ignoreCase: true, out var backend) || !Enum.IsDefined(backend))
             throw new InvalidOperationException($"Gateway:Backend is '{raw}'. Use 'postgres', 'hangfire' or 'quartz'.");
+        var transport = GatewayTransports.Parse(configuration["Gateway:Transport"]);
         var connection = configuration["Gateway:ConnectionString"];
         if (string.IsNullOrWhiteSpace(connection))
             throw new InvalidOperationException("Gateway:ConnectionString is not set: it is the PostgreSQL database the scheduling engine uses.");
@@ -52,6 +56,7 @@ public sealed class GatewayOptions
         return new GatewayOptions
         {
             Backend = backend,
+            Transport = transport,
             ConnectionString = connection,
             Contracts = contracts.Distinct().ToList(),
             Dispatch = bool.TryParse(configuration["Gateway:Dispatch"], out var dispatch) && dispatch,

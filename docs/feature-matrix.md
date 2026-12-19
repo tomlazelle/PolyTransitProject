@@ -8,7 +8,7 @@ The [machine-readable matrix](feature-matrix.json) is the capability inventory. 
 
 A cell ends with **live YYYY-MM-DD** only when a recorded real-cloud run (listed under the SDK) exercised that feature on that transport; no marker means no real-cloud run, whatever the implementation or emulator coverage. Each run records its date, commit, features exercised and cleanup result (`swept` = the run's post-run sweep job passed).
 
-Scheduling uses a provider/worker, not broker-native delayed delivery. A gateway does not supply a native cloud adapter. The shipped gateway selects RabbitMQ; cloud scheduling through that service is not currently offered. Native .NET providers use the neutral dispatcher, independently of the gateway.
+Scheduling uses a provider/worker, not broker-native delayed delivery. A gateway does not supply a native cloud adapter. The shipped gateway dispatches to one transport per deployment (RabbitMQ or Azure Service Bus; AWS SNS/SQS follows); a cloud scheduling cell is **gateway** only where the gateway is tested against that transport. Native .NET providers use the neutral dispatcher, independently of the gateway.
 
 Source and test links show implementation and coverage, **not execution results**. The .NET cloud adapters have emulator conformance coverage; see [transport conformance](transport-conformance.md). Real-cloud runs are separate, feature-scoped records. A passed smoke test never establishes every feature. See [live-cloud evidence rules](live-cloud.md#evidence).
 
@@ -336,7 +336,7 @@ Tests: [python/tests/test_inbox.py](../python/tests/test_inbox.py).
 
 ### Evidence python-scheduling
 
-HTTP client for the shipped .NET scheduling gateway, which currently selects RabbitMQ. No native durable scheduling engine in this SDK.
+HTTP client for the shipped .NET scheduling gateway, which dispatches to RabbitMQ or Azure Service Bus (one transport per deployment, Gateway:Transport); expectedTransport refuses a gateway for another broker. No native durable scheduling engine in this SDK.
 
 Sources: [python/src/polytransit/scheduling_gateway.py](../python/src/polytransit/scheduling_gateway.py), [dotnet/src/PolyTransit.SchedulingGateway/GatewayApp.cs](../dotnet/src/PolyTransit.SchedulingGateway/GatewayApp.cs).
 
@@ -408,7 +408,7 @@ Tests: [typescript/test/inbox.test.ts](../typescript/test/inbox.test.ts).
 
 ### Evidence typescript-scheduling
 
-HTTP client for the shipped .NET scheduling gateway, which currently selects RabbitMQ. No native durable scheduling engine in this SDK.
+HTTP client for the shipped .NET scheduling gateway, which dispatches to RabbitMQ or Azure Service Bus (one transport per deployment, Gateway:Transport); expectedTransport refuses a gateway for another broker. No native durable scheduling engine in this SDK.
 
 Sources: [typescript/src/scheduling-gateway.ts](../typescript/src/scheduling-gateway.ts), [dotnet/src/PolyTransit.SchedulingGateway/GatewayApp.cs](../dotnet/src/PolyTransit.SchedulingGateway/GatewayApp.cs).
 
@@ -480,7 +480,7 @@ Tests: [go/inbox_test.go](../go/inbox_test.go).
 
 ### Evidence go-scheduling
 
-HTTP client for the shipped .NET scheduling gateway, which currently selects RabbitMQ. No native durable scheduling engine in this SDK.
+HTTP client for the shipped .NET scheduling gateway, which dispatches to RabbitMQ or Azure Service Bus (one transport per deployment, Gateway:Transport); expectedTransport refuses a gateway for another broker. No native durable scheduling engine in this SDK.
 
 Sources: [go/scheduling_gateway.go](../go/scheduling_gateway.go), [dotnet/src/PolyTransit.SchedulingGateway/GatewayApp.cs](../dotnet/src/PolyTransit.SchedulingGateway/GatewayApp.cs).
 
@@ -669,6 +669,14 @@ Request/reply on AWS SNS/SQS with the .NET wire: one short-lived reply queue per
 Sources: [go/awssnssqs/replies.go](../go/awssnssqs/replies.go), [docs/request-response-cloud-design.md](../docs/request-response-cloud-design.md), [docs/aws-sns-sqs-go.md](../docs/aws-sns-sqs-go.md).
 
 Tests: [go/awssnssqs/requests_test.go](../go/awssnssqs/requests_test.go).
+
+### Evidence gateway-azure-scheduling
+
+The .NET scheduling gateway dispatches to Azure Service Bus (Gateway:Transport=azureservicebus): the shared conformance scenarios, event and command delivery to the topic and the command queue with the same message id, cancel and late-cancel races, a missing command queue retried and never created, and the transport record that stops a gateway or worker configured for another broker, on the native, Hangfire and Quartz engines against the Service Bus emulator. The client checks (expected transport) are unit tests against a mock gateway in each SDK. No real-namespace run yet.
+
+Sources: [dotnet/src/PolyTransit.SchedulingGateway/GatewayTransport.cs](../dotnet/src/PolyTransit.SchedulingGateway/GatewayTransport.cs), [dotnet/src/PolyTransit.Scheduling.Postgres/SchedulingTransportRecord.cs](../dotnet/src/PolyTransit.Scheduling.Postgres/SchedulingTransportRecord.cs), [docs/scheduling-gateway-cloud-design.md](../docs/scheduling-gateway-cloud-design.md), [docs/scheduling-gateway.md](../docs/scheduling-gateway.md).
+
+Tests: [dotnet/tests/PolyTransit.IntegrationTests/SchedulingGatewayAzureTests.cs](../dotnet/tests/PolyTransit.IntegrationTests/SchedulingGatewayAzureTests.cs).
 
 ## Maintenance gate
 

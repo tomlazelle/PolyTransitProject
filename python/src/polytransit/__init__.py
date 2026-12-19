@@ -21,7 +21,7 @@ from .telemetry import CurrentMessage, current_message  # noqa: E402
 from .scheduling import (  # noqa: E402
     CancelOutcome, CreateOutcome, FakeScheduleProvider, RescheduleOutcome, RescheduleResult, ScheduleConflictError, ScheduleId, ScheduleInfo, ScheduleKind,
     ScheduleProvider, ScheduleRejectedError, ScheduleRequest, ScheduleResult, ScheduleStatus, Scheduler, SchedulerAuthError, SchedulerCapabilities, SchedulerCapabilityError,
-    SchedulerClosedError, SchedulerNotStartedError, SchedulerUnavailableError, SchedulingError, create_provider, register_provider,
+    SchedulerTransportMismatchError, SchedulerClosedError, SchedulerNotStartedError, SchedulerUnavailableError, SchedulingError, create_provider, register_provider,
 )
 from .scheduling_gateway import GatewayScheduleProvider  # noqa: E402
 from .transport import (  # noqa: E402

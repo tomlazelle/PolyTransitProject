@@ -1,10 +1,13 @@
 // A Quartz.NET scheduler node that dispatches PolyTransit schedules (ADR 011). This is an ordinary Quartz setup (your
 // job store, your scheduler); PolyTransit only adds AddQuartzScheduling(). The node needs messaging because it publishes the stored messages.
 // Configuration (environment variables use __ for ':'):
-//   Messaging:ApplicationName, Messaging:RabbitMq:*          the broker
+//   Scheduling:Transport                                     rabbitmq | azureservicebus: the same value as the gateway's Gateway:Transport (a different one refuses to start)
+//   Messaging:ApplicationName, Messaging:RabbitMq:* or Messaging:AzureServiceBus:*   the broker
 //   Scheduling:ConnectionString                              the PostgreSQL database Quartz uses
+using PolyTransit.AzureServiceBus;
 using PolyTransit.Client.Hosting;
 using PolyTransit.RabbitMQ.Configuration;
+using PolyTransit.Scheduling.Postgres;
 using PolyTransit.Scheduling.Quartz;
 using Quartz;
 
@@ -13,7 +16,15 @@ var builder = Host.CreateApplicationBuilder(args);
 var connection = builder.Configuration["Scheduling:ConnectionString"]
     ?? throw new InvalidOperationException("Set Scheduling:ConnectionString (env Scheduling__ConnectionString) to the PostgreSQL connection string.");
 
-builder.Services.AddMessaging(builder.Configuration.GetSection("Messaging"), options => options.UseRabbitMq());
+// One transport per deployment, the same as the gateway's; the database records it and a process configured differently refuses to start.
+var transport = builder.Configuration["Scheduling:Transport"]?.Trim().ToLowerInvariant() switch
+{
+    "rabbitmq" => "rabbitmq",
+    "azureservicebus" => "azureservicebus",
+    var other => throw new InvalidOperationException($"Set Scheduling:Transport (env Scheduling__Transport) to 'rabbitmq' or 'azureservicebus' (got '{other}')."),
+};
+builder.Services.AddMessaging(builder.Configuration.GetSection("Messaging"), options => { if (transport == "rabbitmq") options.UseRabbitMq(); else options.UseAzureServiceBus(); });
+builder.Services.AddSchedulingTransportCheck(connection, transport);
 builder.Services.AddQuartz(q =>
 {
     q.ConfigureScheduler(o => { o.InstanceName = "polytransit"; o.GenerateInstanceId = true;
