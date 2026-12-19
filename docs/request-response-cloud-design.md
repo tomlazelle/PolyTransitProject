@@ -1,6 +1,6 @@
 # Request/response on Azure Service Bus and AWS SNS/SQS: wire mapping
 
-**Status: proposed, awaiting the maintainer's approval.** No adapter changes until it is approved (#296). It builds on [request-response.md](request-response.md) and ADR 003 (the RabbitMQ behaviour, the reference), [azure-service-bus.md](azure-service-bus.md) and [aws-sns-sqs.md](aws-sns-sqs.md). It changes no canonical envelope header, and no RabbitMQ behaviour.
+**Status: approved by the maintainer (2026-12-18), with the recommendations below as the answers to the open questions.** Implementation follows in #297 to #301. It builds on [request-response.md](request-response.md) and ADR 003 (the RabbitMQ behaviour, the reference), [azure-service-bus.md](azure-service-bus.md) and [aws-sns-sqs.md](aws-sns-sqs.md). It changes no canonical envelope header, and no RabbitMQ behaviour.
 
 ## What stays the same (the protocol, not the broker)
 
@@ -98,7 +98,7 @@ Shared fixtures (the portable behaviour; `conformance/requests` gains `lifecycle
 
 Provider-specific: Azure: the reply queue is not session-enabled (startup error naming it); a reply TTL shorter than the remaining time never extends a request; AWS: the janitor removes only stale queues of the same application and never a live one; the lazily created queue is deleted at stop; no receive calls while idle; a requester without `CreateQueue` fails with the action named.
 
-## Open questions for the maintainer
+## Open questions (resolved at approval: the proposals below stand)
 
 1. **Sessions on the Service Bus emulator.** The design needs a session-enabled queue in `conformance/servicebus/emulator-config.json`. The first step of #297 is a spike proving the emulator supports it; if it does not, the Azure conformance runs against a real namespace only and the matrix cell stays at the evidence it can have.
 2. **AWS reply retention and janitor.** 60 s retention and a 15-minute janitor are proposals; the alternative is a fixed per-application queue with a correlation filter in the receiver, which loses replies when several instances run and is **not recommended**.
