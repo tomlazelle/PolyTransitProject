@@ -8,7 +8,7 @@ The [machine-readable matrix](feature-matrix.json) is the capability inventory. 
 
 A cell ends with **live YYYY-MM-DD** only when a recorded real-cloud run (listed under the SDK) exercised that feature on that transport; no marker means no real-cloud run, whatever the implementation or emulator coverage. Each run records its date, commit, features exercised and cleanup result (`swept` = the run's post-run sweep job passed).
 
-Scheduling uses a provider/worker, not broker-native delayed delivery. A gateway does not supply a native cloud adapter. The shipped gateway dispatches to one transport per deployment (RabbitMQ or Azure Service Bus; AWS SNS/SQS follows); a cloud scheduling cell is **gateway** only where the gateway is tested against that transport. Native .NET providers use the neutral dispatcher, independently of the gateway.
+Scheduling uses a provider/worker, not broker-native delayed delivery. A gateway does not supply a native cloud adapter. The shipped gateway dispatches to one transport per deployment (RabbitMQ, Azure Service Bus or AWS SNS/SQS); a cloud scheduling cell is **gateway** only where the gateway is tested against that transport. Native .NET providers use the neutral dispatcher, independently of the gateway.
 
 Source and test links show implementation and coverage, **not execution results**. The .NET cloud adapters have emulator conformance coverage; see [transport conformance](transport-conformance.md). Real-cloud runs are separate, feature-scoped records. A passed smoke test never establishes every feature. See [live-cloud evidence rules](live-cloud.md#evidence).
 
@@ -52,7 +52,7 @@ Real-cloud evidence: rabbitmq: **not-applicable**; azure-service-bus: **passed**
 | validation | native ([python-validation](#evidence-python-validation)) | native ([python-azure-events](#evidence-python-azure-events)) | native ([python-aws-events](#evidence-python-aws-events)) |
 | inbox | native ([python-inbox](#evidence-python-inbox)) | native ([python-azure-events](#evidence-python-azure-events)) · **live 2026-12-16** | native ([python-aws-events](#evidence-python-aws-events)) · **live 2026-12-16** |
 | outbox | native ([python-outbox](#evidence-python-outbox)) | native ([python-azure-events](#evidence-python-azure-events), [python-outbox](#evidence-python-outbox)) · **live 2026-12-16** | native ([python-aws-events](#evidence-python-aws-events), [python-outbox](#evidence-python-outbox)) · **live 2026-12-16** |
-| scheduling | gateway ([python-scheduling](#evidence-python-scheduling)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
+| scheduling | gateway ([python-scheduling](#evidence-python-scheduling)) | gateway ([python-scheduling](#evidence-python-scheduling), [gateway-azure-scheduling](#evidence-gateway-azure-scheduling)) | gateway ([python-scheduling](#evidence-python-scheduling), [gateway-aws-scheduling](#evidence-gateway-aws-scheduling)) |
 | refresh | native ([python-refresh](#evidence-python-refresh)) | native ([python-refresh](#evidence-python-refresh)) | native ([python-refresh](#evidence-python-refresh)) |
 | notifications | native ([python-notifications](#evidence-python-notifications)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
 | admin | native ([python-admin](#evidence-python-admin)) | native ([python-cloud-admin](#evidence-python-cloud-admin)) | native ([python-cloud-admin](#evidence-python-cloud-admin)) |
@@ -82,7 +82,7 @@ Real-cloud evidence: rabbitmq: **not-applicable**; azure-service-bus: **passed**
 | validation | native ([typescript-validation](#evidence-typescript-validation)) | native ([typescript-azure-servicebus](#evidence-typescript-azure-servicebus)) | native ([typescript-aws-events](#evidence-typescript-aws-events)) |
 | inbox | native ([typescript-inbox](#evidence-typescript-inbox)) | native ([typescript-azure-servicebus](#evidence-typescript-azure-servicebus)) · **live 2026-12-16** | native ([typescript-aws-events](#evidence-typescript-aws-events)) · **live 2026-12-16** |
 | outbox | native ([typescript-outbox](#evidence-typescript-outbox)) | native ([typescript-azure-servicebus](#evidence-typescript-azure-servicebus), [typescript-outbox](#evidence-typescript-outbox)) · **live 2026-12-16** | native ([typescript-aws-events](#evidence-typescript-aws-events), [typescript-outbox](#evidence-typescript-outbox)) · **live 2026-12-16** |
-| scheduling | gateway ([typescript-scheduling](#evidence-typescript-scheduling)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
+| scheduling | gateway ([typescript-scheduling](#evidence-typescript-scheduling)) | gateway ([typescript-scheduling](#evidence-typescript-scheduling), [gateway-azure-scheduling](#evidence-gateway-azure-scheduling)) | gateway ([typescript-scheduling](#evidence-typescript-scheduling), [gateway-aws-scheduling](#evidence-gateway-aws-scheduling)) |
 | refresh | native ([typescript-refresh](#evidence-typescript-refresh)) | native ([typescript-refresh](#evidence-typescript-refresh)) | native ([typescript-refresh](#evidence-typescript-refresh)) |
 | notifications | native ([typescript-notifications](#evidence-typescript-notifications)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
 | admin | native ([typescript-admin](#evidence-typescript-admin)) | native ([typescript-cloud-admin](#evidence-typescript-cloud-admin)) | native ([typescript-cloud-admin](#evidence-typescript-cloud-admin)) |
@@ -112,7 +112,7 @@ Real-cloud evidence: rabbitmq: **not-applicable**; azure-service-bus: **passed**
 | validation | native ([go-validation](#evidence-go-validation)) | native ([go-azure-validation](#evidence-go-azure-validation)) | native ([go-aws-validation](#evidence-go-aws-validation)) |
 | inbox | native ([go-inbox](#evidence-go-inbox)) | native ([go-azure-events](#evidence-go-azure-events)) · **live 2026-12-16** | native ([go-aws-events](#evidence-go-aws-events)) · **live 2026-12-16** |
 | outbox | native ([go-outbox](#evidence-go-outbox)) | native ([go-azure-events](#evidence-go-azure-events), [go-outbox](#evidence-go-outbox)) · **live 2026-12-16** | native ([go-aws-events](#evidence-go-aws-events), [go-outbox](#evidence-go-outbox)) · **live 2026-12-16** |
-| scheduling | gateway ([go-scheduling](#evidence-go-scheduling)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
+| scheduling | gateway ([go-scheduling](#evidence-go-scheduling)) | gateway ([go-scheduling](#evidence-go-scheduling), [gateway-azure-scheduling](#evidence-gateway-azure-scheduling)) | gateway ([go-scheduling](#evidence-go-scheduling), [gateway-aws-scheduling](#evidence-gateway-aws-scheduling)) |
 | refresh | native ([go-refresh](#evidence-go-refresh)) | native ([go-refresh](#evidence-go-refresh)) | native ([go-refresh](#evidence-go-refresh)) |
 | notifications | native ([go-notifications](#evidence-go-notifications)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
 | admin | native ([go-admin](#evidence-go-admin)) | native ([go-cloud-admin](#evidence-go-cloud-admin)) | native ([go-cloud-admin](#evidence-go-cloud-admin)) |
@@ -336,7 +336,7 @@ Tests: [python/tests/test_inbox.py](../python/tests/test_inbox.py).
 
 ### Evidence python-scheduling
 
-HTTP client for the shipped .NET scheduling gateway, which dispatches to RabbitMQ or Azure Service Bus (one transport per deployment, Gateway:Transport); expectedTransport refuses a gateway for another broker. No native durable scheduling engine in this SDK.
+HTTP client for the shipped .NET scheduling gateway, which dispatches to RabbitMQ, Azure Service Bus or AWS SNS/SQS (one transport per deployment, Gateway:Transport); expectedTransport refuses a gateway for another broker. No native durable scheduling engine in this SDK.
 
 Sources: [python/src/polytransit/scheduling_gateway.py](../python/src/polytransit/scheduling_gateway.py), [dotnet/src/PolyTransit.SchedulingGateway/GatewayApp.cs](../dotnet/src/PolyTransit.SchedulingGateway/GatewayApp.cs).
 
@@ -408,7 +408,7 @@ Tests: [typescript/test/inbox.test.ts](../typescript/test/inbox.test.ts).
 
 ### Evidence typescript-scheduling
 
-HTTP client for the shipped .NET scheduling gateway, which dispatches to RabbitMQ or Azure Service Bus (one transport per deployment, Gateway:Transport); expectedTransport refuses a gateway for another broker. No native durable scheduling engine in this SDK.
+HTTP client for the shipped .NET scheduling gateway, which dispatches to RabbitMQ, Azure Service Bus or AWS SNS/SQS (one transport per deployment, Gateway:Transport); expectedTransport refuses a gateway for another broker. No native durable scheduling engine in this SDK.
 
 Sources: [typescript/src/scheduling-gateway.ts](../typescript/src/scheduling-gateway.ts), [dotnet/src/PolyTransit.SchedulingGateway/GatewayApp.cs](../dotnet/src/PolyTransit.SchedulingGateway/GatewayApp.cs).
 
@@ -480,7 +480,7 @@ Tests: [go/inbox_test.go](../go/inbox_test.go).
 
 ### Evidence go-scheduling
 
-HTTP client for the shipped .NET scheduling gateway, which dispatches to RabbitMQ or Azure Service Bus (one transport per deployment, Gateway:Transport); expectedTransport refuses a gateway for another broker. No native durable scheduling engine in this SDK.
+HTTP client for the shipped .NET scheduling gateway, which dispatches to RabbitMQ, Azure Service Bus or AWS SNS/SQS (one transport per deployment, Gateway:Transport); expectedTransport refuses a gateway for another broker. No native durable scheduling engine in this SDK.
 
 Sources: [go/scheduling_gateway.go](../go/scheduling_gateway.go), [dotnet/src/PolyTransit.SchedulingGateway/GatewayApp.cs](../dotnet/src/PolyTransit.SchedulingGateway/GatewayApp.cs).
 
@@ -677,6 +677,14 @@ The .NET scheduling gateway dispatches to Azure Service Bus (Gateway:Transport=a
 Sources: [dotnet/src/PolyTransit.SchedulingGateway/GatewayTransport.cs](../dotnet/src/PolyTransit.SchedulingGateway/GatewayTransport.cs), [dotnet/src/PolyTransit.Scheduling.Postgres/SchedulingTransportRecord.cs](../dotnet/src/PolyTransit.Scheduling.Postgres/SchedulingTransportRecord.cs), [docs/scheduling-gateway-cloud-design.md](../docs/scheduling-gateway-cloud-design.md), [docs/scheduling-gateway.md](../docs/scheduling-gateway.md).
 
 Tests: [dotnet/tests/PolyTransit.IntegrationTests/SchedulingGatewayAzureTests.cs](../dotnet/tests/PolyTransit.IntegrationTests/SchedulingGatewayAzureTests.cs).
+
+### Evidence gateway-aws-scheduling
+
+The .NET scheduling gateway dispatches to AWS SNS/SQS (Gateway:Transport=awssnssqs): the shared conformance scenarios, event delivery through the SNS topic to a subscribed queue and command delivery to the direct SQS command queue with the same message id, cancel and late-cancel races, a missing command queue retried and never created, and the transport record, on the native, Hangfire and Quartz engines against LocalStack. The client checks (expected transport) are unit tests against a mock gateway in each SDK, plus one env-gated check per SDK against a LocalStack-backed gateway. No real-account run yet.
+
+Sources: [dotnet/src/PolyTransit.SchedulingGateway/GatewayTransport.cs](../dotnet/src/PolyTransit.SchedulingGateway/GatewayTransport.cs), [dotnet/src/PolyTransit.Scheduling.Postgres/SchedulingTransportRecord.cs](../dotnet/src/PolyTransit.Scheduling.Postgres/SchedulingTransportRecord.cs), [docs/scheduling-gateway-cloud-design.md](../docs/scheduling-gateway-cloud-design.md), [docs/scheduling-gateway.md](../docs/scheduling-gateway.md).
+
+Tests: [dotnet/tests/PolyTransit.IntegrationTests/SchedulingGatewayAwsTests.cs](../dotnet/tests/PolyTransit.IntegrationTests/SchedulingGatewayAwsTests.cs).
 
 ## Maintenance gate
 

@@ -62,7 +62,7 @@ Request/response: `m.requests("req:1.0", "resp:1.0")` then `await m.request("req
 | --- | --- | --- |
 | RabbitMQ (the default, in the core install) | `pip install polytransit` | Events, commands, request/reply, notifications, scheduling through the gateway, admin and replay |
 | Azure Service Bus | `pip install "polytransit[azure]"` | Events, commands and request/reply; notifications and scheduling raise `UnsupportedTransportCapabilityError` (schedule through the gateway, which can dispatch to Azure Service Bus) ([guide](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/azure-service-bus-python.md)) |
-| AWS SNS/SQS | `pip install "polytransit[aws]"` | Events and commands, same limits ([guide](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/aws-sns-sqs-python.md)) |
+| AWS SNS/SQS | `pip install "polytransit[aws]"` | Events, commands and request/response; notifications and scheduling are refused by the adapter (schedule through the gateway, which can dispatch to AWS SNS/SQS) ([guide](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/aws-sns-sqs-python.md)) |
 
 Core installs pull no cloud SDK. The transactional outbox and the inbox use PostgreSQL: `pip install "polytransit[postgres]"`. Requires Python 3.11 or newer. The exact capability per transport is in the [feature matrix](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/feature-matrix.md).
 

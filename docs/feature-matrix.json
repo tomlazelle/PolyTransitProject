@@ -257,7 +257,7 @@
       "tests": [
         "python/tests/test_scheduling_gateway.py"
       ],
-      "note": "HTTP client for the shipped .NET scheduling gateway, which dispatches to RabbitMQ or Azure Service Bus (one transport per deployment, Gateway:Transport); expectedTransport refuses a gateway for another broker. No native durable scheduling engine in this SDK."
+      "note": "HTTP client for the shipped .NET scheduling gateway, which dispatches to RabbitMQ, Azure Service Bus or AWS SNS/SQS (one transport per deployment, Gateway:Transport); expectedTransport refuses a gateway for another broker. No native durable scheduling engine in this SDK."
     },
     "python-refresh": {
       "sources": [
@@ -339,7 +339,7 @@
       "tests": [
         "typescript/test/scheduling-gateway.test.ts"
       ],
-      "note": "HTTP client for the shipped .NET scheduling gateway, which dispatches to RabbitMQ or Azure Service Bus (one transport per deployment, Gateway:Transport); expectedTransport refuses a gateway for another broker. No native durable scheduling engine in this SDK."
+      "note": "HTTP client for the shipped .NET scheduling gateway, which dispatches to RabbitMQ, Azure Service Bus or AWS SNS/SQS (one transport per deployment, Gateway:Transport); expectedTransport refuses a gateway for another broker. No native durable scheduling engine in this SDK."
     },
     "typescript-refresh": {
       "sources": [
@@ -423,7 +423,7 @@
       "tests": [
         "go/scheduling_gateway_test.go"
       ],
-      "note": "HTTP client for the shipped .NET scheduling gateway, which dispatches to RabbitMQ or Azure Service Bus (one transport per deployment, Gateway:Transport); expectedTransport refuses a gateway for another broker. No native durable scheduling engine in this SDK."
+      "note": "HTTP client for the shipped .NET scheduling gateway, which dispatches to RabbitMQ, Azure Service Bus or AWS SNS/SQS (one transport per deployment, Gateway:Transport); expectedTransport refuses a gateway for another broker. No native durable scheduling engine in this SDK."
     },
     "go-refresh": {
       "sources": [
@@ -708,6 +708,18 @@
         "dotnet/tests/PolyTransit.IntegrationTests/SchedulingGatewayAzureTests.cs"
       ],
       "note": "The .NET scheduling gateway dispatches to Azure Service Bus (Gateway:Transport=azureservicebus): the shared conformance scenarios, event and command delivery to the topic and the command queue with the same message id, cancel and late-cancel races, a missing command queue retried and never created, and the transport record that stops a gateway or worker configured for another broker, on the native, Hangfire and Quartz engines against the Service Bus emulator. The client checks (expected transport) are unit tests against a mock gateway in each SDK. No real-namespace run yet."
+    },
+    "gateway-aws-scheduling": {
+      "sources": [
+        "dotnet/src/PolyTransit.SchedulingGateway/GatewayTransport.cs",
+        "dotnet/src/PolyTransit.Scheduling.Postgres/SchedulingTransportRecord.cs",
+        "docs/scheduling-gateway-cloud-design.md",
+        "docs/scheduling-gateway.md"
+      ],
+      "tests": [
+        "dotnet/tests/PolyTransit.IntegrationTests/SchedulingGatewayAwsTests.cs"
+      ],
+      "note": "The .NET scheduling gateway dispatches to AWS SNS/SQS (Gateway:Transport=awssnssqs): the shared conformance scenarios, event delivery through the SNS topic to a subscribed queue and command delivery to the direct SQS command queue with the same message id, cancel and late-cancel races, a missing command queue retried and never created, and the transport record, on the native, Hangfire and Quartz engines against LocalStack. The client checks (expected transport) are unit tests against a mock gateway in each SDK, plus one env-gated check per SDK against a LocalStack-backed gateway. No real-account run yet."
     }
   },
   "rows": [
@@ -1159,9 +1171,10 @@
           ]
         },
         "scheduling": {
-          "implementation": "unsupported",
+          "implementation": "gateway",
           "evidence": [
-            "cloud-gaps"
+            "python-scheduling",
+            "gateway-azure-scheduling"
           ]
         },
         "refresh": {
@@ -1268,9 +1281,10 @@
           ]
         },
         "scheduling": {
-          "implementation": "unsupported",
+          "implementation": "gateway",
           "evidence": [
-            "cloud-gaps"
+            "python-scheduling",
+            "gateway-aws-scheduling"
           ]
         },
         "refresh": {
@@ -1453,9 +1467,10 @@
           ]
         },
         "scheduling": {
-          "implementation": "unsupported",
+          "implementation": "gateway",
           "evidence": [
-            "cloud-gaps"
+            "typescript-scheduling",
+            "gateway-azure-scheduling"
           ]
         },
         "refresh": {
@@ -1562,9 +1577,10 @@
           ]
         },
         "scheduling": {
-          "implementation": "unsupported",
+          "implementation": "gateway",
           "evidence": [
-            "cloud-gaps"
+            "typescript-scheduling",
+            "gateway-aws-scheduling"
           ]
         },
         "refresh": {
@@ -1747,9 +1763,10 @@
           ]
         },
         "scheduling": {
-          "implementation": "unsupported",
+          "implementation": "gateway",
           "evidence": [
-            "cloud-gaps"
+            "go-scheduling",
+            "gateway-azure-scheduling"
           ]
         },
         "refresh": {
@@ -1856,9 +1873,10 @@
           ]
         },
         "scheduling": {
-          "implementation": "unsupported",
+          "implementation": "gateway",
           "evidence": [
-            "cloud-gaps"
+            "go-scheduling",
+            "gateway-aws-scheduling"
           ]
         },
         "refresh": {

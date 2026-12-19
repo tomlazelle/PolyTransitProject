@@ -52,8 +52,8 @@ Be careful how you read it. Each cell describes the shipped SDK path for that tr
 | Transactional outbox | Azure Service Bus | native | native | native | native |
 | Transactional outbox | AWS SNS/SQS | native | native | native | native |
 | Scheduling | RabbitMQ | native | partial (2) | partial (2) | partial (2) |
-| Scheduling | Azure Service Bus | native | none | none | none |
-| Scheduling | AWS SNS/SQS | native | none | none | none |
+| Scheduling | Azure Service Bus | native | partial (2) | partial (2) | partial (2) |
+| Scheduling | AWS SNS/SQS | native | partial (2) | partial (2) | partial (2) |
 
 ## Operations
 
@@ -66,7 +66,7 @@ Be careful how you read it. Each cell describes the shipped SDK path for that tr
 ## Notes
 
 1. **Go contract refresh.** Go supports manual refresh but not accepted versions or the periodic refresh timer. .NET, Python and TypeScript have version policies and periodic refresh as well.
-2. **Scheduling through the gateway.** Python, TypeScript and Go schedule through the shipped .NET scheduling gateway, which currently selects RabbitMQ. They have no native durable scheduling engine, and the gateway is not an outbox substitute because it does not join your business transaction. .NET has native in-process providers that dispatch through the neutral transport, so it is the only SDK with scheduling on the cloud transports. Even there, the linked tests do not establish cloud end-to-end verification, and scheduling is not broker-native delayed delivery.
+2. **Scheduling through the gateway.** Python, TypeScript and Go schedule through the shipped .NET scheduling gateway, which dispatches to one broker per deployment (RabbitMQ, Azure Service Bus or AWS SNS/SQS, set with `Gateway__Transport`). They have no native durable scheduling engine, and the gateway is not an outbox substitute because it does not join your business transaction. .NET has native in-process providers that dispatch through the neutral transport. The cloud results are tested against the Service Bus emulator and LocalStack; none establishes cloud end-to-end verification, and scheduling is not broker-native delayed delivery.
 3. **Code generation** is shared tooling: the .NET `polytransit-contracts` tool generates models for all four languages from your schemas, independently of the transport. It supports a small subset of JSON Schema and refuses the rest. See [Code generation](/tooling/codegen).
 
 ## What is not in the table

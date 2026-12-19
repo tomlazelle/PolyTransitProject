@@ -411,7 +411,8 @@ class Scheduler:
         if self._state != "closed":
             self._state = "closed"
             self._closing = asyncio.ensure_future(self._drain())
-        await asyncio.shield(self._closing)
+        if self._closing is not None:       # None after a failed start: that already closed the provider
+            await asyncio.shield(self._closing)
 
     async def _drain(self) -> None:
         await self._idle.wait()

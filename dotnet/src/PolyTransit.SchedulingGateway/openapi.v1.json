@@ -590,7 +590,8 @@
             "description": "The broker this gateway dispatches to (one per deployment). Clients configured for another transport refuse to schedule. Absent on gateways that predate it.",
             "enum": [
               "rabbitmq",
-              "azureservicebus"
+              "azureservicebus",
+              "awssnssqs"
             ]
           },
           "events": {

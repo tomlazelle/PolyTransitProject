@@ -12,6 +12,7 @@
     <ProjectReference Include="..\PolyTransit.Client\PolyTransit.Client.csproj" />
     <ProjectReference Include="..\PolyTransit.RabbitMQ\PolyTransit.RabbitMQ.csproj" />
     <ProjectReference Include="..\PolyTransit.AzureServiceBus\PolyTransit.AzureServiceBus.csproj" />
+    <ProjectReference Include="..\PolyTransit.AwsSnsSqs\PolyTransit.AwsSnsSqs.csproj" />
     <ProjectReference Include="..\PolyTransit.Scheduling.Postgres\PolyTransit.Scheduling.Postgres.csproj" />
     <ProjectReference Include="..\PolyTransit.Scheduling.Hangfire\PolyTransit.Scheduling.Hangfire.csproj" />
     <ProjectReference Include="..\PolyTransit.Scheduling.Quartz\PolyTransit.Scheduling.Quartz.csproj" />

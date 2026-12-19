@@ -84,6 +84,16 @@ async def test_a_gateway_for_another_transport_is_refused_before_anything_is_sch
     assert isinstance(ex.value, SchedulingError)
 
 
+async def test_close_after_a_refused_start_is_a_no_op() -> None:
+    caps = {**CAPS, "transport": "rabbitmq"}
+    client = httpx.AsyncClient(base_url="http://gw.test", transport=httpx.MockTransport(lambda r: httpx.Response(200, json=caps)))
+    s = Scheduler(GatewayScheduleProvider("http://gw.test", client=client, expected_transport="azureservicebus"))
+    with pytest.raises(SchedulerTransportMismatchError):
+        await s.start()
+    await s.close()      # a failed start already closed the provider; closing again must not raise
+    await s.close()
+
+
 async def test_the_same_transport_no_expectation_or_an_older_gateway_without_the_field_is_accepted() -> None:
     for caps, expected in (({**CAPS, "transport": "azureservicebus"}, "AzureServiceBus"), ({**CAPS, "transport": "azureservicebus"}, "azureservicebus"), ({**CAPS, "transport": "azureservicebus"}, None), (CAPS, "azureservicebus")):
         client = httpx.AsyncClient(base_url="http://gw.test", transport=httpx.MockTransport(lambda r, c=caps: httpx.Response(200, json=c)))
