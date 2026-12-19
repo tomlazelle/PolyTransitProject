@@ -144,6 +144,8 @@ type Transport struct {
 	recvProblem    atomic.Int64
 	receiverFailed atomic.Bool
 
+	replies replyState
+
 	statMu sync.Mutex
 	stats  Stats
 }
@@ -209,7 +211,7 @@ func New(applicationName string, o Options) (*Transport, error) {
 func (t *Transport) Provider() string { return Provider }
 
 func (t *Transport) Capabilities() polytransit.Capabilities {
-	c := polytransit.CapEvents | polytransit.CapConsuming | polytransit.CapCommands | polytransit.CapEventRouteProvisioning | polytransit.CapPreprovisionedResources | polytransit.CapFailedMessageInspect | polytransit.CapFailedMessageCount | polytransit.CapFailedMessageReplay
+	c := polytransit.CapEvents | polytransit.CapConsuming | polytransit.CapCommands | polytransit.CapRequestReply | polytransit.CapEventRouteProvisioning | polytransit.CapPreprovisionedResources | polytransit.CapFailedMessageInspect | polytransit.CapFailedMessageCount | polytransit.CapFailedMessageReplay
 	if !t.o.DisableManagementAPI {
 		c |= polytransit.CapCreatesResources
 	}
@@ -370,6 +372,11 @@ func (t *Transport) start(ctx context.Context) error {
 	t.mu.Lock()
 	t.runCtx, t.runCancel = context.WithCancel(context.Background())
 	t.started = true
+	t.mu.Unlock()
+	if err := t.startReplies(ctx); err != nil {
+		return err
+	}
+	t.mu.Lock()
 	for _, e := range entities {
 		var receiver *azservicebus.Receiver
 		var err error
@@ -404,6 +411,7 @@ func (t *Transport) teardown() {
 	if cancel != nil {
 		cancel()
 	}
+	t.stopReplies()
 	ctx, done := context.WithTimeout(context.Background(), 10*time.Second)
 	defer done()
 	for _, l := range loops {

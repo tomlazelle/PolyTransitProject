@@ -32,7 +32,19 @@ const (
 	HeaderReplayCount     = hReplayCount
 	HeaderReplayedAt      = hReplayedAt
 	HeaderReplayedFrom    = hReplayedFrom
+
+	// Read or written by an adapter that carries request/response (docs/request-response-cloud-design.md).
+	HeaderExpiresAt = hExpiresAt
+	HeaderInReplyTo = hInReplyTo
 )
+
+// ReplyQueueName is the reply address of one process of an application: <application>._reply.<instance>.
+func ReplyQueueName(application, instance string) string {
+	return replyQueueName(application, instance)
+}
+
+// ValidReplyAddress reports whether address is a reply address a responder may publish to (conformance/requests/reply-address.json).
+func ValidReplyAddress(address string) bool { return validReplyAddress(address) }
 
 // RetryCount is the delivery's x-retry-count (0 when absent or unusable).
 func RetryCount(headers map[string]string) int { return readRetryCount(headers) }

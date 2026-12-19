@@ -1,8 +1,8 @@
 # AWS SNS/SQS transport (Go)
 
-Contract-governed **events** over AWS SNS topics fanned out to SQS Standard queues (PT-946) and point-to-point **commands** over direct SQS queues (PT-947) for the Go SDK. It uses the same resource names, queue attributes and message layout as the
+Contract-governed **events** over AWS SNS topics fanned out to SQS Standard queues (PT-946) point-to-point **commands** over direct SQS queues (PT-947) and **request/response** (#301) for the Go SDK. It uses the same resource names, queue attributes and message layout as the
 .NET adapter ([AWS SNS/SQS (.NET)](aws-sns-sqs.md)) and the [Python](aws-sns-sqs-python.md) and [TypeScript](aws-sns-sqs-typescript.md) adapters, so a Go producer and a .NET, Python or
-TypeScript consumer (or the reverse) exchange real SNS/SQS messages. **Request/response, registry notifications, native scheduling and FIFO are not supported** and fail explicitly with
+TypeScript consumer (or the reverse) exchange real SNS/SQS messages. **Registry notifications, native scheduling and FIFO are not supported** and fail explicitly with
 `*polytransit.UnsupportedCapabilityError`; a command is never degraded to an event. page covers PT-946 events and PT-947 commands: publish, subscribe, provisioning, outcome classification and health. A basic settlement (ack, retry, defer, park) is in place because a consumer needs it; the reliability behaviour and the PostgreSQL outbox through the adapter are PT-948 ([below](#reliability-how-settlement-maps-to-sqs)).
 
 The adapter is **its own Go module**, `github.com/tomlazelle/PolyTransitProject/go/awssnssqs` (directory `go/awssnssqs`), so a RabbitMQ-only application's `go.mod` never lists an AWS SDK:
@@ -77,7 +77,16 @@ A publisher never creates a topic in `VerifyExisting` mode: a missing topic is *
 * **A missing endpoint is explicit.** The sender looks the queue up (`sqs:GetQueueUrl`, cached) and **never creates it**; a queue that does not exist is `*polytransit.EndpointNotFoundError` (outcome *unroutable*, `ErrEndpointNotFound`), so a typo creates nothing. The receiving application creates (`CreateIfMissing`: the queue and its parking queue, with the redrive policy; no topic, no subscription, no SNS policy) or verifies (`VerifyExisting`: a missing queue fails its start naming it) the queue.
 * **Permissions.** Sender: `sqs:GetQueueUrl` and `sqs:SendMessage` on the endpoint's command queue. A denied lookup is `ErrPublishRejected`, never "not found". For a queue in another account set `Options.CommandQueueOwnerAccountID` (the queue's policy must allow the sender).
 * **Failures** map as for events: a throttled or unreachable lookup is *not sent*, a refused request *rejected*, a timeout while sending *unknown*.
-* The queue settings, settlement (retry and fault, parking with `polytransit-parked-reason`) and visibility extension are the same as for event queues. Request/response and broker-native scheduling are outside this adapter.
+* The queue settings, settlement (retry and fault, parking with `polytransit-parked-reason`) and visibility extension are the same as for event queues. Broker-native scheduling is outside this adapter; request/response is [below](#requestresponse).
+
+## Request/response
+
+`m.Requests(...)`, `m.Responds(...)` and `m.Request(...)` work as on RabbitMQ ([request-response.md](request-response.md)), with the design and wire of [request-response-cloud-design.md](request-response-cloud-design.md) and the .NET adapter ([Request/response](aws-sns-sqs.md#requestresponse)): a request is a command to `<prefix><endpoint>__<contract>__cmd`; replies need **one short-lived queue per process**, `<prefix><application>__reply__<32 hex>`, created by the process's first request (even under `VerifyExisting`: the single exception to "an existing queue is never created"), read with long polling only while a request is pending, and deleted at a graceful stop. A start sweeps the same application's reply queues idle for 15 minutes; a live process touches its queue every 5 minutes.
+
+* **Rights.** A requesting application needs `sqs:CreateQueue`, `sqs:TagQueue`, `sqs:DeleteQueue`, `sqs:ListQueues`, `sqs:GetQueueAttributes`, `sqs:SetQueueAttributes`, `sqs:ReceiveMessage` and `sqs:DeleteMessage` on `<prefix><application>__reply__*`; a responder needs `sqs:GetQueueUrl` and `sqs:SendMessage` on the requesters' reply queues. A denied `CreateQueue` is a `*polytransit.ResourceMissingError` naming it.
+* **A reply to a caller that is gone** is dropped and logged. A request cancelled early keeps the process polling until its deadline; one that never left is forgotten at once. A request that expired in the queue is skipped by the responder (SQS has no per-message time to live). Real SQS refuses to create a queue name it deleted less than 60 seconds ago (`QueueDeletedRecently`); reply names carry a fresh instance id at every start, so this only matters if you delete the queue yourself.
+* **Length.** The reply queue name adds 41 characters (`__reply__` and 32 hex) to the prefix and application, within SQS's 80: a long application name fails at `Requests(...)` naming the limit.
+* **Tests.** `go/awssnssqs/requests_test.go` on LocalStack: round trip, a failed response, the lifecycle of the queue (created by the first request, deleted at stop), timeout with a late reply, a missing endpoint, a fresh sibling queue that a start does not sweep, and a requester and a responder written the way the .NET transport writes its messages (raw wire, not the .NET assembly). No real-account run yet (#295).
 
 A `Stop` cancels the long poll in progress, but SQS may still answer it: a message it received then stays invisible until the visibility timeout ends, after which it is delivered again.
 
