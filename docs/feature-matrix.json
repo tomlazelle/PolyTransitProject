@@ -18,7 +18,7 @@
       "tests": [
         "dotnet/tests/PolyTransit.Client.Tests/TransportCapabilityTests.cs"
       ],
-      "note": "Cloud adapters do not implement request/reply or registry notification listeners. Failed-message inspection, counting and replay on the clouds are a library API (net-cloud-admin), not a CLI."
+      "note": "The AWS SNS/SQS adapters do not implement request/reply, and the cloud adapters implement no registry notification listeners (Azure Service Bus request/reply in .NET: net-azure-replies). Failed-message inspection, counting and replay on the clouds are a library API (net-cloud-admin), not a CLI."
     },
     "python-outbox": {
       "sources": [
@@ -99,7 +99,7 @@
       "tests": [
         "dotnet/tests/PolyTransit.Client.Tests/RequestTests.cs"
       ],
-      "note": "Request/reply is supported on RabbitMQ only."
+      "note": "Request/reply is supported on RabbitMQ and, for .NET, on Azure Service Bus (net-azure-replies); AWS SNS/SQS does not implement it yet."
     },
     "net-validation": {
       "sources": [
@@ -604,6 +604,19 @@
         "go/awssnssqs/admin_test.go"
       ],
       "note": "Library API only (inspect, count, replay as FailedMessageAdmin in go/azureservicebus and go/awssnssqs; no CLI, and purge is reserved and not offered), with the same record, flags, audit lines and refusals as the .NET, Python and TypeScript libraries: proved on the Service Bus emulator and LocalStack plus fake-client tests of a refused permission and an interrupted replay, not on a real account yet (#295). Azure inspects by peek; the Azure SDK for Go cannot open a transfer dead-letter queue, so that one is refused except for its management-API count. SQS has no peek, so inspect receives and releases and counts are approximate."
+    },
+    "net-azure-replies": {
+      "sources": [
+        "dotnet/src/PolyTransit.AzureServiceBus/AzureServiceBusTransport.cs",
+        "docs/request-response-cloud-design.md",
+        "docs/azure-service-bus.md"
+      ],
+      "tests": [
+        "dotnet/tests/PolyTransit.IntegrationTests/AzureRequestResponseTests.cs",
+        "dotnet/tests/PolyTransit.IntegrationTests/AzureServiceBusTransportConformanceTests.cs",
+        "dotnet/tests/PolyTransit.Transport.Conformance/TransportConformanceTests.cs"
+      ],
+      "note": "Request/reply on Azure Service Bus: one session-enabled queue <application>._reply, one session per process. The shared transport conformance scenarios and the end-to-end tests run against the Service Bus emulator; no real-namespace run yet."
     }
   },
   "rows": [
@@ -737,9 +750,9 @@
           ]
         },
         "replies": {
-          "implementation": "unsupported",
+          "implementation": "native",
           "evidence": [
-            "net-cloud-limits"
+            "net-azure-replies"
           ]
         },
         "validation": {

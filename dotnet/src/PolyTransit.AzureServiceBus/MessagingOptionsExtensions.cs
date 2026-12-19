@@ -9,8 +9,8 @@ namespace PolyTransit.AzureServiceBus;
 public static class MessagingOptionsExtensions
 {
     /// <summary>
-    /// Uses Azure Service Bus as the event transport. Values come from the "AzureServiceBus" subsection of the Messaging configuration (when present), then <paramref name="configure"/>
-    /// overrides them. Commands, request/response and scheduling are not supported by this transport.
+    /// Uses Azure Service Bus as the transport for events, commands and request/response. Values come from the "AzureServiceBus" subsection of the Messaging configuration (when present), then <paramref name="configure"/>
+    /// overrides them. Scheduling and registry notifications are not supported by this transport.
     /// </summary>
     public static MessagingOptions UseAzureServiceBus(this MessagingOptions options, Action<AzureServiceBusOptions>? configure = null)
     {

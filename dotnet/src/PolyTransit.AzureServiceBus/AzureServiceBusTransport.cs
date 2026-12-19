@@ -14,12 +14,12 @@ namespace PolyTransit.AzureServiceBus;
 /// The Azure Service Bus event transport (docs/azure-service-bus.md, ADR 016): events go to a topic named after the contract, each consuming application owns a subscription of that
 /// name on it, and workers of one application compete on that subscription. No Service Bus type escapes this assembly's public surface except the options' credential.
 /// Commands (PT-804) go to one queue per endpoint and contract, <c>&lt;endpoint&gt;/&lt;contract&gt;._command</c>, where the workers of that endpoint compete; a command to a queue that does not exist is an
-/// <see cref="EndpointNotFoundException"/>. Request/response is not supported; configuring it fails at startup (<see cref="UnsupportedTransportCapabilityException"/>).
+/// <see cref="EndpointNotFoundException"/>. Request/response (docs/request-response-cloud-design.md): one session-enabled queue <c>&lt;application&gt;._reply</c>, one session per process; a reply is a message in that session.
 /// </summary>
 public sealed class AzureServiceBusTransport(
     MessagingOptions messagingOptions,
     AzureServiceBusOptions options,
-    ILogger<AzureServiceBusTransport> logger) : IMessageTransport, IConsumerTransport, ICommandTransport, IEventRouteTransport, ITransportStatus, ITransportCapabilities
+    ILogger<AzureServiceBusTransport> logger) : IMessageTransport, IConsumerTransport, IRequestTransport, ICommandTransport, IEventRouteTransport, ITransportStatus, ITransportCapabilities
 {
     private readonly ConcurrentDictionary<string, Lazy<ServiceBusSender>> _senders = new();
     private readonly ConcurrentDictionary<string, bool> _topics = new();
@@ -30,6 +30,7 @@ public sealed class AzureServiceBusTransport(
     private CancellationTokenSource _stopping = new();
     private long _lastProblemTicks;   // UTC ticks of the last connection problem; 0 = none
     private int _inFlight;
+    private ServiceBusSessionProcessor? _replyProcessor;
 
     public string Provider => "azure-service-bus";
 
@@ -93,8 +94,16 @@ public sealed class AzureServiceBusTransport(
         }
     }
 
+    private async Task DisposeReplyProcessorAsync()
+    {
+        if (Interlocked.Exchange(ref _replyProcessor, null) is not { } reply) return;
+        try { await reply.StopProcessingAsync(CancellationToken.None); } catch (Exception ex) { logger.LogDebug(ex, "Error stopping the reply processor"); }
+        try { await reply.DisposeAsync(); } catch (Exception ex) { logger.LogDebug(ex, "Error disposing the reply processor"); }
+    }
+
     private async Task DisposeClientsAsync()
     {
+        await DisposeReplyProcessorAsync();
         foreach (var sender in _senders.Values.Where(l => l.IsValueCreated).Select(l => l.Value))
             try { await sender.DisposeAsync(); } catch (Exception ex) { logger.LogDebug(ex, "Error disposing a sender"); }
         _senders.Clear();
@@ -108,6 +117,7 @@ public sealed class AzureServiceBusTransport(
     public async Task StopAsync(CancellationToken cancellationToken)
     {
         // Stop taking new deliveries; handlers already running get ShutdownTimeout, then they are cancelled and their messages are given back.
+        await DisposeReplyProcessorAsync();
         var drained = Task.WhenAll(_processors.Select(p => p.Processor.StopProcessingAsync(CancellationToken.None)));
         if (await Task.WhenAny(drained, Task.Delay(options.ShutdownTimeout, cancellationToken)) != drained)
         {
@@ -162,7 +172,7 @@ public sealed class AzureServiceBusTransport(
         _topics[topic] = true;
     }
 
-    private async Task EnsureQueueAsync(string queue, CancellationToken cancellationToken)
+    private async Task EnsureQueueAsync(string queue, CancellationToken cancellationToken, bool replyQueue = false)
     {
         try
         {
@@ -171,14 +181,29 @@ public sealed class AzureServiceBusTransport(
                 if (_admin is null) throw new InvalidOperationException("CreateIfMissing needs the management API: set UseManagementApi to true.");
                 try
                 {
-                    await _admin.CreateQueueAsync(new CreateQueueOptions(queue) { LockDuration = options.LockDuration, MaxDeliveryCount = options.MaxDeliveryCount }, cancellationToken);
+                    var create = new CreateQueueOptions(queue) { LockDuration = options.LockDuration, MaxDeliveryCount = options.MaxDeliveryCount };
+                    if (replyQueue)
+                    {
+                        // The longest request lives one hour; a reply to a caller that is gone expires unread, never dead-lettered (nobody would look).
+                        create.RequiresSession = true;
+                        create.MaxDeliveryCount = 1;
+                        create.DefaultMessageTimeToLive = TimeSpan.FromHours(1);
+                        create.DeadLetteringOnMessageExpiration = false;
+                    }
+                    await _admin.CreateQueueAsync(create, cancellationToken);
                     logger.LogInformation("Topology created: queue {Queue}", queue);
                 }
                 catch (ServiceBusException ex) when (ex.Reason == ServiceBusFailureReason.MessagingEntityAlreadyExists) { }   // never altered afterwards
                 catch (UnauthorizedAccessException ex) { throw Unauthorized(queue, "create", ex); }
+                if (replyQueue) await VerifyReplyQueueAsync(queue, cancellationToken);   // an existing queue is never altered, so one without sessions must fail now, not at the first timeout
                 return;
             }
 
+            if (replyQueue)
+            {
+                await VerifyReplyQueueAsync(queue, cancellationToken);
+                return;
+            }
             // VerifyExisting: a read-only look at the queue on the data plane (Listen is enough); nothing is created.
             await using var probe = _client!.CreateReceiver(queue);
             try { await probe.PeekMessageAsync(cancellationToken: cancellationToken); }
@@ -189,6 +214,92 @@ public sealed class AzureServiceBusTransport(
             catch (UnauthorizedAccessException ex) { throw Unauthorized(queue, "listen on", ex); }
         }
         catch (Exception ex) when (IsUnreachable(ex)) { throw new TransportUnavailableException($"Azure Service Bus could not be reached while preparing queue '{queue}': {ex.Message}", ex); }
+    }
+
+    /// <summary>
+    /// Checks that the reply queue exists and requires sessions, on the data plane (Listen is enough, as for every other queue): a session is opened on a random id. A queue without
+    /// sessions refuses it, so a misconfigured queue fails startup instead of timing out every request.
+    /// </summary>
+    private async Task VerifyReplyQueueAsync(string queue, CancellationToken cancellationToken)
+    {
+        string Missing(string what) => $"The Service Bus reply queue '{queue}' {what}. Create it with RequiresSession = true, or set ProvisioningMode to CreateIfMissing.";
+        try
+        {
+            await using var probe = await _client!.AcceptSessionAsync(queue, Guid.NewGuid().ToString("N"), cancellationToken: cancellationToken);
+        }
+        catch (ServiceBusException ex) when (ex.Reason == ServiceBusFailureReason.MessagingEntityNotFound) { throw new TransportResourceMissingException(queue, Missing("does not exist"), ex); }
+        catch (ServiceBusException ex) when (ex.Reason == ServiceBusFailureReason.SessionCannotBeLocked) { }   // a session of that id is open: the queue has sessions
+        catch (ServiceBusException ex) when (ex.Reason is not (ServiceBusFailureReason.ServiceCommunicationProblem or ServiceBusFailureReason.ServiceTimeout or ServiceBusFailureReason.ServiceBusy))
+        {
+            throw new TransportResourceMissingException(queue, Missing($"could not be opened as a session queue ({ex.Reason})"), ex);
+        }
+        catch (InvalidOperationException ex) { throw new TransportResourceMissingException(queue, Missing("does not require sessions"), ex); }
+        catch (UnauthorizedAccessException ex) { throw Unauthorized(queue, "listen on", ex); }
+    }
+
+    // ---- request/response -----------------------------------------------------------------------------------------
+
+    public async Task<string> StartReplyConsumerAsync(Func<InboundTransportMessage, Task> onReply, CancellationToken cancellationToken)
+    {
+        var client = _client ?? throw new InvalidOperationException("The Azure Service Bus transport has not been started.");
+        var queue = AzureServiceBusNames.ReplyQueueFor(ApplicationName);
+        await EnsureQueueAsync(queue, cancellationToken, replyQueue: true);
+        var instance = Guid.NewGuid().ToString("N");   // one session per process, new at every start
+        var processor = client.CreateSessionProcessor(queue, new ServiceBusSessionProcessorOptions
+        {
+            SessionIds = { instance },
+            MaxConcurrentSessions = 1,
+            MaxConcurrentCallsPerSession = options.MaxConcurrentCalls,
+            AutoCompleteMessages = true,   // a reply is never retried: a lost reply is a timeout
+            ReceiveMode = ServiceBusReceiveMode.PeekLock,
+        });
+        processor.ProcessMessageAsync += async args =>
+        {
+            ClearProblem();
+            try { await onReply(new InboundTransportMessage(args.Message.Body.ToMemory(), ReadHeaders(args.Message.ApplicationProperties))); }
+            catch (Exception ex) when (ex is not OperationCanceledException) { logger.LogWarning(ex, "Could not process a reply from {Queue}", queue); }
+        };
+        processor.ProcessErrorAsync += args =>
+        {
+            if (args.Exception is ServiceBusException { Reason: ServiceBusFailureReason.ServiceCommunicationProblem or ServiceBusFailureReason.ServiceTimeout }) NoteProblem();
+            logger.LogWarning(args.Exception, "Service Bus error on reply queue {Queue} ({Source})", args.EntityPath, args.ErrorSource);
+            return Task.CompletedTask;
+        };
+        await DisposeReplyProcessorAsync();   // a second start replaces the first, it never leaks it
+        await processor.StartProcessingAsync(cancellationToken);
+        _replyProcessor = processor;
+        var address = PolyTransit.Publishing.ReplyAddresses.QueueName(ApplicationName, instance);
+        logger.LogInformation("Reply queue {Queue} session {Address} ready", queue, address);
+        return address;
+    }
+
+    public async Task PublishReplyAsync(string replyTo, ReadOnlyMemory<byte> body, IReadOnlyDictionary<string, string> headers, CancellationToken cancellationToken)
+    {
+        var client = _client ?? throw new InvalidOperationException("The Azure Service Bus transport has not been started.");
+        var (queue, session) = AzureServiceBusNames.ReplyTargetFor(replyTo);
+        var message = ToServiceBusMessage(new OutboundTransportMessage(string.Empty, body, headers));
+        message.SessionId = session;
+        // A live caller receives a reply in milliseconds; the TTL only bounds one to a caller that is gone. A response carries no x-expires-at today, so one minute applies; when present it bounds the reply (1 second to 1 hour).
+        var left = headers.TryGetValue(MessageHeaders.ExpiresAt, out var at) && DateTimeOffset.TryParse(at, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeUniversal, out var expires)
+            ? expires - DateTimeOffset.UtcNow : TimeSpan.FromMinutes(1);
+        message.TimeToLive = left < TimeSpan.FromSeconds(1) ? TimeSpan.FromSeconds(1) : left > TimeSpan.FromHours(1) ? TimeSpan.FromHours(1) : left;
+        try
+        {
+            await Sender(queue).SendMessageAsync(message, cancellationToken);
+            ClearProblem();
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception ex) when (ex is ServiceBusException or UnauthorizedAccessException or TimeoutException or InvalidOperationException or ObjectDisposedException)
+        {
+            if (ex is ServiceBusException { Reason: ServiceBusFailureReason.MessagingEntityNotFound })
+            {
+                // The caller's application has no reply queue (never created, or deleted): nobody is waiting. Dropped, as RabbitMQ drops a reply to a gone queue, and never created here.
+                _senders.TryRemove(queue, out _);
+                logger.LogWarning("Dropped a reply to {ReplyTo}: the reply queue {Queue} does not exist", replyTo, queue);
+                return;
+            }
+            throw Translate(queue, ex);
+        }
     }
 
     private static TransportResourceMissingException Unauthorized(string resource, string action, Exception inner) =>
@@ -315,6 +426,7 @@ public sealed class AzureServiceBusTransport(
             MessageId = message.Headers.GetValueOrDefault(MessageHeaders.MessageId),
             CorrelationId = message.Headers.GetValueOrDefault(MessageHeaders.CorrelationId),
         };
+        if (message.Expiration is { } ttl && ttl > TimeSpan.Zero) sb.TimeToLive = ttl;   // a request: the broker drops it when the caller has given up
         foreach (var (key, value) in message.Headers) sb.ApplicationProperties[key] = value;
         return sb;
     }
@@ -499,6 +611,12 @@ public sealed class AzureServiceBusTransport(
         foreach (var (key, value) in headers) copy.ApplicationProperties[key] = value;
         foreach (var (key, value) in extra) copy.ApplicationProperties[key] = value;
         if (addressToApplication) copy.ApplicationProperties[AzureServiceBusNames.TargetApplicationProperty] = ApplicationName;   // a command queue belongs to one endpoint already
+        // A request keeps its deadline across a retry: the copy lives only for what is left of the original's time to live.
+        if (headers.TryGetValue(MessageHeaders.MessageKind, out var kind) && kind == MessageHeaders.RequestKind)
+        {
+            var left = original.ExpiresAt - DateTimeOffset.UtcNow;
+            copy.TimeToLive = left < TimeSpan.FromSeconds(1) ? TimeSpan.FromSeconds(1) : left;
+        }
         var sender = Sender(topic);
         if (delay <= TimeSpan.Zero) await sender.SendMessageAsync(copy, CancellationToken.None);
         else await sender.ScheduleMessageAsync(copy, DateTimeOffset.UtcNow + delay, CancellationToken.None);

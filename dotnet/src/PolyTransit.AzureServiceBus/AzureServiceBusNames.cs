@@ -54,6 +54,30 @@ public static partial class AzureServiceBusNames
         return name;
     }
 
+    /// <summary>The session-enabled reply queue of an application (docs/request-response-cloud-design.md): <c>&lt;application&gt;._reply</c>; each process receives the session named by its reply address.</summary>
+    public const string ReplyQueueSuffix = "._reply";
+
+    public static string ReplyQueueFor(string application)
+    {
+        var name = application + ReplyQueueSuffix;
+        if (name.Length > MaxTopicLength || !ValidTopic().IsMatch(name))
+            throw new TransportResourceMissingException(name,
+                $"The application '{application}' cannot own a Service Bus reply queue (letters, digits, '.', '_', '-', '/', at most {MaxTopicLength} characters, starting and ending with a letter or digit).");
+        return name;
+    }
+
+    /// <summary>
+    /// The queue and session a validated reply address names. The address is the protocol string <c>&lt;application&gt;._reply.&lt;32 hex&gt;</c>; the broker entity is derived from it,
+    /// so a hostile <c>x-reply-to</c> can name nothing but the reply queue of an application.
+    /// </summary>
+    public static (string Queue, string SessionId) ReplyTargetFor(string replyAddress)
+    {
+        if (!PolyTransit.Publishing.ReplyAddresses.IsValid(replyAddress))
+            throw new ArgumentException($"'{replyAddress}' is not a valid reply address.", nameof(replyAddress));
+        var split = replyAddress.Length - 33;   // '.' + 32 hex
+        return (ReplyQueueFor(replyAddress[..(split - "._reply".Length)]), replyAddress[(split + 1)..]);
+    }
+
     /// <summary>The SQL filter of the target rule for <paramref name="applicationName"/>.</summary>
     public static string TargetFilter(string applicationName) =>
         $"[{TargetApplicationProperty}] IS NULL OR [{TargetApplicationProperty}] = '{applicationName.Replace("'", "''")}'";

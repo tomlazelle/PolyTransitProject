@@ -112,11 +112,11 @@ public class AzureServiceBusUnitTests
         var transport = provider.GetRequiredService<IMessageTransport>();
         Assert.IsType<AzureServiceBusTransport>(transport);
         Assert.Equal("azure-service-bus", transport.ProviderName());
-        Assert.Equal(TransportCapabilities.Events | TransportCapabilities.Consuming | TransportCapabilities.Commands | TransportCapabilities.EventRouteProvisioning
+        Assert.Equal(TransportCapabilities.Events | TransportCapabilities.Consuming | TransportCapabilities.Commands | TransportCapabilities.RequestReply | TransportCapabilities.EventRouteProvisioning
                      | TransportCapabilities.CreatesResources | TransportCapabilities.PreprovisionedResources | TransportCapabilities.FailedMessageInspect | TransportCapabilities.FailedMessageCount | TransportCapabilities.FailedMessageReplay, transport.GetCapabilities());
         Assert.True(transport.Supports(TransportCapabilities.Commands));         // point-to-point commands (PT-804)
         Assert.False(transport.Supports(TransportCapabilities.UnroutableDetection));   // a missing queue is reported, but an unbound topic is not detected
-        Assert.False(transport.Supports(TransportCapabilities.RequestReply));
+        Assert.True(transport.Supports(TransportCapabilities.RequestReply));      // sessions on <application>._reply (docs/request-response-cloud-design.md)
         Assert.False(transport.Supports(TransportCapabilities.DelayedDelivery));
         Assert.False(((ITransportStatus)transport).IsConnected);                 // not started
     }
@@ -156,4 +156,24 @@ public class AzureServiceBusUnitTests
         ConstructorInfo c => c.GetParameters().Select(p => p.ParameterType),
         _ => [],
     };
+
+    [Theory]
+    [InlineData("orders", "0123456789abcdef0123456789abcdef", "orders._reply")]
+    [InlineData("a.b-c_d", "ffffffffffffffffffffffffffffffff", "a.b-c_d._reply")]
+    public void A_reply_address_names_the_reply_queue_of_its_application_and_a_session(string app, string hex, string queue)
+    {
+        var (actual, session) = AzureServiceBusNames.ReplyTargetFor($"{app}._reply.{hex}");
+        Assert.Equal((queue, hex), (actual, session));
+    }
+
+    [Theory]
+    [InlineData("some-other-queue")]
+    [InlineData("orders._reply.xyz")]
+    [InlineData("orders._reply.0123456789ABCDEF0123456789ABCDEF")]
+    [InlineData("victim/queue._command")]
+    [InlineData("")]
+    public void Nothing_but_a_reply_address_can_be_turned_into_a_reply_target(string address)
+    {
+        Assert.Throws<ArgumentException>(() => AzureServiceBusNames.ReplyTargetFor(address));
+    }
 }

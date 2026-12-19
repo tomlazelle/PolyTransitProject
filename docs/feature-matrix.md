@@ -18,7 +18,7 @@ Source and test links show implementation and coverage, **not execution results*
 | --- | --- | --- | --- |
 | pubsub | native ([net-rabbitmq](#evidence-net-rabbitmq)) | native ([net-azure-service-bus](#evidence-net-azure-service-bus)) · **live 2026-12-16** | native ([net-aws-sns-sqs](#evidence-net-aws-sns-sqs)) · **live 2026-12-16** |
 | commands | native ([net-rabbitmq](#evidence-net-rabbitmq)) | native ([net-azure-service-bus](#evidence-net-azure-service-bus)) · **live 2026-12-16** | native ([net-aws-sns-sqs](#evidence-net-aws-sns-sqs)) · **live 2026-12-16** |
-| replies | native ([net-replies](#evidence-net-replies)) | unsupported ([net-cloud-limits](#evidence-net-cloud-limits)) | unsupported ([net-cloud-limits](#evidence-net-cloud-limits)) |
+| replies | native ([net-replies](#evidence-net-replies)) | native ([net-azure-replies](#evidence-net-azure-replies)) | unsupported ([net-cloud-limits](#evidence-net-cloud-limits)) |
 | validation | native ([net-validation](#evidence-net-validation)) | native ([net-validation](#evidence-net-validation)) | native ([net-validation](#evidence-net-validation)) |
 | inbox | native ([net-inbox](#evidence-net-inbox)) | native ([net-inbox](#evidence-net-inbox)) · **live 2026-12-16** | native ([net-inbox](#evidence-net-inbox)) · **live 2026-12-16** |
 | outbox | native ([net-outbox](#evidence-net-outbox)) | native ([net-outbox](#evidence-net-outbox)) · **live 2026-12-16** | native ([net-outbox](#evidence-net-outbox)) · **live 2026-12-16** |
@@ -144,7 +144,7 @@ Tests: No shipped implementation to test.
 
 ### Evidence net-cloud-limits
 
-Cloud adapters do not implement request/reply or registry notification listeners. Failed-message inspection, counting and replay on the clouds are a library API (net-cloud-admin), not a CLI.
+The AWS SNS/SQS adapters do not implement request/reply, and the cloud adapters implement no registry notification listeners (Azure Service Bus request/reply in .NET: net-azure-replies). Failed-message inspection, counting and replay on the clouds are a library API (net-cloud-admin), not a CLI.
 
 Sources: [docs/transports.md](../docs/transports.md), [docs/failed-messages.md](../docs/failed-messages.md).
 
@@ -200,7 +200,7 @@ Tests: [dotnet/tests/PolyTransit.IntegrationTests/AwsSnsSqsTransportConformanceT
 
 ### Evidence net-replies
 
-Request/reply is supported on RabbitMQ only.
+Request/reply is supported on RabbitMQ and, for .NET, on Azure Service Bus (net-azure-replies); AWS SNS/SQS does not implement it yet.
 
 Sources: [dotnet/src/PolyTransit.Client/Publishing/RequestSender.cs](../dotnet/src/PolyTransit.Client/Publishing/RequestSender.cs).
 
@@ -605,6 +605,14 @@ Library API only (inspect, count, replay as FailedMessageAdmin in go/azureservic
 Sources: [go/failed_messages.go](../go/failed_messages.go), [go/azureservicebus/admin.go](../go/azureservicebus/admin.go), [go/awssnssqs/admin.go](../go/awssnssqs/admin.go).
 
 Tests: [go/azureservicebus/admin_test.go](../go/azureservicebus/admin_test.go), [go/awssnssqs/admin_test.go](../go/awssnssqs/admin_test.go).
+
+### Evidence net-azure-replies
+
+Request/reply on Azure Service Bus: one session-enabled queue <application>._reply, one session per process. The shared transport conformance scenarios and the end-to-end tests run against the Service Bus emulator; no real-namespace run yet.
+
+Sources: [dotnet/src/PolyTransit.AzureServiceBus/AzureServiceBusTransport.cs](../dotnet/src/PolyTransit.AzureServiceBus/AzureServiceBusTransport.cs), [docs/request-response-cloud-design.md](../docs/request-response-cloud-design.md), [docs/azure-service-bus.md](../docs/azure-service-bus.md).
+
+Tests: [dotnet/tests/PolyTransit.IntegrationTests/AzureRequestResponseTests.cs](../dotnet/tests/PolyTransit.IntegrationTests/AzureRequestResponseTests.cs), [dotnet/tests/PolyTransit.IntegrationTests/AzureServiceBusTransportConformanceTests.cs](../dotnet/tests/PolyTransit.IntegrationTests/AzureServiceBusTransportConformanceTests.cs), [dotnet/tests/PolyTransit.Transport.Conformance/TransportConformanceTests.cs](../dotnet/tests/PolyTransit.Transport.Conformance/TransportConformanceTests.cs).
 
 ## Maintenance gate
 
