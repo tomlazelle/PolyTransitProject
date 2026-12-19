@@ -8,17 +8,17 @@ import {
   CreateTopicCommand, GetSubscriptionAttributesCommand, ListSubscriptionsByTopicCommand, ListTopicsCommand, PublishCommand, SNSClient, SubscribeCommand, DeleteTopicCommand,
 } from "@aws-sdk/client-sns";
 import {
-  CreateQueueCommand, DeleteMessageCommand, DeleteQueueCommand, GetQueueAttributesCommand, GetQueueUrlCommand, ReceiveMessageCommand, SendMessageCommand, SQSClient, type Message,
+  CreateQueueCommand, DeleteMessageCommand, DeleteQueueCommand, GetQueueAttributesCommand, GetQueueUrlCommand, ListQueuesCommand, ListQueueTagsCommand, ReceiveMessageCommand, SendMessageCommand, SQSClient, type Message,
 } from "@aws-sdk/client-sqs";
 import { describe, expect, it } from "vitest";
 import {
   ContractIdentity, ContractValidationError, EndpointNotFoundError, InMemoryInboxStore, Messaging, PublishOutcomeUnknownError, PublishRejectedError, SchemaValidator, StartupError, TransportCapabilities, TransportProvisioningMode,
   TransportResourceMissingError, TransportUnavailableError, UnsupportedTransportCapabilityError, classifyPublishOutcome,
-  type InboundResult, type InboundTransportMessage, type MessageContext, type OutboundTransportMessage,
+  type InboundResult, type InboundTransportMessage, type MessageContext, type OutboundTransportMessage, RequestFailure, RequestTimeoutError, requireCapability,
 } from "../src/index.js";
 import { RetrySchedule } from "../src/retry.js";
 import {
-  AwsSnsSqsTransport, HEADERS_ATTRIBUTE, PARKED_REASON_ATTRIBUTE, commandQueueFor, escape, parkingQueueFor, queueFor, topicFor, type AwsSnsSqsOptions,
+  AwsSnsSqsTransport, HEADERS_ATTRIBUTE, PARKED_REASON_ATTRIBUTE, commandQueueFor, escape, parkingQueueFor, queueFor, replyQueueFor, replyQueuePrefixFor, topicFor, type AwsSnsSqsOptions,
 } from "../src/aws-sns-sqs.js";
 
 const ENDPOINT = process.env.POLYTRANSIT_AWS_ENDPOINT_URL;
@@ -123,11 +123,23 @@ describe("the AWS SNS/SQS transport: no broker needed", () => {
   it("creates nothing by default and declares exactly what it supports", () => {
     const t = new AwsSnsSqsTransport("app");
     expect(t.provider).toBe("aws-sns-sqs");
-    for (const c of ["Events", "Consuming", "Commands", "EventRouteProvisioning", "CreatesResources", "PreprovisionedResources"] as const) expect(t.capabilities & TransportCapabilities[c]).toBe(TransportCapabilities[c]);
-    for (const c of ["RequestReply", "Notifications", "DelayedDelivery"] as const) expect(t.capabilities & TransportCapabilities[c]).toBe(0);
+    for (const c of ["Events", "Consuming", "Commands", "RequestReply", "EventRouteProvisioning", "CreatesResources", "PreprovisionedResources"] as const) expect(t.capabilities & TransportCapabilities[c]).toBe(TransportCapabilities[c]);
+    for (const c of ["Notifications", "DelayedDelivery"] as const) expect(t.capabilities & TransportCapabilities[c]).toBe(0);
     const m = new Messaging({ applicationName: "app", transport: t });
     expect(() => m.sends("scratch.do:1.0", { validate: false })).not.toThrow();
-    expect(() => m.requests("a.ask:1.0", "a.answer:1.0", { validate: false })).toThrow(UnsupportedTransportCapabilityError);
+    expect(() => m.requests("a.ask:1.0", "a.answer:1.0", { validate: false })).not.toThrow();   // so are requests (docs/request-response-cloud-design.md)
+    expect(() => requireCapability(t, TransportCapabilities.Notifications)).toThrow(UnsupportedTransportCapabilityError);
+  });
+
+  it("names reply queues like the .NET adapter and refuses what cannot be one", () => {
+    const sid = "0123456789abcdef0123456789abcdef";
+    expect(replyQueuePrefixFor("pt-", "my.app")).toBe("pt-my_papp__reply__");
+    expect(replyQueueFor("pt-", `my.app._reply.${sid}`)).toBe(`pt-my_papp__reply__${sid}`);
+    expect(replyQueueFor("", `billing._reply.${sid}`)).toBe(`billing__reply__${sid}`);
+    for (const bad of ["", "billing._reply", `billing._reply.${sid.toUpperCase()}`, `billing.cmd.${sid}`, `/${sid}`]) expect(() => replyQueueFor("pt-", bad)).toThrow(RangeError);
+    const t = new AwsSnsSqsTransport("x", {});
+    expect(() => t.validateReplyOwner("billing")).not.toThrow();
+    expect(() => t.validateReplyOwner("x".repeat(45))).toThrow(/cannot be/);   // 3 + 45 + 9 + 32 is more than SQS's 80 characters
   });
 
   it("keys the inbox on <application>.<contract> and <application>.<contract>._command", () => {
@@ -829,6 +841,174 @@ localstack("the AWS SNS/SQS transport: commands against LocalStack", () => {
 });
 
 // -- real AWS (gated; docs/live-cloud.md) ------------------------------------------------------------------------------
+// -- request / response (docs/request-response-cloud-design.md), against LocalStack ---------------------------------------
+function reqBus(app: string, contract: string, o: { ask?: boolean; answer?: (ctx: MessageContext) => unknown } = {}): Messaging {
+  const m = new Messaging({
+    applicationName: app, transport: new AwsSnsSqsTransport(app, options()), retryInitialDelayMs: 0, retryJitter: false, maxConsumerAttempts: 1, shutdownTimeoutMs: 5000,
+    logger: process.env.TS_DEBUG ? console : undefined,
+  } as any);
+  if (o.ask) m.requests(`${contract}:1.0`, `${contract}.answer:1.0`, { validate: false });
+  if (o.answer) m.responds(`${contract}:1.0`, `${contract}.answer:1.0`, o.answer as any, { validate: false });
+  return m;
+}
+
+const double = (ctx: MessageContext) => {
+  if (ctx.payload.reject) throw new RequestFailure("not-allowed", "nope");
+  return { doubled: ctx.payload.n * 2 };
+};
+const shortId = (stem: string) => stem + randomUUID().replaceAll("-", "").slice(0, 8);
+
+localstack("the AWS SNS/SQS transport: request/response against LocalStack", () => {
+  const raw = () => new SQSClient({ region: "us-east-1", endpoint: ENDPOINT, credentials: CREDENTIALS });
+  const replyQueues = async (sqs: SQSClient, app: string) => (await sqs.send(new ListQueuesCommand({ QueueNamePrefix: replyQueuePrefixFor("pt-", app) }))).QueueUrls ?? [];
+
+  it("answers a request and the reply queue lives only while the process runs", async () => {
+    const contract = unique(), server = shortId("rsp"), callerApp = shortId("cal"), sqs = raw();
+    const responder = reqBus(server, contract, { answer: double }), caller = reqBus(callerApp, contract, { ask: true });
+    await responder.start();
+    await caller.start();
+    try {
+      expect(await replyQueues(sqs, callerApp)).toEqual([]);   // nothing yet: no request, no queue, no polling
+      expect(await caller.request(contract, server, { n: 21 }, { correlationId: "c-ask", timeoutMs: 20_000 })).toEqual({ doubled: 42 });
+      const [url] = await replyQueues(sqs, callerApp);
+      expect(url).toBeDefined();
+      expect((await sqs.send(new GetQueueAttributesCommand({ QueueUrl: url, AttributeNames: ["MessageRetentionPeriod"] }))).Attributes!.MessageRetentionPeriod).toBe("60");
+      expect((await sqs.send(new ListQueueTagsCommand({ QueueUrl: url }))).Tags!["polytransit:owner"]).toBe(callerApp);
+      await expect(caller.request(contract, server, { n: 1, reject: true }, { timeoutMs: 20_000 })).rejects.toMatchObject({ code: "not-allowed" });
+      const ns = [...Array(10).keys()].map((i) => i + 1);
+      expect(await Promise.all(ns.map((n) => caller.request(contract, server, { n }, { timeoutMs: 30_000 })))).toEqual(ns.map((n) => ({ doubled: n * 2 })));
+      await expect(caller.request(contract, "nobody-home", { n: 1 }, { timeoutMs: 5000 })).rejects.toBeInstanceOf(EndpointNotFoundError);   // reported, never created, nothing awaited
+      expect((caller as any).pending.size).toBe(0);
+      expect((caller as any).transport.pendingReplies.size).toBe(0);
+    } finally {
+      await caller.stop();
+      await responder.stop();
+    }
+    expect(await replyQueues(sqs, callerApp)).toEqual([]);   // deleted at a graceful stop
+  }, 90_000);
+
+  it("releases a request that times out, drops a late answer, and a stopped caller is not an error", async () => {
+    const contract = unique(), server = shortId("rsp"), callerApp = shortId("cal");
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    const responder = reqBus(server, contract, { answer: async () => { await gate; return { doubled: 0 }; } }), caller = reqBus(callerApp, contract, { ask: true });
+    await responder.start();
+    await caller.start();
+    try {
+      await expect(caller.request(contract, server, { n: 1 }, { timeoutMs: 1000 })).rejects.toBeInstanceOf(RequestTimeoutError);
+      expect((caller as any).pending.size).toBe(0);
+      release();
+      await wait(3000);   // the late answer lands in the queue (or is dropped) and nothing breaks
+      expect((caller as any).pending.size).toBe(0);
+      const ac = new AbortController();
+      const pending = caller.request(contract, server, { n: 2 }, { timeoutMs: 30_000, signal: ac.signal }).catch(() => undefined);
+      await wait(2000);
+      ac.abort();
+      await pending;
+      await caller.stop();   // the caller goes away; its queue with it
+      await wait(3000);
+      expect(responder.isReady).toBe(true);   // the answer to a queue that no longer exists was dropped, not raised
+    } finally {
+      release();
+      for (const m of [caller, responder]) await m.stop().catch(() => {});
+    }
+  }, 90_000);
+
+  it("never lets a starting sibling take a live queue, and creates a deleted queue again", async () => {
+    const contract = unique(), server = shortId("rsp"), callerApp = shortId("cal"), sqs = raw();
+    const responder = reqBus(server, contract, { answer: double }), first = reqBus(callerApp, contract, { ask: true }), second = reqBus(callerApp, contract, { ask: true });
+    await responder.start();
+    await first.start();
+    try {
+      expect(await first.request(contract, server, { n: 1 }, { timeoutMs: 20_000 })).toEqual({ doubled: 2 });
+      await second.start();   // same application: its start sweeps abandoned queues, but the first one's is fresh
+      expect(await second.request(contract, server, { n: 3 }, { timeoutMs: 20_000 })).toEqual({ doubled: 6 });
+      expect((await replyQueues(sqs, callerApp)).length).toBe(2);
+      expect(await first.request(contract, server, { n: 4 }, { timeoutMs: 20_000 })).toEqual({ doubled: 8 });
+      for (const url of await replyQueues(sqs, callerApp)) await sqs.send(new DeleteQueueCommand({ QueueUrl: url }));   // taken from under both
+      let answered: unknown;
+      for (let i = 0; i < 3 && answered === undefined; i++) {
+        answered = await first.request(contract, server, { n: 5 }, { timeoutMs: 6000 }).catch((ex) => { if (!(ex instanceof RequestTimeoutError)) throw ex; return undefined; });   // a reply sent while the queue was missing is lost
+      }
+      expect(answered).toEqual({ doubled: 10 });
+    } finally {
+      for (const m of [first, second, responder]) await m.stop().catch(() => {});
+    }
+  }, 120_000);
+
+  it("works across SDKs: a .NET-style requester gets a TypeScript answer and a TypeScript requester gets a .NET-style answer", async () => {
+    const contract = unique(), server = shortId("rsp"), callerApp = shortId("cal"), sqs = raw();
+    const queue = commandQueueFor("pt-", server, contract);
+    const wire = (messageId: string, kind: string, extra: Record<string, string>, payload: unknown, name: string) => {
+      const envelope = { messageId, messageType: name, contractVersion: "1.0", timestamp: "2026-01-01T00:00:00.000Z", source: "dotnet-app", correlationId: "net-corr", payload, ...(extra["x-in-reply-to"] ? { causationId: extra["x-in-reply-to"] } : {}) };
+      const headers = { "x-message-id": messageId, "x-message-type": name, "x-contract-version": "1.0", "x-messaging-protocol-version": "1", "x-source": "dotnet-app", "x-correlation-id": "net-corr", "x-message-kind": kind, ...extra };
+      return { body: JSON.stringify(envelope), attributes: { [HEADERS_ATTRIBUTE]: { DataType: "String", StringValue: JSON.stringify(headers) } } };
+    };
+    const read = async (url: string) => {
+      const deadline = Date.now() + 15_000;
+      while (Date.now() < deadline) {
+        const [m] = (await sqs.send(new ReceiveMessageCommand({ QueueUrl: url, MaxNumberOfMessages: 1, WaitTimeSeconds: 2, MessageAttributeNames: ["All"] }))).Messages ?? [];
+        if (m) {
+          await sqs.send(new DeleteMessageCommand({ QueueUrl: url, ReceiptHandle: m.ReceiptHandle }));
+          return { headers: JSON.parse(m.MessageAttributes![HEADERS_ATTRIBUTE]!.StringValue!) as Record<string, string>, envelope: JSON.parse(m.Body!) };
+        }
+      }
+      throw new Error("nothing arrived");
+    };
+
+    // A request written the way the .NET requester writes one (to its own per-process reply queue), answered by TypeScript.
+    const responder = reqBus(server, contract, { answer: (ctx) => ({ doubled: ctx.payload.n * 2 }) });
+    await responder.start();
+    const session = randomUUID().replaceAll("-", ""), requestId = randomUUID();
+    try {
+      const replyUrl = (await sqs.send(new CreateQueueCommand({ QueueName: `pt-${escape(callerApp)}__reply__${session}`, Attributes: { MessageRetentionPeriod: "60" } }))).QueueUrl!;
+      const expires = new Date(Date.now() + 60_000).toISOString();
+      const w = wire(requestId, "request", { "x-endpoint": server, "x-reply-to": `${callerApp}._reply.${session}`, "x-expires-at": expires }, { n: 21 }, contract);
+      await sqs.send(new SendMessageCommand({ QueueUrl: (await sqs.send(new GetQueueUrlCommand({ QueueName: queue }))).QueueUrl, MessageBody: w.body, MessageAttributes: w.attributes }));
+      const { headers, envelope } = await read(replyUrl);
+      await sqs.send(new DeleteQueueCommand({ QueueUrl: replyUrl }));
+      expect(headers["x-message-kind"]).toBe("response");
+      expect(headers["x-in-reply-to"]).toBe(requestId);
+      expect(headers["x-reply-status"]).toBe("ok");
+      expect(headers["x-message-type"]).toBe(`${contract}.answer`);
+      expect(envelope.payload).toEqual({ doubled: 42 });
+      expect(envelope.causationId).toBe(requestId);
+      expect(envelope.correlationId).toBe("net-corr");
+    } finally {
+      await responder.stop();
+    }
+
+    // A request written by TypeScript, answered the way the .NET responder answers: a message in the caller's reply queue.
+    const caller = reqBus(callerApp, contract, { ask: true });
+    await caller.start();
+    try {
+      let task = caller.request(contract, server, { n: 4 }, { timeoutMs: 40_000 });
+      let requestUrl: string | undefined;
+      for (let i = 0; i < 20 && !requestUrl; i++) {
+        requestUrl = (await sqs.send(new GetQueueUrlCommand({ QueueName: queue })).catch(() => undefined))?.QueueUrl;
+        if (!requestUrl) await wait(500);
+      }
+      if (!requestUrl) {   // the responder's queue was deleted with its stop: the endpoint is gone
+        await expect(task).rejects.toBeInstanceOf(EndpointNotFoundError);
+        requestUrl = (await sqs.send(new CreateQueueCommand({ QueueName: queue }))).QueueUrl!;
+        task = caller.request(contract, server, { n: 4 }, { timeoutMs: 40_000 });
+      }
+      const { headers: props, envelope } = await read(requestUrl);
+      expect(props["x-message-kind"]).toBe("request");
+      expect(props["x-endpoint"]).toBe(server);
+      expect(props["x-expires-at"]).toMatch(/Z$/);
+      expect(props["x-reply-to"]).toMatch(new RegExp(`^${callerApp}\\._reply\\.`));
+      expect(envelope.payload).toEqual({ n: 4 });
+      const w = wire(randomUUID(), "response", { "x-in-reply-to": props["x-message-id"]!, "x-reply-status": "ok" }, { doubled: 8 }, `${contract}.answer`);
+      await sqs.send(new SendMessageCommand({ QueueUrl: (await sqs.send(new GetQueueUrlCommand({ QueueName: replyQueueFor("pt-", props["x-reply-to"]!) }))).QueueUrl, MessageBody: w.body, MessageAttributes: w.attributes }));
+      await sqs.send(new DeleteQueueCommand({ QueueUrl: requestUrl }));
+      expect(await task).toEqual({ doubled: 8 });
+    } finally {
+      await caller.stop();
+    }
+  }, 120_000);
+});
+
 real("the AWS SNS/SQS transport against a real account (gated; docs/live-cloud.md)", () => {
   // Everything a real run creates carries the prefix "ptsmoke-" (the IAM policy and the workflow's sweep cover only that) and is deleted in `finally`, also after a failure.
   const PREFIX = "ptsmoke-";

@@ -9,12 +9,15 @@
  * message). Messages a handler gave up on are moved to the queue's parking queue (`<queue>__dlq`) with a reason attribute.
  *
  * This is a separate entry point (`polytransit/aws-sns-sqs`) with `@aws-sdk/client-sns`, `@aws-sdk/client-sqs` and `@aws-sdk/client-sts` as optional peer dependencies, so importing
- * `polytransit` never loads an AWS SDK. Point-to-point commands (PT-944) go straight to one SQS queue per endpoint and contract, never through SNS. Request/response, notifications and native
- * scheduling are not supported and fail deterministically (`UnsupportedTransportCapabilityError`).
+ * `polytransit` never loads an AWS SDK. Point-to-point commands (PT-944) go straight to one SQS queue per endpoint and contract, never through SNS. Request/response (docs/request-response-cloud-design.md) gives every process one short-lived
+ * reply queue. Notifications and native scheduling are not supported and fail deterministically (`UnsupportedTransportCapabilityError`).
  */
 import {
-  ChangeMessageVisibilityCommand, CreateQueueCommand, DeleteMessageCommand, GetQueueAttributesCommand, GetQueueUrlCommand, ReceiveMessageCommand, SendMessageCommand, SQSClient, type Message,
+  ChangeMessageVisibilityCommand, CreateQueueCommand, DeleteMessageCommand, DeleteQueueCommand, GetQueueAttributesCommand, GetQueueUrlCommand, ListQueuesCommand, ReceiveMessageCommand,
+  SendMessageCommand, SetQueueAttributesCommand, SQSClient, type Message,
 } from "@aws-sdk/client-sqs";
+import { randomUUID } from "node:crypto";
+import * as topology from "./topology.js";
 import {
   CreateTopicCommand, GetSubscriptionAttributesCommand, GetTopicAttributesCommand, ListSubscriptionsByTopicCommand, PublishCommand, SNSClient, SubscribeCommand,
 } from "@aws-sdk/client-sns";
@@ -27,7 +30,7 @@ import { RetrySchedule } from "./retry.js";
 import {
   TransportCapabilities, TransportProvisioningMode, TransportResourceMissingError, UnsupportedTransportCapabilityError, classifyPublishOutcome,
   type ConsumeSettings, type ConsumerEndpoint, type ConsumerTransport, type EventRouteTransport, type InboundTransportMessage, type MessageTransport, type OutboundTransportMessage,
-  type PublishOptions,
+  type PublishOptions, type RequestTransport,
 } from "./transport.js";
 
 export const PROVIDER = "aws-sns-sqs";
@@ -36,6 +39,10 @@ export const MAX_QUEUE_LENGTH = 80;
 export const PARKING_SUFFIX = "__dlq";
 export const COMMAND_SUFFIX = "__cmd";
 export const SEPARATOR = "__";
+export const REPLY_INFIX = "__reply__";
+/** A reply queue of a crashed process is deleted by the next start of the same application once it is this idle (a live process touches its queue more often). */
+export const REPLY_QUEUE_MAX_IDLE_MS = 15 * 60_000;
+export const REPLY_QUEUE_TOUCH_EVERY_MS = 5 * 60_000;
 export const HEADERS_ATTRIBUTE = "polytransit-headers";
 export const PARKED_REASON_ATTRIBUTE = "polytransit-parked-reason";
 export const PARKED_DETAIL_ATTRIBUTE = "polytransit-parked-detail";
@@ -76,6 +83,20 @@ export const queueFor = (prefix: string, applicationName: string, contractName: 
 /** The SQS queue of the commands of a contract for an endpoint: `<prefix><endpoint>__<contract>__cmd` (the .NET name; SNS is not involved). Throws `RangeError` for names that can never be a queue. */
 export const commandQueueFor = (prefix: string, endpoint: string, contractName: string): string =>
   check(prefix + escape(endpoint) + SEPARATOR + escape(contractName) + COMMAND_SUFFIX, MAX_QUEUE_LENGTH - PARKING_SUFFIX.length, `${endpoint} / ${contractName}`, "an SQS command queue (and its parking queue)");
+
+/** The name every reply queue of `applicationName` starts with (what the start-up sweep lists). */
+export const replyQueuePrefixFor = (prefix: string, applicationName: string): string => prefix + escape(applicationName) + REPLY_INFIX;
+
+/**
+ * The queue and nothing else a validated reply address names: `<application>._reply.<32 hex>` maps to `<prefix><application>__reply__<hex>`, so a hostile `x-reply-to` can name only a
+ * reply queue. Throws `RangeError` for an invalid address or a name SQS cannot take.
+ */
+export function replyQueueFor(prefix: string, replyAddress: string): string {
+  if (!topology.validReplyAddress(replyAddress)) throw new RangeError(`'${String(replyAddress)}' is not a valid reply address.`);
+  const split = replyAddress.length - 33;   // '.' + 32 hex
+  const application = replyAddress.slice(0, split - "._reply".length);
+  return check(replyQueuePrefixFor(prefix, application) + replyAddress.slice(split + 1), MAX_QUEUE_LENGTH, application, "an SQS reply queue");
+}
 
 export const parkingQueueFor = (queue: string): string => queue + PARKING_SUFFIX;
 
@@ -144,12 +165,17 @@ const isAwsError = (e: unknown): boolean => typeof (e as { $metadata?: unknown }
 const isDenied = (e: unknown): boolean => isAwsError(e) && (DENIED.has(codeOf(e)) || statusOf(e) === 401 || statusOf(e) === 403);
 /** SQS refuses an empty attribute and limits it: substitute a placeholder and cut. */
 const detail = (text: string): string => (!text || !text.trim() ? "(no detail)" : text.length <= 1024 ? text : text.slice(0, 1023) + "…");
+const sleepMs = (ms: number, signal: AbortSignal) => new Promise<void>((resolve) => {
+  if (signal.aborted) return resolve();
+  const t = setTimeout(resolve, ms);
+  signal.addEventListener("abort", () => { clearTimeout(t); resolve(); }, { once: true });
+});
 const stringAttribute = (value: string) => ({ DataType: "String", StringValue: value });
 
 interface Delivery { url: string; message: Message; released: boolean }
 
 /** Events over AWS SNS and SQS. Pass it as `new Messaging({ applicationName, transport })`; it serves one application (the queue names). */
-export class AwsSnsSqsTransport implements MessageTransport, ConsumerTransport, EventRouteTransport {
+export class AwsSnsSqsTransport implements MessageTransport, ConsumerTransport, EventRouteTransport, RequestTransport {
   readonly provider = PROVIDER;
   readonly capabilities: number;
   readonly stats: TransportStats = { published: 0, publishFailed: {}, settled: {}, abandoned: 0, unrecognized: 0, visibilityExtended: 0 };
@@ -172,6 +198,18 @@ export class AwsSnsSqsTransport implements MessageTransport, ConsumerTransport, 
   private wake: () => void = () => {};
   private stopSignal: Promise<void> = Promise.resolve();
   private started = false;
+  private replyAddr?: string;   // request/response: this process's address, its queue (created by the first request), what is awaited
+  private replyQueue?: string;
+  private replyUrl?: string;
+  private onReplyCb?: (m: InboundTransportMessage) => void;
+  private readonly pendingReplies = new Map<string, number>();   // request message id -> deadline (epoch ms)
+  private readonly replyTargets = new Map<string, string>();     // reply queue name -> url (queues of callers this process answers)
+  private replyLoop?: Promise<void>;
+  private replyRunning = false;
+  private replyTimer?: NodeJS.Timeout;
+  private replyAbort = new AbortController();
+  private replyCreating?: Promise<void>;
+  private touchToggle = false;
   private lastProblem = 0;   // Date.now() of the last connection problem; 0 = none
 
   constructor(readonly applicationName: string, options: AwsSnsSqsOptions = {}) {
@@ -195,7 +233,7 @@ export class AwsSnsSqsTransport implements MessageTransport, ConsumerTransport, 
     if (!(o.operationTimeoutMs > 0)) throw new RangeError("operationTimeoutMs must be positive.");
     if (!Number.isInteger(o.maxRetries) || o.maxRetries < 0) throw new RangeError("maxRetries must not be negative.");
     this.log = options.logger ?? silent;
-    this.capabilities = TransportCapabilities.Events | TransportCapabilities.Consuming | TransportCapabilities.Commands | TransportCapabilities.EventRouteProvisioning | TransportCapabilities.CreatesResources | TransportCapabilities.PreprovisionedResources
+    this.capabilities = TransportCapabilities.Events | TransportCapabilities.Consuming | TransportCapabilities.Commands | TransportCapabilities.RequestReply | TransportCapabilities.EventRouteProvisioning | TransportCapabilities.CreatesResources | TransportCapabilities.PreprovisionedResources
       | TransportCapabilities.FailedMessageInspect | TransportCapabilities.FailedMessageCount | TransportCapabilities.FailedMessageReplay;
   }
 
@@ -250,8 +288,10 @@ export class AwsSnsSqsTransport implements MessageTransport, ConsumerTransport, 
 
   private async disposeClients(): Promise<void> {
     this.started = false;
+    await this.cancelReplyTasks();
     this.topicArns.clear();
     this.commandUrls.clear();
+    this.replyTargets.clear();
     this.caller = undefined;
     this.lastProblem = 0;
     const clients = [this.sns, this.sqs, this.sts];
@@ -261,6 +301,7 @@ export class AwsSnsSqsTransport implements MessageTransport, ConsumerTransport, 
 
   async stop(): Promise<void> {
     await this.stopConsuming();
+    await this.stopReplies();   // after the handlers drained: one of them may still be asking
     await this.disposeClients();
   }
 
@@ -512,9 +553,15 @@ export class AwsSnsSqsTransport implements MessageTransport, ConsumerTransport, 
           throw new TransportUnavailableError(`AWS could not look up the command queue '${queue}' (${(ex as Error).message}); nothing was sent.`, { cause: ex });
         }
       }
-      await sqs.send(new SendMessageCommand({
-        QueueUrl: url, MessageBody: message.body.toString("utf8"), MessageAttributes: { [HEADERS_ATTRIBUTE]: stringAttribute(JSON.stringify(message.headers)) },
-      }), { abortSignal: options?.signal });
+      const armed = await this.armReply(message);   // a request of this process: its reply queue exists and is read before the request can be answered
+      try {
+        await sqs.send(new SendMessageCommand({
+          QueueUrl: url, MessageBody: message.body.toString("utf8"), MessageAttributes: { [HEADERS_ATTRIBUTE]: stringAttribute(JSON.stringify(message.headers)) },
+        }), { abortSignal: options?.signal });
+      } catch (ex) {
+        if (armed) this.pendingReplies.delete(armed);   // it never left: nothing can answer it, so nothing should be polled for it
+        throw ex;
+      }
       this.lastProblem = 0;
       this.stats.published++;
     } catch (ex) {
@@ -547,6 +594,225 @@ export class AwsSnsSqsTransport implements MessageTransport, ConsumerTransport, 
     if (["CredentialsProviderError"].includes(codeOf(ex))) return new TransportUnavailableError(`Could not get AWS credentials to send to ${kind} '${topic}' (${message}); try again later.`, { cause: ex });
     this.lastProblem = Date.now();   // a timeout, a connection failure or a server error: the message may or may not have been accepted
     return new PublishOutcomeUnknownError(`${service} did not confirm the message for ${kind} '${topic}' (${message}). It may or may not have been accepted.`, { cause: ex });
+  }
+
+  // -- request / response (docs/request-response-cloud-design.md) -----------------------------------------
+  // SQS cannot receive "only my messages" from a shared queue, so every process owns a short-lived queue <prefix><application>__reply__<32 hex>, created when its first request
+  // starts and read only while a request is pending.
+  get replyAddress(): string | undefined {
+    return this.replyAddr;
+  }
+
+  validateReplyOwner(applicationName: string): void {
+    replyQueueFor(this.o.namePrefix, topology.replyQueueName(applicationName, "0".repeat(32)));
+  }
+
+  isValidReplyAddress(address: unknown): address is string {
+    return topology.validReplyAddress(address);
+  }
+
+  /** The reply address of this process (new at every start). Its queue is created by the first request; abandoned queues of this application are swept now. */
+  async startReplyConsumer(onReply: (message: InboundTransportMessage) => void): Promise<void> {
+    if (!this.sqs || !this.started) throw new StartupError("The AWS SNS/SQS transport has not been started.");
+    await this.stopReplies();   // a second start replaces the first
+    const address = topology.replyQueueName(this.applicationName, randomUUID().replaceAll("-", ""));
+    const queue = replyQueueFor(this.o.namePrefix, address);   // validates the length now, not at the first request
+    this.onReplyCb = onReply;
+    this.replyAddr = address;
+    this.replyQueue = queue;
+    this.replyUrl = undefined;
+    this.replyAbort = new AbortController();
+    await this.sweepAbandonedReplyQueues(queue);
+    this.log.info(`Reply address ${address} ready (the queue ${queue} is created by the first request)`);
+  }
+
+  /** Called before a command leaves: when it is a request of this process, make sure its reply queue exists and is read until the request's deadline. Returns the id to forget if the send fails. */
+  private async armReply(message: OutboundTransportMessage): Promise<string | undefined> {
+    const h = message.headers;
+    const id = h[H.messageId];
+    if (this.replyAddr === undefined || h[H.messageKind] !== "request" || h[H.replyTo] !== this.replyAddr || !id) return undefined;
+    let deadline = Date.now() + (message.ttlMs ?? 60_000);
+    if (h[H.expiresAt]) {
+      const at = Date.parse(h[H.expiresAt]!);
+      if (Number.isNaN(at)) this.log.warn(`Request ${id} has an unreadable ${H.expiresAt} header; its reply is awaited for ${(message.ttlMs ?? 60_000) / 1000}s`);
+      else deadline = at;
+    }
+    await this.ensureReplyQueue();
+    const key = id.toLowerCase();
+    this.pendingReplies.set(key, deadline);
+    if (!this.replyRunning) {   // a flag the loop clears in the same tick it decides to stop, so a request arming now always starts a new loop
+      this.replyRunning = true;
+      this.replyLoop = this.runReplyLoop();
+    }
+    this.replyTimer ??= setInterval(() => void this.touchReplyQueue(), REPLY_QUEUE_TOUCH_EVERY_MS).unref();
+    return key;
+  }
+
+  private ensureReplyQueue(): Promise<void> {
+    if (this.replyUrl !== undefined) return Promise.resolve();
+    this.replyCreating ??= this.createReplyQueue().finally(() => { this.replyCreating = undefined; });
+    return this.replyCreating;
+  }
+
+  private async createReplyQueue(): Promise<void> {
+    const sqs = this.sqs, queue = this.replyQueue;
+    if (!sqs || !queue) throw new TransportUnavailableError("Cannot request: the transport is not started (or was stopped).");
+    try {
+      // Created even under verify-existing (the single exception, docs/request-response-cloud-design.md): a per-process queue cannot exist in infrastructure code.
+      this.replyUrl = (await sqs.send(new CreateQueueCommand({
+        QueueName: queue, Attributes: { MessageRetentionPeriod: "60", VisibilityTimeout: "30" }, tags: { "polytransit:owner": this.applicationName },
+      }))).QueueUrl!;
+      this.log.info(`Reply queue ${queue} created`);
+    } catch (ex) {
+      if (isDenied(ex))
+        throw new TransportResourceMissingError(queue, `Not authorized to create the reply queue '${queue}' (sqs:CreateQueue and sqs:TagQueue on '${replyQueuePrefixFor(this.o.namePrefix, this.applicationName)}*'). A requesting application needs this even with verify-existing: its reply queue is private to the process and cannot be pre-created.`, { cause: ex });
+      if (this.isUnreachable(ex)) throw new TransportUnavailableError(`AWS could not be reached while creating the reply queue '${queue}': ${(ex as Error).message}`, { cause: ex });
+      throw ex;
+    }
+  }
+
+  /** Reads the reply queue while any request is pending: long polling, so nothing is received, and nothing is billed beyond one poll per wait, once none is. */
+  private async runReplyLoop(): Promise<void> {
+    try {
+      await this.readReplies(this.replyAbort.signal);
+    } finally {
+      this.replyRunning = false;
+    }
+  }
+
+  private async readReplies(signal: AbortSignal): Promise<void> {
+    while (!signal.aborted) {
+      const now = Date.now();
+      for (const [k, deadline] of this.pendingReplies) if (deadline < now) this.pendingReplies.delete(k);
+      if (this.pendingReplies.size === 0) return;   // idle: no receive calls until the next request
+      const sqs = this.sqs;
+      try {
+        if (!sqs) return;
+        if (this.replyUrl === undefined) {   // taken from under us: create it again so the next reply can land
+          await this.ensureReplyQueue();
+          continue;
+        }
+        const url = this.replyUrl;
+        const response = await sqs.send(new ReceiveMessageCommand({ QueueUrl: url, MaxNumberOfMessages: 10, WaitTimeSeconds: this.o.waitTimeSeconds, MessageAttributeNames: ["All"] }), { abortSignal: signal });
+        const batch = response.Messages ?? [];
+        for (const message of batch) {
+          try {
+            const headers = this.readHeaders(message);
+            if (headers !== undefined && headers[H.messageId] !== undefined) {
+              this.pendingReplies.delete((headers[H.inReplyTo] ?? "").toLowerCase());
+              this.onReplyCb?.({ body: Buffer.from(message.Body ?? "", "utf8"), headers, messageId: headers[H.messageId] });
+            }
+          } catch (ex) {
+            this.log.warn(`Could not process a reply from ${this.replyQueue}: ${(ex as Error).message}`);
+          }
+          // a reply is never retried: a lost reply is a timeout
+          await sqs.send(new DeleteMessageCommand({ QueueUrl: url, ReceiptHandle: message.ReceiptHandle }), { abortSignal: signal }).catch((ex) => { if (!signal.aborted) this.log.warn(`Could not delete a reply message: ${(ex as Error).message}`); });
+        }
+        if (batch.length === 0 && this.o.waitTimeSeconds === 0) await sleepMs(1000, signal);   // short polling returns at once: never a tight request loop
+      } catch (ex) {
+        if (signal.aborted) return;
+        if (NO_QUEUE.has(codeOf(ex))) {
+          // Taken from under us (an operator, a sweeper): create it again so the next reply can land; replies already sent to it are lost and those requests time out.
+          this.log.warn(`The reply queue ${this.replyQueue} disappeared; creating it again`);
+          this.replyUrl = undefined;
+          try { await this.ensureReplyQueue(); }
+          catch (inner) { this.log.warn(`Could not create the reply queue ${this.replyQueue} again: ${(inner as Error).message}`); await sleepMs(2000, signal); }
+          continue;
+        }
+        this.lastProblem = Date.now();
+        this.log.warn(`Receiving from the reply queue ${this.replyQueue} failed; trying again shortly (pending requests time out if it does not recover): ${(ex as Error).message}`);
+        await sleepMs(2000, signal);
+      }
+    }
+  }
+
+  /** Touches the queue every few minutes while the transport runs, so a sibling instance starting later never takes an idle but live process's queue for an abandoned one. */
+  private async touchReplyQueue(): Promise<void> {
+    try {
+      // A different value each time: SQS may not count an unchanged attribute as a modification.
+      this.touchToggle = !this.touchToggle;
+      if (this.sqs && this.replyUrl) await this.sqs.send(new SetQueueAttributesCommand({ QueueUrl: this.replyUrl, Attributes: { VisibilityTimeout: this.touchToggle ? "31" : "30" } }));
+    } catch (ex) {
+      if (NO_QUEUE.has(codeOf(ex))) this.replyUrl = undefined;   // taken from under us: the next request creates it again
+      else this.log.warn(`Could not refresh the reply queue ${this.replyQueue} (sqs:SetQueueAttributes): a sibling instance of this application may delete it as abandoned: ${(ex as Error).message}`);
+    }
+  }
+
+  /** Sends a reply to the caller's queue. A caller whose queue no longer exists is gone: nobody is waiting, so the reply is dropped (as RabbitMQ drops an unroutable one). */
+  async publishReply(replyTo: string, message: OutboundTransportMessage): Promise<void> {
+    const sqs = this.sqs;
+    if (!sqs || !this.started) throw new TransportUnavailableError("Cannot reply: the transport is not started (or was stopped).");
+    const queue = replyQueueFor(this.o.namePrefix, replyTo);   // only ever a reply queue
+    try {
+      let url = this.replyTargets.get(queue);
+      if (url === undefined) {
+        const owner = this.o.commandQueueOwnerAccountId;
+        url = (await sqs.send(new GetQueueUrlCommand({ QueueName: queue, ...(owner ? { QueueOwnerAWSAccountId: owner } : {}) }))).QueueUrl!;
+        if (this.replyTargets.size > 1000) this.replyTargets.clear();
+        this.replyTargets.set(queue, url);
+      }
+      await sqs.send(new SendMessageCommand({ QueueUrl: url, MessageBody: message.body.toString("utf8"), MessageAttributes: { [HEADERS_ATTRIBUTE]: stringAttribute(JSON.stringify(message.headers)) } }));
+      this.lastProblem = 0;
+    } catch (ex) {
+      if (NO_QUEUE.has(codeOf(ex))) {
+        this.replyTargets.delete(queue);
+        this.log.info(`Dropped a reply to ${replyTo}: the caller no longer exists`);   // nobody is waiting; as on RabbitMQ, not an error
+        return;
+      }
+      throw this.translate(queue, ex, "SQS", "queue");
+    }
+  }
+
+  /** Deletes this application's reply queues that nothing has touched for 15 minutes: the leftovers of crashed processes. Best effort, never a startup failure. */
+  private async sweepAbandonedReplyQueues(ownQueue: string): Promise<void> {
+    const sqs = this.sqs!, prefix = replyQueuePrefixFor(this.o.namePrefix, this.applicationName);
+    try {
+      let token: string | undefined;
+      do {
+        const page = await sqs.send(new ListQueuesCommand({ QueueNamePrefix: prefix, MaxResults: 100, NextToken: token }));
+        for (const url of page.QueueUrls ?? []) {
+          const name = url.slice(url.lastIndexOf("/") + 1);
+          if (name === ownQueue || name.length !== prefix.length + 32) continue;
+          try {
+            const attributes = (await sqs.send(new GetQueueAttributesCommand({ QueueUrl: url, AttributeNames: ["LastModifiedTimestamp"] }))).Attributes ?? {};
+            const modified = Number(attributes.LastModifiedTimestamp);
+            if (!Number.isFinite(modified) || Date.now() - modified * 1000 < REPLY_QUEUE_MAX_IDLE_MS) continue;   // unknown age: never delete
+            await sqs.send(new DeleteQueueCommand({ QueueUrl: url }));
+            this.log.info(`Deleted the abandoned reply queue ${name}`);
+          } catch (ex) {
+            this.log.info(`Could not clean up reply queue ${name}: ${(ex as Error).message}`);
+          }
+        }
+        token = page.NextToken;
+      } while (token);
+    } catch (ex) {
+      this.log.warn(`Could not list this application's reply queues to remove abandoned ones (sqs:ListQueues, sqs:GetQueueAttributes, sqs:DeleteQueue on '${prefix}*'); they expire on their own only if deleted by hand: ${(ex as Error).message}`);
+    }
+  }
+
+  private async cancelReplyTasks(): Promise<void> {
+    this.replyAbort.abort();
+    clearInterval(this.replyTimer);
+    this.replyTimer = undefined;
+    await this.replyLoop?.catch(() => {});
+    this.replyLoop = undefined;
+    this.pendingReplies.clear();
+  }
+
+  /** At a graceful stop: stop reading and delete this process's reply queue. */
+  private async stopReplies(): Promise<void> {
+    await this.cancelReplyTasks();
+    const url = this.replyUrl;
+    this.replyUrl = undefined;
+    if (url && this.sqs) {
+      try {
+        await this.sqs.send(new DeleteQueueCommand({ QueueUrl: url }));
+        this.log.info(`Reply queue ${this.replyQueue} deleted`);
+      } catch (ex) {
+        this.log.info(`Could not delete the reply queue ${this.replyQueue}; the next start of this application removes it: ${(ex as Error).message}`);
+      }
+    }
+    this.replyAddr = undefined;
   }
 
   // -- consuming ------------------------------------------------------------------------------------------
