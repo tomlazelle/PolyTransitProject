@@ -8,7 +8,7 @@ PolyTransit has three broker adapters. RabbitMQ is built into every SDK. Azure S
 
 - **Same application code:** for events and commands, switching broker changes how `Messaging` is built, not how you publish or consume.
 - **Three adapters:** RabbitMQ is built into every SDK; Azure Service Bus and AWS SNS/SQS are optional packages, so a RabbitMQ-only service pulls in no cloud SDK.
-- **RabbitMQ does the most:** all three carry events and commands; request and response also works on Azure and AWS in .NET, Python and TypeScript, while registry notifications and `polytransit-admin` are RabbitMQ only.
+- **RabbitMQ does the most:** all three carry events and commands; request and response also works on Azure and AWS in all four SDKs, and scheduling reaches all three through the [scheduling gateway](/guide/scheduling), while registry notifications and `polytransit-admin` are RabbitMQ only.
 - **Fail loudly, never emulate:** a missing capability raises an unsupported-capability error; a command is never published as an event.
 - **One provisioning model:** `CreateIfMissing` or `VerifyExisting` on the Azure and AWS adapters, defaulting to `VerifyExisting`; RabbitMQ always declares its topology.
 - **Five publish outcomes:** accepted, not sent, rejected, unroutable and unknown are the same everywhere, except that unroutable is only reported where the broker can tell (RabbitMQ).
@@ -19,7 +19,8 @@ PolyTransit has three broker adapters. RabbitMQ is built into every SDK. Azure S
 | --- | --- | --- | --- |
 | Events (publish and subscribe) | yes | yes | yes |
 | Commands (one queue per endpoint and contract) | yes | yes | yes |
-| Request and response | yes | .NET, Python, TypeScript | .NET, Python, TypeScript |
+| Request and response | yes | all four SDKs | all four SDKs |
+| Scheduling (a message delivered later) | yes, through the gateway | yes, through the gateway | yes, through the gateway |
 | Registry change notifications | yes | no | no |
 | Delayed retry (retry delays) | yes, in broker wait queues | yes, scheduled copies | yes, delivery delay, at most 15 minutes |
 | Report a publish nobody received (`FailOnUnroutable`) | yes, opt-in | no | no |

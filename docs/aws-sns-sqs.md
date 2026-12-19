@@ -2,7 +2,7 @@
 
 Events over **SNS topics** fanned out to **SQS Standard queues**, with the same publish, consume and settlement behaviour as the other transports ([transports](transports.md), ADR 017).
 The Python and TypeScript SDKs each have an events and commands adapter, with the same names and wire format: [AWS SNS/SQS (Python)](aws-sns-sqs-python.md), [AWS SNS/SQS (TypeScript)](aws-sns-sqs-typescript.md). The Go SDK has an events, commands and reliability adapter in its own module: [AWS SNS/SQS (Go)](aws-sns-sqs-go.md).
-Package: `PolyTransit.AwsSnsSqs` (a separate package; applications using other transports pull in no AWS SDK). **Standard** topics and queues: events, point-to-point commands and (.NET, Python and TypeScript) request/response. FIFO and native scheduling are not supported and fail at startup or at the call.
+Package: `PolyTransit.AwsSnsSqs` (a separate package; applications using other transports pull in no AWS SDK). **Standard** topics and queues: events, point-to-point commands and request/response (all four SDKs). FIFO and native scheduling are not supported and fail at startup or at the call.
 
 ```csharp
 builder.Services.AddMessaging(o =>
@@ -210,7 +210,7 @@ while (true)
 
 ## Limitations
 
-* Standard topics and queues only: no FIFO, no ordering guarantee, no deduplication by SQS. Native delay and scheduling are not supported.
+* Standard topics and queues only: no FIFO, no ordering guarantee, no deduplication by SQS. Native delay and scheduling are not supported; scheduled messages go through the scheduling gateway (`Gateway__Transport=awssnssqs`, [scheduling-gateway.md](scheduling-gateway.md)).
 * At-least-once: a crash between sending a retry or parking copy and deleting the original delivers the message twice, with the same message id.
 * The retry delay is whole seconds up to 15 minutes. A message larger than 256 KB (body plus attributes) is rejected by AWS.
 * Parking is explicit (a queue); replay is an operator script or SQS's DLQ redrive, not a PolyTransit service.

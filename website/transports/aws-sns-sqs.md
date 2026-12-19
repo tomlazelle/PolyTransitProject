@@ -9,7 +9,7 @@ You can run events and commands over AWS SNS topics and SQS Standard queues from
 - **Same wire everywhere:** the same names and the single `polytransit-headers` attribute in .NET, Python, TypeScript and Go.
 - **Built-in parking queue:** failed messages land in a `__dlq` queue with a `polytransit-parked-reason` attribute.
 - **Long handlers are covered:** the transport extends the SQS visibility timeout while a handler runs, up to a maximum you set.
-- **Honest limits:** no request and response, registry notifications, native scheduling or FIFO, and delivery is at-least-once.
+- **Honest limits:** no registry notifications, broker-native scheduling or FIFO (scheduled messages go through the [scheduling gateway](/guide/scheduling), which can dispatch to AWS SNS/SQS), and delivery is at-least-once.
 
 ## Install
 
@@ -168,7 +168,7 @@ See [Commands](/guide/commands) for the API.
 ## Limits
 
 ::: warning Support
-Request and response, registry notifications, native scheduling and FIFO topics and queues are not supported in any SDK; they fail with an unsupported-capability error. A topic with no subscription accepts and drops a message (no unroutable detection). The `polytransit-admin` tool reads RabbitMQ only; in all four SDKs the `AwsFailedMessageAdmin` library (in Go `FailedMessageAdmin`) inspects, counts and replays parked messages (`docs/feature-matrix.json`).
+Request and response work in all four SDKs through a short-lived reply queue per process. Registry notifications, native scheduling and FIFO topics and queues are not supported in any SDK and fail with an unsupported-capability error; to schedule, use the [scheduling gateway](/guide/scheduling) with `Gateway__Transport=awssnssqs`. A topic with no subscription accepts and drops a message (no unroutable detection). The `polytransit-admin` tool reads RabbitMQ only; in all four SDKs the `AwsFailedMessageAdmin` library (in Go `FailedMessageAdmin`) inspects, counts and replays parked messages (`docs/feature-matrix.json`).
 :::
 
 - Delivery is at-least-once, and SQS Standard can occasionally deliver a message twice. Use the [inbox](/guide/idempotency).
