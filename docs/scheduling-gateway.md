@@ -10,7 +10,7 @@ One stateless container or process per replica; it needs the broker, the registr
 
 ```
 Gateway__Backend=quartz                      # postgres | hangfire | quartz  (required, no default)
-Gateway__Transport=rabbitmq                  # rabbitmq | azureservicebus  (required, no default; awssnssqs follows with #311)
+Gateway__Transport=rabbitmq                  # rabbitmq | azureservicebus | awssnssqs  (required, no default)
 Gateway__ConnectionString=Host=...           # the PostgreSQL database the engine uses
 Gateway__Contracts__0=orders.order-submitted:1.0
 Gateway__Contracts__1=orders.order-cancelled:1.0
@@ -40,6 +40,7 @@ Messaging__RabbitMq__Host=...
 | `Gateway__Transport` | Settings (`Messaging__...`) | Needs |
 | --- | --- | --- |
 | `rabbitmq` | `RabbitMq__Host`, `Port`, `UserName`, `Password`, ... | publish rights on the contract exchanges |
+| `awssnssqs` | `AwsSnsSqs__Region`, `ServiceUrl` (LocalStack), `NamePrefix`, `ProvisioningMode`; credentials from the default AWS chain (role, environment) | `sns:Publish` on the topic `pt-<escaped contract>` of each served event contract and `sqs:SendMessage` plus `sqs:GetQueueUrl` on the command queue `pt-<endpoint>__<contract>__cmd` of each command endpoint; with `VerifyExisting` (default) nothing is created |
 | `azureservicebus` | `AzureServiceBus__ConnectionString` (or `FullyQualifiedNamespace` with a managed identity), `ProvisioningMode`, `UseManagementApi` | **Send** on the topic of each served event contract (topic = contract name) and on the command queue `<endpoint>/<contract>._command` of each command endpoint; with `VerifyExisting` (default) nothing is created and no Manage right is needed |
 
 * **Events** are published to the contract's topic with the same wire as any .NET service (broker message id = the schedule's `messageId`, headers as application properties), so a
@@ -51,7 +52,7 @@ Messaging__RabbitMq__Host=...
 * **Clients check too.** `GET /v1/capabilities` reports `transport`. A client given `expected_transport` / `expectedTransport` / `ExpectedTransport` (the transport of the adapter
   the application uses) refuses to start against a gateway for another broker (`SchedulerTransportMismatchError` / `ErrSchedulerTransportMismatch`); an older gateway that reports
   none is accepted.
-* **Tested** against the Service Bus emulator for the native, Hangfire and Quartz engines. No real-namespace run of the gateway exists yet (issue #295).
+* **Tested** against the Service Bus emulator and LocalStack for the native, Hangfire and Quartz engines. No real-namespace or real-account run of the gateway exists yet (issue #295).
 
 ### Try it on Azure Service Bus (emulator)
 
@@ -68,6 +69,22 @@ Gateway__Backend=postgres Gateway__Transport=azureservicebus Gateway__Connection
 The emulator entities (`orders.order-submitted` and `orders.order-cancelled` topics with a `gwapp1` subscription, and the command queue `gwapp1/orders.order-cancelled._command`) come from
 `conformance/servicebus/gateway-emulator-config.json`. The client checks that run against it are `python/tests/test_scheduling_azure_live.py`,
 `typescript/test/scheduling-azure-live.test.ts` and `go/azureservicebus/scheduling_live_test.go`.
+
+### Try it on AWS SNS/SQS (LocalStack)
+
+```
+docker run -d --name localstack -p 4566:4566 -e SERVICES=sns,sqs,sts localstack/localstack:4.4
+docker compose up -d postgres contract-registry --wait
+AWS_ACCESS_KEY_ID=test AWS_SECRET_ACCESS_KEY=test Gateway__Backend=postgres Gateway__Transport=awssnssqs \
+  Gateway__ConnectionString="Host=localhost;Username=polytransit;Password=polytransit;Database=polytransit" \
+  Gateway__Contracts__0=orders.order-cancelled:1.0 Gateway__Dispatch=true Auth__Mode=Disabled ASPNETCORE_ENVIRONMENT=Development ASPNETCORE_URLS=http://localhost:5052 \
+  Messaging__ApplicationName=scheduling-gateway Messaging__ContractRegistry__BaseUrl=http://localhost:5050 \
+  Messaging__AwsSnsSqs__ServiceUrl=http://localhost:4566 Messaging__AwsSnsSqs__Region=us-east-1 Messaging__AwsSnsSqs__ProvisioningMode=VerifyExisting \
+  dotnet run --project dotnet/src/PolyTransit.SchedulingGateway -c Release
+```
+
+With `VerifyExisting` the gateway creates nothing: the topic `pt-orders_porder-cancelled` and the queues that consume from it exist already (infrastructure code, or the client checks
+`python/tests/test_scheduling_aws_live.py`, `typescript/test/scheduling-aws-live.test.ts` and `go/awssnssqs/scheduling_live_test.go`, which create them).
 
 ## Identities
 

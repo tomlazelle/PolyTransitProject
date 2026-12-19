@@ -8,7 +8,7 @@ After this page you can deliver an event or command later, at a UTC instant, and
 - **Frozen at schedule time:** the payload is validated and the envelope fixed when you schedule.
 - **Safe retries:** an idempotency key returns the original schedule instead of creating a second one.
 - **Clear promises:** never early, possibly late, at-least-once, and never approximated by an engine that lacks a feature.
-- **Gap:** .NET schedules in process with a native PostgreSQL, Hangfire or Quartz engine; Python, TypeScript and Go go through an HTTP gateway that dispatches to RabbitMQ or Azure Service Bus (AWS SNS/SQS follows).
+- **Gap:** .NET schedules in process with a native PostgreSQL, Hangfire or Quartz engine; Python, TypeScript and Go go through an HTTP gateway that dispatches to RabbitMQ, Azure Service Bus or AWS SNS/SQS.
 
 ## Schedule an event
 
@@ -186,7 +186,7 @@ The gateway is configured with, for example:
 
 ```ini
 Gateway__Backend=quartz                      # postgres | hangfire | quartz (required)
-Gateway__Transport=rabbitmq                  # rabbitmq | azureservicebus (required): the one broker this gateway publishes to
+Gateway__Transport=rabbitmq                  # rabbitmq | azureservicebus | awssnssqs (required): the one broker this gateway publishes to
 Gateway__ConnectionString=Host=...           # the engine's PostgreSQL database
 Gateway__Contracts__0=orders.order-cancelled:1.0
 Auth__Mode=Jwt
@@ -205,7 +205,7 @@ Messaging__RabbitMq__Host=...
 To try it locally: `docker compose --profile gateway up -d --build --wait` (default backend Quartz; `POLYTRANSIT_GATEWAY_BACKEND=postgres|hangfire`). It listens on `localhost:5052` with authentication disabled, for development only. Runnable clients are in `python/examples/scheduling_gateway.py`, `typescript/examples/scheduling-gateway.mjs` and `go/examples/scheduling_gateway`.
 
 ::: warning Support
-Per `docs/feature-matrix.json`: **.NET** schedules natively on RabbitMQ, Azure Service Bus and AWS SNS/SQS. **Python, TypeScript and Go** schedule only through the gateway, and the shipped gateway dispatches to RabbitMQ or Azure Service Bus (one per deployment), so scheduling through it is **gateway** on those two and still **unsupported** on AWS SNS/SQS, until the gateway can dispatch there. The Azure result is tested against the Service Bus emulator, with no real-namespace run yet. The scheduling engines use a provider and worker, not broker-native delayed delivery. A scheduling gateway also does not join your business transaction; it is not a substitute for the [outbox](/guide/outbox).
+Per `docs/feature-matrix.json`: **.NET** schedules natively on RabbitMQ, Azure Service Bus and AWS SNS/SQS. **Python, TypeScript and Go** schedule only through the gateway, and the shipped gateway dispatches to RabbitMQ, Azure Service Bus or AWS SNS/SQS (one per deployment), so scheduling through it is **gateway** on all three. The cloud results are tested against the Service Bus emulator and LocalStack, with no real-cloud run yet. The scheduling engines use a provider and worker, not broker-native delayed delivery. A scheduling gateway also does not join your business transaction; it is not a substitute for the [outbox](/guide/outbox).
 :::
 
 ## Large messages
