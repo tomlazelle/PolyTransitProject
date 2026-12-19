@@ -1,7 +1,7 @@
 # Azure Service Bus transport
 
 Events over Azure Service Bus topics and subscriptions and point-to-point commands over queues, with the same publish, consume and settlement behaviour as the other transports ([transports](transports.md), ADR 016).
-Package: `PolyTransit.AzureServiceBus` (a separate package; RabbitMQ-only applications pull in no Azure SDK). The Go SDK has an events and commands adapter in its own module ([Azure Service Bus (Go)](azure-service-bus-go.md)), the TypeScript SDK has an events and commands adapter ([Azure Service Bus (TypeScript)](azure-service-bus-typescript.md)), and the Python SDK has an events and commands adapter with the same entity names and wire format: [Azure Service Bus (Python)](azure-service-bus-python.md). The .NET adapter carries events and commands; request/response and native scheduling are not supported and fail at startup.
+Package: `PolyTransit.AzureServiceBus` (a separate package; RabbitMQ-only applications pull in no Azure SDK). The Go SDK has an events and commands adapter in its own module ([Azure Service Bus (Go)](azure-service-bus-go.md)), the TypeScript SDK has an events and commands adapter ([Azure Service Bus (TypeScript)](azure-service-bus-typescript.md)), and the Python SDK has an events and commands adapter with the same entity names and wire format: [Azure Service Bus (Python)](azure-service-bus-python.md). The .NET adapter carries events, commands and request/response; native scheduling is not supported and fails at startup.
 
 ```csharp
 builder.Services.AddMessaging(o =>
@@ -42,7 +42,19 @@ Settings can also come from the `AzureServiceBus` configuration section (`Connec
 * **Competition.** Workers of one endpoint share the queue, so each command goes to exactly one of them. Command queues carry no application filter or target rule.
 * **Settlement.** The same as events: `Ack` completes; `Retry` and `Defer` schedule a copy back onto the queue and complete the original; `Fault` and `Invalid` dead-letter with reason `fault` / `invalid` (read them from the queue's dead-letter queue); a handler cancelled at shutdown abandons the message for another worker. At-least-once: a crash between scheduling a copy and completing can deliver twice with the same message id.
 * **Provisioned queue settings.** Lock duration 30-60 s, max delivery count 10, dead-lettering on message expiry as you prefer; sessions and duplicate detection are not used. No `UnroutableDetection` capability is declared: it describes publishes to something with no receivers, and a command to a missing queue is always reported.
-* Request/response stays unsupported until it is implemented. The proposed mapping ([design](request-response-cloud-design.md), awaiting approval) adds the session-enabled reply queue `<application>._reply` (session = the process's 32-hex id); nothing of it exists yet.
+* Request/response is supported in .NET (python, TypeScript and Go: not yet), see [Request/response](#requestresponse) below.
+
+## Request/response
+
+The .NET adapter implements `IRequestTransport` as designed in [request-response-cloud-design.md](request-response-cloud-design.md). A request is a command to `<endpoint>/<contract>._command` with the request timeout as the message's time to live. Replies go through **one session-enabled queue per application**, `<application>._reply`, and **one session per process**: the reply address stays the protocol string `<application>._reply.<32 hex>` and the hex part is the session id. Only the process that owns the session receives the reply, so several instances of the same application never see each other's replies.
+
+* **Who creates the queue.** The *requesting* application, when it starts: `CreateIfMissing` creates it (`RequiresSession = true`, time to live 1 hour, max delivery count 1, no dead-lettering on expiry; needs Manage), `VerifyExisting` fails startup naming the queue if it is missing or does not require sessions (Listen). A *responder* needs only **Send** on the requester's reply queue and never creates it; a reply to a queue that does not exist is a failed reply (logged), never a created queue.
+* **Reply address safety.** A responder replies only to an address matching `<application>._reply.<32 lower-case hex>`; the queue and session are derived from the validated address, so a hostile `x-reply-to` cannot name any other entity.
+* **Durable replies.** Service Bus has no transient messages: a reply is durable until its time to live: one minute (a live caller receives it in milliseconds), or the time left until `x-expires-at` when a response carries that header (1 second to 1 hour). A reply to a caller that is gone cannot be detected at send time: it expires unread (dead-lettering on expiry is off). The reply queue's max delivery count is 1, so a reply abandoned by the receiver (a lost session lock, a cancelled callback at shutdown) goes to the queue's dead-letter queue: nothing reads it, and it counts as a lost reply, i.e. a timeout.
+* **Requests keep their deadline.** A request is sent with the request timeout as its time to live, and a retry copy of it lives only for what is left. Keep dead-lettering on expiry off on command queues that serve requests: otherwise an expired request lands in the dead-letter queue, where the failed-message replay would run it for a caller that is long gone.
+* **A reply that cannot be sent.** A reply to an application whose `<application>._reply` queue does not exist is dropped and logged (nobody is waiting, and the queue is never created); any other failure (authorization, unavailable broker) is an error of the handler delivery, which is retried like any other.
+* **Unmatched or late replies** are dropped by `Messaging` (no pending request), exactly as on RabbitMQ.
+* **Emulator.** The emulator supports session queues; its entities come from the configuration file (`RequiresSession: true` on `<application>._reply`). Tests: `AzureRequestResponseTests` (the whole stack) and the shared transport conformance scenarios, which RabbitMQ also passes.
 
 ## Provisioning and permissions
 
@@ -166,7 +178,7 @@ An application that consumes and retries needs **both** Sender and Receiver on i
 
 ## Limitations
 
-* No request/response, native scheduling, sessions, partitioned or duplicate-detection features.
+* No native scheduling, partitioned or duplicate-detection features; sessions are used only by the request/response reply queue.
 * A topic with no subscription accepts and drops a message (no unroutable detection).
 * Retry copies get a fresh broker message id (the PolyTransit id stays in the `x-message-id` property), so a pre-provisioned topic with duplicate detection on does not drop them; the original publish uses the PolyTransit id as the broker id, so a publisher retry after an unknown outcome is de-duplicated by such a topic.
 * Subscription names are limited to 50 characters, so `ApplicationName` must be too.

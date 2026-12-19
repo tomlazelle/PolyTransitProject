@@ -23,7 +23,7 @@ Be careful how you read it. Each cell describes the shipped SDK path for that tr
 | Commands | Azure Service Bus | native | native | native | native |
 | Commands | AWS SNS/SQS | native | native | native | native |
 | Request and response | RabbitMQ | native | native | native | native |
-| Request and response | Azure Service Bus | none | none | none | none |
+| Request and response | Azure Service Bus | native | none | none | none |
 | Request and response | AWS SNS/SQS | none | none | none | none |
 
 ## Contracts

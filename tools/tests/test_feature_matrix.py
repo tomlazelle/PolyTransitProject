@@ -121,8 +121,8 @@ class FeatureMatrixTests(unittest.TestCase):
     def test_cloud_execution_cannot_verify_an_unsupported_feature(self):
         self.data['rows'][1]['real_cloud'] = {'status':'passed','runs':[
             {'url':'https://github.com/example/project/actions/runs/123',
-             'date':'2026-12-13','commit':'a'*40,'features':['replies'],'cleanup':'swept'} ]}
-        self.assertError('cloud run cannot verify replies')
+             'date':'2026-12-13','commit':'a'*40,'features':['notifications'],'cleanup':'swept'} ]}
+        self.assertError('cloud run cannot verify notifications')
 
     def cloud_run(self, **override):
         base = {'url': 'https://github.com/example/project/actions/runs/123', 'date': '2026-12-13', 'commit': 'a' * 40, 'features': ['pubsub'], 'cleanup': 'swept'}

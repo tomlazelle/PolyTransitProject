@@ -15,8 +15,9 @@ namespace PolyTransit.IntegrationTests;
 /// </summary>
 public sealed class ServiceBusEmulatorFixture : IAsyncLifetime
 {
-    public const int Topics = 38;   // event topics; with the command topics and queues below the emulator's limit of 50 entities is reached
+    public const int Topics = 34;   // event topics; with the command topics and the command and reply queues below the emulator's limit of 50 entities is reached
     public const int CommandContracts = 6;   // topics conf.cmd0..5, each with the command queue of Apps[0]
+    public const int ReplyQueues = 3;   // the session-enabled reply queues of the first applications allocated (<app>._reply)
     public static readonly string[] Apps = ["azapp1", "azapp2", "azapp3", "azapp4", "azapp5", "azapp6", "azapp7", "azapp8"];
 
     private ServiceBusContainer? _container;
@@ -52,7 +53,17 @@ public sealed class ServiceBusEmulatorFixture : IAsyncLifetime
             Name = AzureServiceBusNames.CommandQueueFor(Apps[0], $"conf.cmd{i}"),
             Properties = new { DeadLetteringOnMessageExpiration = false, DefaultMessageTimeToLive = "PT1H", LockDuration = "PT5S", MaxDeliveryCount = 10, RequiresSession = false },
         }).ToArray();
-        return System.Text.Json.JsonSerializer.Serialize(new { UserConfig = new { Namespaces = new[] { new { Name = "sbemulatorns", Queues = queues, Topics = topics } }, Logging = new { Type = "File" } } });
+        queues = queues.Append(new
+        {
+            Name = AzureServiceBusNames.CommandQueueFor(Apps[0], "tests.double-request"),   // the request/response end-to-end tests (AzureRequestResponseTests)
+            Properties = new { DeadLetteringOnMessageExpiration = false, DefaultMessageTimeToLive = "PT1H", LockDuration = "PT5S", MaxDeliveryCount = 10, RequiresSession = false },
+        }).ToArray();
+        var replies = Apps.Take(ReplyQueues).Select(app => new
+        {
+            Name = AzureServiceBusNames.ReplyQueueFor(app),
+            Properties = new { DeadLetteringOnMessageExpiration = false, DefaultMessageTimeToLive = "PT1H", LockDuration = "PT5S", MaxDeliveryCount = 1, RequiresSession = true },
+        }).ToArray();
+        return System.Text.Json.JsonSerializer.Serialize(new { UserConfig = new { Namespaces = new[] { new { Name = "sbemulatorns", Queues = queues.Select(q => (object)q).Concat(replies).ToArray(), Topics = topics } }, Logging = new { Type = "File" } } });
     }
 
     public async Task InitializeAsync()
@@ -88,7 +99,7 @@ public sealed class AzureServiceBusTransportConformanceTests(ServiceBusEmulatorF
         public string ExpectedProvider => "azure-service-bus";
 
         public TransportCapabilities ExpectedCapabilities =>
-            TransportCapabilities.Events | TransportCapabilities.Consuming | TransportCapabilities.Commands | TransportCapabilities.EventRouteProvisioning
+            TransportCapabilities.Events | TransportCapabilities.Consuming | TransportCapabilities.Commands | TransportCapabilities.RequestReply | TransportCapabilities.EventRouteProvisioning
             | TransportCapabilities.CreatesResources | TransportCapabilities.PreprovisionedResources | TransportCapabilities.FailedMessageInspect | TransportCapabilities.FailedMessageCount | TransportCapabilities.FailedMessageReplay;
 
         public TimeSpan? HoldWindowToOutlast => TimeSpan.FromSeconds(13);   // the emulator entities lock a delivery for 5 seconds
