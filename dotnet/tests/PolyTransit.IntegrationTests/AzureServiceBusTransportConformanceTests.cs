@@ -15,9 +15,9 @@ namespace PolyTransit.IntegrationTests;
 /// </summary>
 public sealed class ServiceBusEmulatorFixture : IAsyncLifetime
 {
-    public const int Topics = 34;   // event topics; with the command topics and the command and reply queues below the emulator's limit of 50 entities is reached
-    public const int CommandContracts = 6;   // topics conf.cmd0..5, each with the command queue of Apps[0]
-    public const int ReplyQueues = 3;   // the session-enabled reply queues of the first applications allocated (<app>._reply)
+    public const int Topics = 31;   // event topics; with the command topics and the command and reply queues below the emulator's limit of 50 entities is reached
+    public const int CommandContracts = 8;   // topics conf.cmd0..7, each with the command queue of Apps[0]
+    public const int ReplyQueues = 2;   // the session-enabled reply queues of the first two applications allocated (<app>._reply)
     public static readonly string[] Apps = ["azapp1", "azapp2", "azapp3", "azapp4", "azapp5", "azapp6", "azapp7", "azapp8"];
 
     private ServiceBusContainer? _container;

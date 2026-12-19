@@ -59,6 +59,27 @@ public static partial class AwsSnsSqsNames
         return name;
     }
 
+    /// <summary>Separates the application from the instance id in a reply queue name: <c>&lt;prefix&gt;&lt;application&gt;__reply__&lt;32 hex&gt;</c>. It holds two <c>__</c> and ends in hex, so it is none of the other queue kinds.</summary>
+    public const string ReplyInfix = "__reply__";
+
+    /// <summary>The name every reply queue of <paramref name="applicationName"/> starts with (what the janitor lists).</summary>
+    public static string ReplyQueuePrefixFor(string prefix, string applicationName) => prefix + Escape(applicationName) + ReplyInfix;
+
+    /// <summary>
+    /// The queue and nothing else a validated reply address names: the protocol string <c>&lt;application&gt;._reply.&lt;32 hex&gt;</c> maps to <c>&lt;prefix&gt;&lt;application&gt;__reply__&lt;hex&gt;</c>,
+    /// so a hostile <c>x-reply-to</c> can name only a reply queue.
+    /// </summary>
+    public static string ReplyQueueFor(string prefix, string replyAddress)
+    {
+        if (!PolyTransit.Publishing.ReplyAddresses.IsValid(replyAddress))
+            throw new ArgumentException($"'{replyAddress}' is not a valid reply address.", nameof(replyAddress));
+        var split = replyAddress.Length - 33;   // '.' + 32 hex
+        var application = replyAddress[..(split - "._reply".Length)];
+        var name = ReplyQueuePrefixFor(prefix, application) + replyAddress[(split + 1)..];
+        Check(name, MaxQueueLength, application, "an SQS reply queue");
+        return name;
+    }
+
     public static string ParkingQueueFor(string queueName) => queueName + ParkingSuffix;
 
     /// <summary>The dead-letter queue of the subscription of <paramref name="queueName"/> (an event queue) to its topic.</summary>

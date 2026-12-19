@@ -18,7 +18,7 @@ Source and test links show implementation and coverage, **not execution results*
 | --- | --- | --- | --- |
 | pubsub | native ([net-rabbitmq](#evidence-net-rabbitmq)) | native ([net-azure-service-bus](#evidence-net-azure-service-bus)) · **live 2026-12-16** | native ([net-aws-sns-sqs](#evidence-net-aws-sns-sqs)) · **live 2026-12-16** |
 | commands | native ([net-rabbitmq](#evidence-net-rabbitmq)) | native ([net-azure-service-bus](#evidence-net-azure-service-bus)) · **live 2026-12-16** | native ([net-aws-sns-sqs](#evidence-net-aws-sns-sqs)) · **live 2026-12-16** |
-| replies | native ([net-replies](#evidence-net-replies)) | native ([net-azure-replies](#evidence-net-azure-replies)) | unsupported ([net-cloud-limits](#evidence-net-cloud-limits)) |
+| replies | native ([net-replies](#evidence-net-replies)) | native ([net-azure-replies](#evidence-net-azure-replies)) | native ([net-aws-replies](#evidence-net-aws-replies)) |
 | validation | native ([net-validation](#evidence-net-validation)) | native ([net-validation](#evidence-net-validation)) | native ([net-validation](#evidence-net-validation)) |
 | inbox | native ([net-inbox](#evidence-net-inbox)) | native ([net-inbox](#evidence-net-inbox)) · **live 2026-12-16** | native ([net-inbox](#evidence-net-inbox)) · **live 2026-12-16** |
 | outbox | native ([net-outbox](#evidence-net-outbox)) | native ([net-outbox](#evidence-net-outbox)) · **live 2026-12-16** | native ([net-outbox](#evidence-net-outbox)) · **live 2026-12-16** |
@@ -144,7 +144,7 @@ Tests: No shipped implementation to test.
 
 ### Evidence net-cloud-limits
 
-The AWS SNS/SQS adapters do not implement request/reply, and the cloud adapters implement no registry notification listeners (Azure Service Bus request/reply in .NET: net-azure-replies). Failed-message inspection, counting and replay on the clouds are a library API (net-cloud-admin), not a CLI.
+Request/reply on the clouds is .NET only (net-azure-replies, net-aws-replies). The cloud adapters implement no registry notification listeners. Failed-message inspection, counting and replay on the clouds are a library API (net-cloud-admin), not a CLI.
 
 Sources: [docs/transports.md](../docs/transports.md), [docs/failed-messages.md](../docs/failed-messages.md).
 
@@ -200,7 +200,7 @@ Tests: [dotnet/tests/PolyTransit.IntegrationTests/AwsSnsSqsTransportConformanceT
 
 ### Evidence net-replies
 
-Request/reply is supported on RabbitMQ and, for .NET, on Azure Service Bus (net-azure-replies); AWS SNS/SQS does not implement it yet.
+Request/reply is supported on RabbitMQ and, for .NET, on Azure Service Bus (net-azure-replies) and AWS SNS/SQS (net-aws-replies).
 
 Sources: [dotnet/src/PolyTransit.Client/Publishing/RequestSender.cs](../dotnet/src/PolyTransit.Client/Publishing/RequestSender.cs).
 
@@ -613,6 +613,14 @@ Request/reply on Azure Service Bus: one session-enabled queue <application>._rep
 Sources: [dotnet/src/PolyTransit.AzureServiceBus/AzureServiceBusTransport.cs](../dotnet/src/PolyTransit.AzureServiceBus/AzureServiceBusTransport.cs), [docs/request-response-cloud-design.md](../docs/request-response-cloud-design.md), [docs/azure-service-bus.md](../docs/azure-service-bus.md).
 
 Tests: [dotnet/tests/PolyTransit.IntegrationTests/AzureRequestResponseTests.cs](../dotnet/tests/PolyTransit.IntegrationTests/AzureRequestResponseTests.cs), [dotnet/tests/PolyTransit.IntegrationTests/AzureServiceBusTransportConformanceTests.cs](../dotnet/tests/PolyTransit.IntegrationTests/AzureServiceBusTransportConformanceTests.cs), [dotnet/tests/PolyTransit.Transport.Conformance/TransportConformanceTests.cs](../dotnet/tests/PolyTransit.Transport.Conformance/TransportConformanceTests.cs).
+
+### Evidence net-aws-replies
+
+Request/reply on AWS SNS/SQS: one short-lived reply queue per process, created by the first request, read only while a request is pending, deleted at a graceful stop, abandoned ones swept at the next start. Shared conformance scenarios and end-to-end tests run against LocalStack; no real-account run yet.
+
+Sources: [dotnet/src/PolyTransit.AwsSnsSqs/AwsSnsSqsTransport.Replies.cs](../dotnet/src/PolyTransit.AwsSnsSqs/AwsSnsSqsTransport.Replies.cs), [docs/request-response-cloud-design.md](../docs/request-response-cloud-design.md), [docs/aws-sns-sqs.md](../docs/aws-sns-sqs.md).
+
+Tests: [dotnet/tests/PolyTransit.IntegrationTests/AwsRequestResponseTests.cs](../dotnet/tests/PolyTransit.IntegrationTests/AwsRequestResponseTests.cs), [dotnet/tests/PolyTransit.IntegrationTests/AwsSnsSqsTransportConformanceTests.cs](../dotnet/tests/PolyTransit.IntegrationTests/AwsSnsSqsTransportConformanceTests.cs), [dotnet/tests/PolyTransit.Transport.Conformance/TransportConformanceTests.cs](../dotnet/tests/PolyTransit.Transport.Conformance/TransportConformanceTests.cs).
 
 ## Maintenance gate
 

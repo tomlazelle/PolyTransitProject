@@ -18,7 +18,7 @@
       "tests": [
         "dotnet/tests/PolyTransit.Client.Tests/TransportCapabilityTests.cs"
       ],
-      "note": "The AWS SNS/SQS adapters do not implement request/reply, and the cloud adapters implement no registry notification listeners (Azure Service Bus request/reply in .NET: net-azure-replies). Failed-message inspection, counting and replay on the clouds are a library API (net-cloud-admin), not a CLI."
+      "note": "Request/reply on the clouds is .NET only (net-azure-replies, net-aws-replies). The cloud adapters implement no registry notification listeners. Failed-message inspection, counting and replay on the clouds are a library API (net-cloud-admin), not a CLI."
     },
     "python-outbox": {
       "sources": [
@@ -99,7 +99,7 @@
       "tests": [
         "dotnet/tests/PolyTransit.Client.Tests/RequestTests.cs"
       ],
-      "note": "Request/reply is supported on RabbitMQ and, for .NET, on Azure Service Bus (net-azure-replies); AWS SNS/SQS does not implement it yet."
+      "note": "Request/reply is supported on RabbitMQ and, for .NET, on Azure Service Bus (net-azure-replies) and AWS SNS/SQS (net-aws-replies)."
     },
     "net-validation": {
       "sources": [
@@ -617,6 +617,19 @@
         "dotnet/tests/PolyTransit.Transport.Conformance/TransportConformanceTests.cs"
       ],
       "note": "Request/reply on Azure Service Bus: one session-enabled queue <application>._reply, one session per process. The shared transport conformance scenarios and the end-to-end tests run against the Service Bus emulator; no real-namespace run yet."
+    },
+    "net-aws-replies": {
+      "sources": [
+        "dotnet/src/PolyTransit.AwsSnsSqs/AwsSnsSqsTransport.Replies.cs",
+        "docs/request-response-cloud-design.md",
+        "docs/aws-sns-sqs.md"
+      ],
+      "tests": [
+        "dotnet/tests/PolyTransit.IntegrationTests/AwsRequestResponseTests.cs",
+        "dotnet/tests/PolyTransit.IntegrationTests/AwsSnsSqsTransportConformanceTests.cs",
+        "dotnet/tests/PolyTransit.Transport.Conformance/TransportConformanceTests.cs"
+      ],
+      "note": "Request/reply on AWS SNS/SQS: one short-lived reply queue per process, created by the first request, read only while a request is pending, deleted at a graceful stop, abandoned ones swept at the next start. Shared conformance scenarios and end-to-end tests run against LocalStack; no real-account run yet."
     }
   },
   "rows": [
@@ -859,9 +872,9 @@
           ]
         },
         "replies": {
-          "implementation": "unsupported",
+          "implementation": "native",
           "evidence": [
-            "net-cloud-limits"
+            "net-aws-replies"
           ]
         },
         "validation": {

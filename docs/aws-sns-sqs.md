@@ -2,7 +2,7 @@
 
 Events over **SNS topics** fanned out to **SQS Standard queues**, with the same publish, consume and settlement behaviour as the other transports ([transports](transports.md), ADR 017).
 The Python and TypeScript SDKs each have an events and commands adapter, with the same names and wire format: [AWS SNS/SQS (Python)](aws-sns-sqs-python.md), [AWS SNS/SQS (TypeScript)](aws-sns-sqs-typescript.md). The Go SDK has an events, commands and reliability adapter in its own module: [AWS SNS/SQS (Go)](aws-sns-sqs-go.md).
-Package: `PolyTransit.AwsSnsSqs` (a separate package; applications using other transports pull in no AWS SDK). **Standard** topics and queues: events and point-to-point commands. FIFO, request/response and native scheduling are not supported and fail at startup or at the call.
+Package: `PolyTransit.AwsSnsSqs` (a separate package; applications using other transports pull in no AWS SDK). **Standard** topics and queues: events, point-to-point commands and (.NET) request/response. FIFO and native scheduling are not supported and fail at startup or at the call.
 
 ```csharp
 builder.Services.AddMessaging(o =>
@@ -49,7 +49,19 @@ AWS names allow only letters, digits, `-` and `_`, so `.` is written `_p`, `/` i
 * **Who creates the queue.** The *receiving* application, when it starts its command handler: `CreateIfMissing` creates the queue and its parking queue, `VerifyExisting` (default) fails startup naming a missing one. A sender needs only `sqs:GetQueueUrl` and `sqs:SendMessage` and never creates a queue, so a mistyped endpoint is an error, not a new queue.
 * **One handler per delivery, not per command.** Workers of one endpoint share the queue and SQS Standard hands each delivery to one of them at a time. SQS Standard is **at-least-once**: a command can occasionally be delivered more than once (a publisher retry after an unknown outcome, a lost delete, a visibility timeout shorter than the handler), possibly to different workers, always with the same `x-message-id`. There is no exactly-once processing: make handlers idempotent, or use the [inbox](idempotency.md), which acknowledges a duplicate without running the handler (tested).
 * **Settlement, visibility, retry, parking and shutdown** are the same as for events. An invalid command is parked with its validation errors and never redelivered.
-* Not in scope: FIFO queues, request/response (a mapping with per-process reply queues `<prefix><application>__reply__<32 hex>` is proposed in the [design](request-response-cloud-design.md), awaiting approval; nothing of it exists yet) and native scheduling.
+* Not in scope: FIFO queues and native scheduling. Request/response is in .NET only, see [Request/response](#requestresponse).
+
+## Request/response
+
+The .NET adapter implements `IRequestTransport` as designed in [request-response-cloud-design.md](request-response-cloud-design.md) (Python, TypeScript and Go: not yet). A request is a command to `<prefix><endpoint>__<contract>__cmd` with `x-reply-to`, `x-expires-at` and `x-message-kind: request`. Replies need **one short-lived queue per process**, because SQS cannot receive only your own messages from a shared queue: `<prefix><application>__reply__<32 hex>`, the hex part being the process's instance id (new at every start). The reply address stays the protocol string `<application>._reply.<32 hex>`, and a responder derives the queue from the validated address, so a hostile `x-reply-to` can name nothing but a reply queue.
+
+* **Lazy creation, no idle polling.** The queue is created by the process's first request (`MessageRetentionPeriod` 60 s, the SQS minimum; `VisibilityTimeout` 30 s; tag `polytransit:owner = <application>`) and read with long polling only while a request is pending (until its `x-expires-at`). With no request in flight there are no receive calls. A request that is cancelled early keeps the loop polling until its deadline; one that never left (endpoint not found, send failed) is forgotten at once.
+* **Cleanup.** A graceful stop deletes the queue. At its next start, the same application lists its `<prefix><application>__reply__` queues and deletes those not touched for 15 minutes (a live process refreshes `LastModifiedTimestamp` every 5 minutes for as long as it runs, idle or not, by alternating `VisibilityTimeout` between 30 and 31 so SQS sees a change). A queue deleted behind the process's back is created again when the receive fails; a reply sent in between is lost and that request times out: the leftovers of crashed processes. This is best effort and logged if it is not permitted.
+* **Rights.** A requesting application needs `sqs:CreateQueue`, `sqs:TagQueue`, `sqs:DeleteQueue`, `sqs:ListQueues`, `sqs:GetQueueAttributes`, `sqs:SetQueueAttributes`, `sqs:ReceiveMessage` and `sqs:DeleteMessage` on `<prefix><application>__reply__*`, **also under `VerifyExisting`**: a per-process queue cannot be created by infrastructure code, so this is the single exception to "an existing queue is never created". A responder needs `sqs:GetQueueUrl` and `sqs:SendMessage` on the requesters' reply queues (`<prefix>*__reply__*`, or the named ones).
+* **A reply to a caller that is gone** (`QueueDoesNotExist`) is dropped and logged at debug level, as RabbitMQ drops an unroutable reply; if the queue still exists but nobody reads, the 60 s retention removes it. Replies are durable for at most 60 s.
+* **A request that expired in the queue.** SQS has no per-message time to live: the responder skips a request whose `x-expires-at` has passed (and deletes it) without running the handler, but it occupies the command queue until a worker reads it.
+* **Length.** The reply queue name adds 41 characters (`__reply__` and 32 hex) to the prefix and application, within SQS's 80: a long application name fails at start naming the limit.
+* **LocalStack.** `AwsRequestResponseTests` and the shared conformance scenarios run against LocalStack; there is no real-account run yet.
 
 ## Provisioning and permissions
 
@@ -112,7 +124,7 @@ SNS subscription     attribute RedrivePolicy {"deadLetterTargetArn": "<that queu
 * **Which distinctions need what.** `fault`, `invalid` and `unrecognized` are told apart by the attributes the *transport* writes when it parks a message. Messages that SQS itself moves (redrive after `MaxReceiveCount`) arrive in the same parking queue *without* a reason attribute: they carry the original body and `polytransit-headers`, and the SQS `DeadLetterQueueSourceArn` tells you which queue they left. Telling "handler kept failing" from "consumer crashed repeatedly" beyond that needs your own logs, and replaying needs admin tooling (below); there is no PolyTransit-owned replay service.
 * **Wrapping and raw delivery.** Events and commands reach the handler the same way: the queue message body is the canonical envelope and `polytransit-headers` holds the headers. Events get there through an SNS subscription with `RawMessageDelivery=true` (checked at startup in `VerifyExisting`, set by `CreateIfMissing`); commands skip SNS. A subscription without raw delivery would wrap the body in an SNS notification, which is why it is refused at startup and why a message without the headers attribute is parked as `unrecognized` rather than guessed at.
 * **Outbox.** Both the built-in and the standalone outbox dispatch events and commands through this transport (`IMessageTransport`; no separate HTTP publish path); an unknown publish outcome keeps the row pending and the retry reuses the message id, and a command row for a missing queue is reported unroutable (tested by the shared conformance suite).
-* **Excluded.** FIFO topics and queues (no ordering or SQS deduplication), native delayed delivery and scheduled messages (`IMessageScheduler` and the schedule providers are unchanged; `DelayedDelivery` is not declared), request/response, and broker-level unroutable detection (an SNS topic with no subscription accepts and drops; `UnroutableDetection` is not declared).
+* **Excluded.** FIFO topics and queues (no ordering or SQS deduplication), native delayed delivery and scheduled messages (`IMessageScheduler` and the schedule providers are unchanged; `DelayedDelivery` is not declared), and broker-level unroutable detection (an SNS topic with no subscription accepts and drops; `UnroutableDetection` is not declared).
 
 ## Operating it
 
@@ -197,7 +209,7 @@ while (true)
 
 ## Limitations
 
-* Standard topics and queues only: no FIFO, no ordering guarantee, no deduplication by SQS. Request/response, native delay and scheduling are not supported.
+* Standard topics and queues only: no FIFO, no ordering guarantee, no deduplication by SQS. Native delay and scheduling are not supported; request/response is .NET only.
 * At-least-once: a crash between sending a retry or parking copy and deleting the original delivers the message twice, with the same message id.
 * The retry delay is whole seconds up to 15 minutes. A message larger than 256 KB (body plus attributes) is rejected by AWS.
 * Parking is explicit (a queue); replay is an operator script or SQS's DLQ redrive, not a PolyTransit service.

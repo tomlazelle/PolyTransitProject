@@ -69,7 +69,7 @@ public sealed class AwsSnsSqsTransportConformanceTests(LocalStackFixture localSt
         public string ExpectedProvider => "aws-sns-sqs";
 
         public TransportCapabilities ExpectedCapabilities =>
-            TransportCapabilities.Events | TransportCapabilities.Consuming | TransportCapabilities.Commands | TransportCapabilities.EventRouteProvisioning
+            TransportCapabilities.Events | TransportCapabilities.Consuming | TransportCapabilities.Commands | TransportCapabilities.RequestReply | TransportCapabilities.EventRouteProvisioning
             | TransportCapabilities.CreatesResources | TransportCapabilities.PreprovisionedResources | TransportCapabilities.FailedMessageInspect | TransportCapabilities.FailedMessageCount | TransportCapabilities.FailedMessageReplay;
 
         public TimeSpan? HoldWindowToOutlast => TimeSpan.FromSeconds(13);   // queues hold a delivery for 5 seconds

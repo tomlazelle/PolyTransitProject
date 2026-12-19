@@ -23,12 +23,12 @@ namespace PolyTransit.AwsSnsSqs;
 /// The AWS SNS/SQS event transport (docs/aws-sns-sqs.md, ADR 017): an event goes to an SNS topic named after its contract; each consuming application owns a Standard SQS queue per contract, subscribed to the
 /// topic with raw message delivery, so the canonical JSON arrives as the queue message body and the PolyTransit headers as one message attribute. Workers of one application compete on its queue. A parking
 /// queue (SQS dead-letter queue) holds failed messages. Commands (PT-807) go straight to one SQS queue per endpoint and contract, <c>&lt;endpoint&gt;__&lt;contract&gt;__cmd</c>, with no SNS involved; a command to a queue that does not exist is an
-/// <see cref="EndpointNotFoundException"/>. Request/response, FIFO and scheduling are not supported (<see cref="UnsupportedTransportCapabilityException"/>).
+/// <see cref="EndpointNotFoundException"/>. Request/response (docs/request-response-cloud-design.md) uses one short-lived reply queue per process; FIFO and scheduling are not supported (<see cref="UnsupportedTransportCapabilityException"/>).
 /// </summary>
-public sealed class AwsSnsSqsTransport(
+public sealed partial class AwsSnsSqsTransport(
     MessagingOptions messagingOptions,
     AwsSnsSqsOptions options,
-    ILogger<AwsSnsSqsTransport> logger) : IMessageTransport, IConsumerTransport, ICommandTransport, IEventRouteTransport, ITransportStatus, ITransportCapabilities
+    ILogger<AwsSnsSqsTransport> logger) : IMessageTransport, IConsumerTransport, IRequestTransport, ICommandTransport, IEventRouteTransport, ITransportStatus, ITransportCapabilities
 {
     /// <summary>The single message attribute that carries every PolyTransit header (SNS and SQS allow only ten attributes, and the envelope has more headers than that).</summary>
     public const string HeadersAttribute = "polytransit-headers";
@@ -161,6 +161,7 @@ public sealed class AwsSnsSqsTransport(
             catch (Exception ex) { logger.LogWarning(ex, "Error while stopping SQS consumers"); }
         }
         _stopping.Cancel();
+        await StopRepliesAsync();   // after the handlers: one that is still finishing may send a request of its own
         try { await Task.WhenAll(_monitors); } catch (Exception ex) { logger.LogDebug(ex, "Parking monitor ended with an error"); }
         _loops = [];
         _monitors = [];
@@ -480,8 +481,11 @@ public sealed class AwsSnsSqsTransport(
             AwsSnsSqsTelemetry.PublishFailed.Add(1, new KeyValuePair<string, object?>("topic", endpoint), new KeyValuePair<string, object?>("kind", "command"), new KeyValuePair<string, object?>("outcome", "unroutable"));
             throw new EndpointNotFoundException(endpoint, ex.Message);
         }
+        string? armed = null;
+        var sent = false;
         try
         {
+            armed = await ArmReplyAsync(message, cancellationToken);   // a request: the reply queue exists and is being read before the request leaves
             if (!_commandUrls.TryGetValue(queue, out var url))
             {
                 url = (await sqs.GetQueueUrlAsync(new GetQueueUrlRequest { QueueName = queue, QueueOwnerAWSAccountId = options.CommandQueueOwnerAccountId is { Length: > 0 } owner ? owner : null }, cancellationToken)).QueueUrl;
@@ -493,6 +497,7 @@ public sealed class AwsSnsSqsTransport(
                 MessageBody = Encoding.UTF8.GetString(message.Body.Span),
                 MessageAttributes = new Dictionary<string, SqsAttribute> { [HeadersAttribute] = new() { DataType = "String", StringValue = JsonSerializer.Serialize(message.Headers) } },
             }, cancellationToken);
+            sent = true;
             ClearProblem();
             AwsSnsSqsTelemetry.Published.Add(1, new KeyValuePair<string, object?>("topic", queue), new KeyValuePair<string, object?>("kind", "command"));
             logger.LogDebug("SQS accepted command {MessageId} for {Queue} as {SqsMessageId}", message.Headers.GetValueOrDefault(MessageHeaders.MessageId), queue, response.MessageId);
@@ -509,6 +514,7 @@ public sealed class AwsSnsSqsTransport(
         {
             throw Translate(queue, ex, "SQS", "queue");
         }
+        finally { if (!sent) Disarm(armed); }   // a request that never left has nobody to answer it
     }
 
     /// <summary>Puts an AWS failure into PolyTransit's publish-outcome vocabulary. A failure that leaves it unclear whether SNS took the message is reported as unknown.</summary>
