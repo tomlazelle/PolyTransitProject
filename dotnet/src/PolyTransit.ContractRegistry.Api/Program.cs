@@ -22,7 +22,10 @@ builder.Services.AddSingleton<IContractNotifier>(sp =>
     sp.GetRequiredService<IConfiguration>()["Notifications:AmqpUrl"] is { Length: > 0 } url
         ? new RabbitMqContractNotifier(new Uri(url), sp.GetRequiredService<ILogger<RabbitMqContractNotifier>>())
         : new NoopContractNotifier());
-builder.Services.AddSingleton<ContractService>();
+builder.Services.AddSingleton(sp => RegistryLimits.From(sp.GetRequiredService<IConfiguration>())); // an invalid limit fails startup
+builder.Services.AddSingleton(sp => new ContractService(
+    sp.GetRequiredService<IContractRepository>(), sp.GetRequiredService<ISchemaValidator>(), sp.GetRequiredService<CompatibilityPolicy>(),
+    sp.GetRequiredService<IContractNotifier>(), sp.GetRequiredService<RegistryLimits>()));
 builder.Services.AddSingleton<ContractSeeder>();
 
 // Authentication is a deliberate choice (see docs/registry-security.md): the registry refuses to start without Auth:Mode.
@@ -52,6 +55,22 @@ if (auth.Mode == AuthMode.Jwt)
 }
 else
     app.Logger.LogWarning("Registry authentication is DISABLED (Auth:Mode=Disabled). Development only: anyone who can reach this port can publish contracts.");
+
+// After authentication: an anonymous caller gets 401, never a limit message.
+var limits = app.Services.GetRequiredService<RegistryLimits>();
+app.Use(async (context, next) =>
+{
+    // Refused before any body is read: by Content-Length here, and by the server's own limit for chunked bodies.
+    if (context.Request.ContentLength > limits.MaxBodyBytes)
+    {
+        context.Response.StatusCode = StatusCodes.Status413PayloadTooLarge;
+        await context.Response.WriteAsJsonAsync(new { title = "Request body too large.", status = 413, detail = $"The body may be at most {limits.MaxBodyBytes} bytes (Registry:Limits:MaxBodyBytes)." });
+        return;
+    }
+    if (context.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } feature) feature.MaxRequestBodySize = limits.MaxBodyBytes;
+    await next();
+});
+
 
 app.MapGet("/health", () => Results.Ok(new { status = "ok" })).AllowAnonymous();
 app.MapContractEndpoints();

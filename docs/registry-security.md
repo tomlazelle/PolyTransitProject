@@ -74,6 +74,23 @@ A provider or callable is asked before **every** request, so a rotated token is 
 needs only `contracts:read` for the namespaces it uses. A CI job that publishes needs `contracts:publish` (and `contracts:read` for
 `compatibility`) for its namespaces. A `401` or `403` at startup fails with a clear, non-retried error that never contains the token.
 
+## Request limits
+
+Schemas are untrusted input. Measured on 2026-12-19 with the in-process registry (`Auth:Mode=Disabled`, in-memory store; the numbers show orders of magnitude, not a benchmark), before limits were added:
+
+| Input | Observed before | Now |
+| --- | --- | --- |
+| Body of 1, 5, 25 and 40 MB (one long description) | accepted (Kestrel's own default is 30 MB; the test server had none) | `413` above `Registry__Limits__MaxBodyBytes` (default 1 MiB) |
+| 50,000 properties (1.3 MB) | accepted after about 4.7 s of CPU in the meta-schema validation | `400` above `Registry__Limits__MaxSchemaNodes` (default 20,000 JSON values), before validation runs |
+| `enum` of 100,000 numbers | accepted, about 0.3 s | `400` (over the node limit) |
+| Nesting of 60 levels or more | `400` (System.Text.Json's maximum depth of 64) | unchanged |
+| `$ref` to itself, a chain of 2,000 `$ref`s, a remote `$ref`, a catastrophic `pattern` | accepted, about 0 to 0.1 s: the registry validates a schema against the meta-schema and never follows references or evaluates a pattern | unchanged. A consumer's own validator may follow a remote `$ref`; contracts should not use one |
+| Name of 100,000 characters | accepted | `400` above 200 characters (versions: 50), when registering |
+| Name with `..`, `/`, `\`, a NUL or capitals | `400` (the name pattern is `^[a-z][a-z0-9-]*(\.[a-z][a-z0-9-]*)+$`) | unchanged; a name is never used as a file name |
+| 200 concurrent registrations | all `201`, about 25 ms (registrations are serialized by one lock) | unchanged |
+
+Settings: `Registry__Limits__MaxBodyBytes` and `Registry__Limits__MaxSchemaNodes` (positive integers; an invalid value fails startup). The body limit is checked from `Content-Length` before the body is read and, for a chunked body, by the server's own limit. The tests are `RegistryLimitsTests` in `dotnet/tests/PolyTransit.ContractRegistry.Tests`; run them with `dotnet test dotnet/tests/PolyTransit.ContractRegistry.Tests --filter RegistryLimitsTests`. Not measured: a real Kestrel under many parallel large bodies (put a proxy with its own limit and rate limiting in front, as the secure deployment list says).
+
 ## Secure deployment
 
 * **TLS.** The registry speaks plain HTTP and expects TLS to be terminated in front of it (reverse proxy, ingress or service mesh).

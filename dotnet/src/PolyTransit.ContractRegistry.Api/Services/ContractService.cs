@@ -18,8 +18,10 @@ public sealed record RegisterResult(
 
 public sealed class ContractService(
     IContractRepository repository, ISchemaValidator schemaValidator, CompatibilityPolicy policy,
-    IContractNotifier? notifier = null)
+    IContractNotifier? notifier = null, RegistryLimits? limits = null)
 {
+    private readonly RegistryLimits _limits = limits ?? new RegistryLimits();
+
     public const string SupportedSchemaType = "json-schema";
     public const string SupportedSchemaVersion = "2020-12";
 
@@ -39,6 +41,8 @@ public sealed class ContractService(
 
         if (string.IsNullOrWhiteSpace(request.Name)) errors.Add("name is required.");
         if (string.IsNullOrWhiteSpace(request.Version)) errors.Add("version is required.");
+        if (request.Name is { Length: > RegistryLimits.MaxNameLength }) errors.Add($"name is longer than {RegistryLimits.MaxNameLength} characters.");
+        if (request.Version is { Length: > RegistryLimits.MaxVersionLength }) errors.Add($"version is longer than {RegistryLimits.MaxVersionLength} characters.");
         if (errors.Count == 0)
         {
             try { identity = new ContractIdentity(request.Name!, request.Version!); }
@@ -51,7 +55,7 @@ public sealed class ContractService(
         if (request.Schema is null)
             errors.Add("schema is required.");
         else
-            errors.AddRange(schemaValidator.Validate(request.Schema.Value).Select(e => $"schema: {e}"));
+            errors.AddRange(Validate(request.Schema.Value, "schema"));
 
         if (errors.Count > 0 || identity is null)
             return new RegisterResult(RegisterOutcome.Invalid, Errors: errors);
@@ -110,6 +114,12 @@ public sealed class ContractService(
         finally { _registerLock.Release(); }
     }
 
+    /// <summary>The size check first (a schema over the limit is never given to the validator), then the meta-schema.</summary>
+    private IEnumerable<string> Validate(JsonElement schema, string label) =>
+        RegistryLimits.CountNodes(schema, _limits.MaxSchemaNodes) > _limits.MaxSchemaNodes
+            ? [$"{label}: has more than {_limits.MaxSchemaNodes} JSON values (Registry:Limits:MaxSchemaNodes)."]
+            : schemaValidator.Validate(schema).Select(e => $"{label}: {e}");
+
     private readonly SemaphoreSlim _registerLock = new(1, 1);
 
     // Identical content is idempotent (seeding can be re-run); different content is a conflict.
@@ -135,13 +145,13 @@ public sealed class ContractService(
     {
         var errors = new List<string>();
         if (candidate is null) errors.Add("schema is required.");
-        else errors.AddRange(schemaValidator.Validate(candidate.Value).Select(e => $"schema: {e}"));
+        else errors.AddRange(Validate(candidate.Value, "schema"));
         if (errors.Count > 0) return (null, errors, false);
 
         // A caller-supplied previous schema (for example an unpublished earlier version in the same change) replaces the lookup.
         if (previousSchema is { } supplied)
         {
-            var supplyErrors = schemaValidator.Validate(supplied).Select(e => $"previousSchema: {e}").ToList();
+            var supplyErrors = Validate(supplied, "previousSchema").ToList();
             if (supplyErrors.Count > 0) return (null, supplyErrors, false);
             var chosen = mode ?? policy.ModeFor(name);
             if (mode is null && chosen == CompatibilityMode.None) chosen = CompatibilityMode.Backward;
