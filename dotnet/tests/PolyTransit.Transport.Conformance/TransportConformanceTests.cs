@@ -334,39 +334,59 @@ public abstract class TransportConformanceTests : IAsyncLifetime
         Assert.Equal("{\"doubled\":2}", Encoding.UTF8.GetString(reply.Body.Span));
     }
 
+    private static OutboundTransportMessage Request(string contract, string endpoint, string replyTo, Guid? id = null) =>
+        Message(contract, id, endpoint: endpoint, extra: new Dictionary<string, string>
+        {
+            [MessageHeaders.MessageKind] = MessageHeaders.RequestKind, [MessageHeaders.ReplyTo] = replyTo,
+            [MessageHeaders.ExpiresAt] = DateTime.UtcNow.AddSeconds(60).ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", System.Globalization.CultureInfo.InvariantCulture),
+        }) with { Expiration = TimeSpan.FromSeconds(60) };
+
     [Fact]
     public async Task A_reply_goes_to_one_process_only_even_when_several_instances_of_the_application_ask()
     {
         if (!_h.ExpectedCapabilities.HasFlag(TransportCapabilities.RequestReply)) return;
-        var app = NewApp("twins");
+        var responderApp = NewApp("replier"); var app = NewApp("twins");
+        var contract = _h.AllocateCommandContract(responderApp);
+        var responder = Assert.IsAssignableFrom<IRequestTransport>(await StartAsync(new TransportAppSpec(responderApp)));
+        var requests = new Recorder();
+        await ConsumeAsync(responder, contract, new ScriptedHandler(requests), command: true);
         var (first, firstReplies, firstAddress) = await RequesterAsync(app);
         var (second, secondReplies, secondAddress) = await RequesterAsync(app);
         Assert.NotEqual(firstAddress, secondAddress);
+        var one = Guid.NewGuid(); var two = Guid.NewGuid();
+        await first.PublishAsync(Request(contract, responderApp, firstAddress, one), CancellationToken.None);
+        await second.PublishAsync(Request(contract, responderApp, secondAddress, two), CancellationToken.None);
+        Assert.True(await requests.WaitForAsync(r => r.Count >= 2, Wait));
 
-        var responder = Assert.IsAssignableFrom<IRequestTransport>(await StartAsync(new TransportAppSpec(NewApp("replier"))));
-        var one = Guid.NewGuid().ToString(); var two = Guid.NewGuid().ToString();
-        await responder.PublishReplyAsync(secondAddress, Encoding.UTF8.GetBytes("{}"), ReplyHeaders(two), CancellationToken.None);
-        await responder.PublishReplyAsync(firstAddress, Encoding.UTF8.GetBytes("{}"), ReplyHeaders(one), CancellationToken.None);
+        foreach (var request in requests.Messages.OrderBy(m => m.Headers[MessageHeaders.MessageId] == two.ToString() ? 0 : 1))   // the second caller is answered first
+            await responder.PublishReplyAsync(request.Headers[MessageHeaders.ReplyTo], Encoding.UTF8.GetBytes("{}"), ReplyHeaders(request.Headers[MessageHeaders.MessageId]), CancellationToken.None);
 
         Assert.True(await firstReplies.WaitForAsync(r => r.Count >= 1, Wait));
         Assert.True(await secondReplies.WaitForAsync(r => r.Count >= 1, Wait));
         await Task.Delay(Quiet);
-        Assert.Equal(one, Assert.Single(firstReplies.Messages).Headers[MessageHeaders.InReplyTo]);
-        Assert.Equal(two, Assert.Single(secondReplies.Messages).Headers[MessageHeaders.InReplyTo]);
+        Assert.Equal(one.ToString(), Assert.Single(firstReplies.Messages).Headers[MessageHeaders.InReplyTo]);
+        Assert.Equal(two.ToString(), Assert.Single(secondReplies.Messages).Headers[MessageHeaders.InReplyTo]);
     }
 
     [Fact]
     public async Task A_reply_to_a_caller_that_has_stopped_is_not_an_error_for_the_responder_and_a_restarted_caller_never_sees_it()
     {
         if (!_h.ExpectedCapabilities.HasFlag(TransportCapabilities.RequestReply)) return;
-        var app = NewApp("goner");
+        var responderApp = NewApp("late"); var app = NewApp("goner");
+        var contract = _h.AllocateCommandContract(responderApp);
+        var responder = Assert.IsAssignableFrom<IRequestTransport>(await StartAsync(new TransportAppSpec(responderApp)));
+        var requests = new Recorder();
+        await ConsumeAsync(responder, contract, new ScriptedHandler(requests), command: true);
         var (caller, _, gone) = await RequesterAsync(app);
+        await caller.PublishAsync(Request(contract, responderApp, gone), CancellationToken.None);
+        Assert.True(await requests.WaitForAsync(r => r.Count >= 1, Wait));
         await StopAsync(caller);   // a graceful stop: its reply address is gone
-        var (_, restartedReplies, restarted) = await RequesterAsync(app);
+        var (restartedCaller, restartedReplies, restarted) = await RequesterAsync(app);
         Assert.NotEqual(gone, restarted);   // a new process, a new address
+        await restartedCaller.PublishAsync(Request(contract, responderApp, restarted), CancellationToken.None);   // it is listening too (on AWS only while a request is pending)
 
-        var responder = Assert.IsAssignableFrom<IRequestTransport>(await StartAsync(new TransportAppSpec(NewApp("late"))));
-        await responder.PublishReplyAsync(gone, Encoding.UTF8.GetBytes("{}"), ReplyHeaders(Guid.NewGuid().ToString()), CancellationToken.None);   // the caller no longer exists: not an error
+        var old = requests.Messages.First(m => m.Headers[MessageHeaders.ReplyTo] == gone);
+        await responder.PublishReplyAsync(gone, Encoding.UTF8.GetBytes("{}"), ReplyHeaders(old.Headers[MessageHeaders.MessageId]), CancellationToken.None);   // the caller no longer exists: not an error
 
         await Task.Delay(Quiet);
         Assert.Equal(0, restartedReplies.Count);

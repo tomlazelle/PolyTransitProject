@@ -107,10 +107,10 @@ public class AwsSnsSqsUnitTests
         var transport = provider.GetRequiredService<IMessageTransport>();
         Assert.IsType<AwsSnsSqsTransport>(transport);
         Assert.Equal("aws-sns-sqs", transport.ProviderName());
-        Assert.Equal(TransportCapabilities.Events | TransportCapabilities.Consuming | TransportCapabilities.Commands | TransportCapabilities.EventRouteProvisioning
+        Assert.Equal(TransportCapabilities.Events | TransportCapabilities.Consuming | TransportCapabilities.Commands | TransportCapabilities.RequestReply | TransportCapabilities.EventRouteProvisioning
                      | TransportCapabilities.CreatesResources | TransportCapabilities.PreprovisionedResources | TransportCapabilities.FailedMessageInspect | TransportCapabilities.FailedMessageCount | TransportCapabilities.FailedMessageReplay, transport.GetCapabilities());
         Assert.True(transport.Supports(TransportCapabilities.Commands));         // point-to-point commands (PT-807)
-        Assert.False(transport.Supports(TransportCapabilities.RequestReply));
+        Assert.True(transport.Supports(TransportCapabilities.RequestReply));      // a reply queue per process (docs/request-response-cloud-design.md)
         Assert.False(transport.Supports(TransportCapabilities.DelayedDelivery));
         Assert.False(transport.Supports(TransportCapabilities.UnroutableDetection));   // an unsubscribed topic accepts and drops
         Assert.False(((ITransportStatus)transport).IsConnected);                 // not started
@@ -220,5 +220,31 @@ public class AwsSnsSqsUnitTests
         Assert.Equal("q__dlq", h[Messages.MessageHeaders.ReplayedFrom]);
         Assert.True(h.ContainsKey(Messages.MessageHeaders.ReplayedAt));
         Assert.DoesNotContain(h.Keys, k => k.StartsWith("x-retry-") || k.StartsWith("x-error-") || k.StartsWith("x-invalid-"));
+    }
+
+    [Theory]
+    [InlineData("pt-", "orders", "0123456789abcdef0123456789abcdef", "pt-orders__reply__0123456789abcdef0123456789abcdef")]
+    [InlineData("", "a.b-c", "ffffffffffffffffffffffffffffffff", "a_pb-c__reply__ffffffffffffffffffffffffffffffff")]
+    public void A_reply_address_names_one_reply_queue(string prefix, string app, string hex, string queue)
+    {
+        Assert.Equal(queue, AwsSnsSqsNames.ReplyQueueFor(prefix, $"{app}._reply.{hex}"));
+        Assert.StartsWith(AwsSnsSqsNames.ReplyQueuePrefixFor(prefix, app), queue);
+    }
+
+    [Theory]
+    [InlineData("some-other-queue")]
+    [InlineData("orders._reply.xyz")]
+    [InlineData("pt-orders__cmd")]
+    [InlineData("")]
+    public void Nothing_but_a_reply_address_can_be_turned_into_a_reply_queue(string address)
+    {
+        Assert.Throws<ArgumentException>(() => AwsSnsSqsNames.ReplyQueueFor("pt-", address));
+    }
+
+    [Fact]
+    public void A_reply_queue_name_that_would_exceed_the_sqs_limit_is_refused_naming_the_limit()
+    {
+        var ex = Assert.Throws<TransportResourceMissingException>(() => AwsSnsSqsNames.ReplyQueueFor("pt-", new string('a', 40) + "._reply." + new string('0', 32)));
+        Assert.Contains("80", ex.Message);
     }
 }
