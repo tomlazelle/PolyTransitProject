@@ -77,6 +77,8 @@ Everything the registry needs at run time is an environment variable (or any ASP
 | Setting | Required | Default | Meaning |
 | --- | --- | --- | --- |
 | `ASPNETCORE_HTTP_PORTS` | no | `8080` | Port the registry listens on inside the container (the health check follows it; do not use `ASPNETCORE_URLS` instead, the probe would not follow). |
+| `Registry__Limits__MaxBodyBytes` | no | `1048576` | The largest request body (`413` above it). See [Request limits](registry-security.md#request-limits). |
+| `Registry__Limits__MaxSchemaNodes` | no | `20000` | The most JSON values in one schema (`400` above it). |
 | `ASPNETCORE_ENVIRONMENT` | no | `Production` | `Development` allows `Auth__Mode=Disabled`, a local `contracts.db` default and `memory` storage; none of them is allowed in Production. |
 | `Registry__Storage__Provider` | **yes** outside Development | none | The data store; the providers are listed in [Storage is a parameter](#storage-is-a-parameter). |
 | `Registry__Storage__ConnectionString` | **yes** for every file or server store outside Development | none | The store's connection string (see [Storage is a parameter](#storage-is-a-parameter)). `ConnectionStrings__Registry` alone still selects `sqlite`. |
