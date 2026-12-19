@@ -175,7 +175,7 @@ An endpoint name is 1 to 128 characters of ASCII letters, digits, `.`, `_` and `
 Commands are native on all three transports in all four languages. See [Transports](/transports/overview).
 
 ::: warning Support
-Commands are `native` for .NET, Python, TypeScript and Go on RabbitMQ, Azure Service Bus and AWS SNS/SQS in `docs/feature-matrix.json`. Request/response is available on RabbitMQ and, in .NET and Python, on Azure Service Bus and AWS SNS/SQS; see [Request and response](/guide/request-response).
+Commands are `native` for .NET, Python, TypeScript and Go on RabbitMQ, Azure Service Bus and AWS SNS/SQS in `docs/feature-matrix.json`. Request/response is available on RabbitMQ and, in .NET, Python and TypeScript, on Azure Service Bus and AWS SNS/SQS; see [Request and response](/guide/request-response).
 :::
 
 ## Next

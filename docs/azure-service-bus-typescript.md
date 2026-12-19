@@ -2,7 +2,7 @@
 
 Contract-governed **events** over Azure Service Bus topics and subscriptions (PT-933) and point-to-point **commands** over queues (PT-934) for the TypeScript SDK. It uses the same entity names, message properties and settlement behaviour as the
 .NET adapter ([Azure Service Bus (.NET)](azure-service-bus.md), ADR 016) and the [Python adapter](azure-service-bus-python.md), so a TypeScript producer and a .NET or
-Python consumer (or the reverse) exchange real Service Bus messages. **Request/response, registry notifications and native scheduling are not supported** here and fail
+Python consumer (or the reverse) exchange real Service Bus messages. **Registry notifications and native scheduling are not supported** here (request/response is, [below](#requestresponse)) and fail
 explicitly (`UnsupportedTransportCapabilityError`); settlement, retry, dead-lettering and the PostgreSQL outbox through this adapter are covered below (PT-935).
 
 The adapter is a separate entry point with an optional peer dependency: `npm install @azure/service-bus` (and `@azure/identity` for managed identity or Microsoft Entra ID), then
@@ -133,6 +133,14 @@ The mapping is the .NET one ([reliability](azure-service-bus.md#reliability-how-
 
 The [TypeScript outbox](outbox-typescript.md) dispatches events and commands through this transport like any other (it creates the event route on demand and calls `publish` with the stored bytes and id). Tested against the emulator and PostgreSQL: a row is delivered with its stored message id; an unknown outcome leaves the row pending and the retry reuses the id; a dispatcher that dies after the broker accepted a row (before recording "sent") publishes it again after its lease expires, with the same id, so the consumer sees it twice and the inbox once, and the row is never lost. A missing topic is *not sent* but, by design, is charged against `maxAttempts` (a configuration problem), unlike an unreachable broker (`TransportUnavailableError`); no outbox test covers a missing topic. The .NET standalone outbox dispatcher writes the same messages (the same wire format) to the same entities; a live run of the .NET dispatcher against a TypeScript consumer is not part of CI.
 
+## Request/response
+
+`requests`, `responds` and `request` work as on RabbitMQ ([request-response.md](request-response.md)), with the design and wire of [request-response-cloud-design.md](request-response-cloud-design.md) and the .NET adapter ([Request/response](azure-service-bus.md#requestresponse)): a request is a command to `<endpoint>/<contract>._command` with the request timeout as the message's time to live; the reply goes into **one session-enabled queue per application**, `<application>._reply`, and **one session per process** (`<application>._reply.<32 hex>`, the hex being the session id), so instances of one application never see each other's replies.
+
+* **Who creates the queue.** The requesting application, when it starts: `create-if-missing` creates it (`requiresSession`, time to live one hour, max delivery count 1, no dead-lettering on expiry; Manage), `verify-existing` opens a probe session and fails startup naming the queue if it is missing or does not require sessions (Listen). A responder needs only **Send** on the requester's reply queue and never creates it.
+* **Replies.** A reply lives one minute, or the time left until `x-expires-at` when the response carries it (1 second to 1 hour). A reply to an application whose reply queue does not exist is dropped and logged; a reply to a caller that stopped expires unread. Replies are received and deleted (never retried: a lost reply is a timeout). A session that is lost is opened again.
+* **Tests.** `typescript/test/azure-servicebus.test.ts` on the emulator: round trip, rejection, twin processes, a stopped caller, timeout with a late reply, a missing endpoint, and a requester and a responder written the way the .NET transport writes its messages (raw wire, not the .NET assembly). The emulator needs `<application>._reply` queues with sessions (`azapp1` and `azapp2` in `conformance/servicebus/emulator-config.json`). No real-namespace run yet (#295).
+
 ## Tests
 
 `typescript/test/azure-servicebus.test.ts`: unit tests (names, options, outcome mapping) need no broker; the rest run against the Service Bus **emulator** (`docker compose -f docker-compose.servicebus.yml up -d --wait`,
@@ -165,5 +173,5 @@ await admin.close();
 
 ## Limitations
 
-* Events and commands only; request/response, notifications and native scheduling are not supported. The real-namespace smoke tests passed on 2026-12-16 ([run](https://github.com/tomlazelle/PolyTransitProject/actions/runs/49862018507)) for events and commands, and a later real-namespace run ([run](https://github.com/tomlazelle/PolyTransitProject/actions/runs/49916154018)) also covered retry, poison/redrive, inbox duplicates and the outbox redelivery identity (not the paused-broker scenarios), there is no command-line failed-message tool (the library is [below](#failed-messages-inspect-count-replay)) and no OpenTelemetry meter, and the .NET standalone outbox dispatcher is not run against the TypeScript adapter in CI.
+* Events, commands and requests; notifications and native scheduling are not supported. The real-namespace smoke tests passed on 2026-12-16 ([run](https://github.com/tomlazelle/PolyTransitProject/actions/runs/49862018507)) for events and commands, and a later real-namespace run ([run](https://github.com/tomlazelle/PolyTransitProject/actions/runs/49916154018)) also covered retry, poison/redrive, inbox duplicates and the outbox redelivery identity (not the paused-broker scenarios), there is no command-line failed-message tool (the library is [below](#failed-messages-inspect-count-replay)) and no OpenTelemetry meter, and the .NET standalone outbox dispatcher is not run against the TypeScript adapter in CI.
 * The emulator has no management API, so `create-if-missing` is tested only by the gated real-namespace test.

@@ -78,7 +78,7 @@ Real-cloud evidence: rabbitmq: **not-applicable**; azure-service-bus: **passed**
 | --- | --- | --- | --- |
 | pubsub | native ([typescript-pubsub](#evidence-typescript-pubsub)) | native ([typescript-azure-servicebus](#evidence-typescript-azure-servicebus)) · **live 2026-12-16** | native ([typescript-aws-events](#evidence-typescript-aws-events)) · **live 2026-12-16** |
 | commands | native ([typescript-commands](#evidence-typescript-commands)) | native ([typescript-azure-servicebus](#evidence-typescript-azure-servicebus)) · **live 2026-12-16** | native ([typescript-aws-events](#evidence-typescript-aws-events)) · **live 2026-12-16** |
-| replies | native ([typescript-replies](#evidence-typescript-replies)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) | unsupported ([cloud-gaps](#evidence-cloud-gaps)) |
+| replies | native ([typescript-replies](#evidence-typescript-replies)) | native ([typescript-azure-replies](#evidence-typescript-azure-replies)) | native ([typescript-aws-replies](#evidence-typescript-aws-replies)) |
 | validation | native ([typescript-validation](#evidence-typescript-validation)) | native ([typescript-azure-servicebus](#evidence-typescript-azure-servicebus)) | native ([typescript-aws-events](#evidence-typescript-aws-events)) |
 | inbox | native ([typescript-inbox](#evidence-typescript-inbox)) | native ([typescript-azure-servicebus](#evidence-typescript-azure-servicebus)) · **live 2026-12-16** | native ([typescript-aws-events](#evidence-typescript-aws-events)) · **live 2026-12-16** |
 | outbox | native ([typescript-outbox](#evidence-typescript-outbox)) | native ([typescript-azure-servicebus](#evidence-typescript-azure-servicebus), [typescript-outbox](#evidence-typescript-outbox)) · **live 2026-12-16** | native ([typescript-aws-events](#evidence-typescript-aws-events), [typescript-outbox](#evidence-typescript-outbox)) · **live 2026-12-16** |
@@ -144,7 +144,7 @@ Tests: No shipped implementation to test.
 
 ### Evidence net-cloud-limits
 
-Request/reply on the clouds is .NET and Python only (net-azure-replies, net-aws-replies, python-azure-replies, python-aws-replies). The cloud adapters implement no registry notification listeners. Failed-message inspection, counting and replay on the clouds are a library API (net-cloud-admin), not a CLI.
+Request/reply on the clouds is .NET, Python and TypeScript only (net-azure-replies, net-aws-replies, python-azure-replies, python-aws-replies, typescript-azure-replies, typescript-aws-replies). The cloud adapters implement no registry notification listeners. Failed-message inspection, counting and replay on the clouds are a library API (net-cloud-admin), not a CLI.
 
 Sources: [docs/transports.md](../docs/transports.md), [docs/failed-messages.md](../docs/failed-messages.md).
 
@@ -200,7 +200,7 @@ Tests: [dotnet/tests/PolyTransit.IntegrationTests/AwsSnsSqsTransportConformanceT
 
 ### Evidence net-replies
 
-Request/reply is supported on RabbitMQ and, for .NET and Python, on Azure Service Bus (net-azure-replies, python-azure-replies) and AWS SNS/SQS (net-aws-replies, python-aws-replies).
+Request/reply is supported on RabbitMQ and, for .NET, Python and TypeScript, on Azure Service Bus (net-azure-replies, python-azure-replies, typescript-azure-replies) and AWS SNS/SQS (net-aws-replies, python-aws-replies, typescript-aws-replies).
 
 Sources: [dotnet/src/PolyTransit.Client/Publishing/RequestSender.cs](../dotnet/src/PolyTransit.Client/Publishing/RequestSender.cs).
 
@@ -637,6 +637,22 @@ Request/reply on AWS SNS/SQS with the .NET wire: one short-lived reply queue per
 Sources: [python/src/polytransit/aws_sns_sqs.py](../python/src/polytransit/aws_sns_sqs.py), [docs/request-response-cloud-design.md](../docs/request-response-cloud-design.md), [docs/aws-sns-sqs-python.md](../docs/aws-sns-sqs-python.md).
 
 Tests: [python/tests/test_aws_sns_sqs.py](../python/tests/test_aws_sns_sqs.py).
+
+### Evidence typescript-azure-replies
+
+Request/reply on Azure Service Bus with the .NET wire: one session-enabled queue <application>._reply, one session per process, replies with a one-minute TTL. Tests run against the Service Bus emulator, including a requester and a responder written the way the .NET transport writes its messages (raw wire, not the .NET assembly); no real-namespace run yet.
+
+Sources: [typescript/src/azure-servicebus.ts](../typescript/src/azure-servicebus.ts), [docs/request-response-cloud-design.md](../docs/request-response-cloud-design.md), [docs/azure-service-bus-typescript.md](../docs/azure-service-bus-typescript.md).
+
+Tests: [typescript/test/azure-servicebus.test.ts](../typescript/test/azure-servicebus.test.ts).
+
+### Evidence typescript-aws-replies
+
+Request/reply on AWS SNS/SQS with the .NET wire: one short-lived reply queue per process, created by the first request, read only while a request is pending, deleted at a graceful stop, abandoned ones swept at the next start. Tests run against LocalStack, including a requester and a responder written the way the .NET transport writes its messages (raw wire, not the .NET assembly); no real-account run yet.
+
+Sources: [typescript/src/aws-sns-sqs.ts](../typescript/src/aws-sns-sqs.ts), [docs/request-response-cloud-design.md](../docs/request-response-cloud-design.md), [docs/aws-sns-sqs-typescript.md](../docs/aws-sns-sqs-typescript.md).
+
+Tests: [typescript/test/aws-sns-sqs.test.ts](../typescript/test/aws-sns-sqs.test.ts).
 
 ## Maintenance gate
 

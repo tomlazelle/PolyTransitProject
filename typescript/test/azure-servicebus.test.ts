@@ -9,9 +9,9 @@ import { describe, expect, it } from "vitest";
 import {
   ContractIdentity, ContractValidationError, EndpointNotFoundError, InMemoryInboxStore, Messaging, PublishOutcomeUnknownError, PublishRejectedError, SchemaValidator, StartupError, TransportCapabilities,
   TransportProvisioningMode, TransportResourceMissingError, TransportUnavailableError, UnsupportedTransportCapabilityError, classifyPublishOutcome, type MessageContext,
-  type OutboundTransportMessage,
+  type OutboundTransportMessage, RequestFailure, RequestTimeoutError, requireCapability,
 } from "../src/index.js";
-import { AzureServiceBusTransport, commandQueueFor, subscriptionFor, targetFilter, topicFor, type AzureServiceBusOptions } from "../src/azure-servicebus.js";
+import { AzureServiceBusTransport, commandQueueFor, replyQueueFor, replyTargetFor, subscriptionFor, targetFilter, topicFor, type AzureServiceBusOptions } from "../src/azure-servicebus.js";
 
 const EMULATOR = process.env.POLYTRANSIT_ASB_CONNECTION_STRING;
 const REAL = process.env.POLYTRANSIT_ASB_REAL_CONNECTION_STRING;
@@ -96,12 +96,23 @@ describe("the Azure Service Bus transport: no broker needed", () => {
   it("creates nothing by default and declares exactly what it supports", () => {
     const t = new AzureServiceBusTransport("app", { connectionString: "x" });
     expect(t.provider).toBe("azure-service-bus");
-    for (const c of ["Events", "Consuming", "Commands", "EventRouteProvisioning", "CreatesResources", "PreprovisionedResources"] as const) expect(t.capabilities & TransportCapabilities[c]).toBe(TransportCapabilities[c]);
-    for (const c of ["RequestReply", "Notifications", "DelayedDelivery", "UnroutableDetection"] as const) expect(t.capabilities & TransportCapabilities[c]).toBe(0);
+    for (const c of ["Events", "Consuming", "Commands", "RequestReply", "EventRouteProvisioning", "CreatesResources", "PreprovisionedResources"] as const) expect(t.capabilities & TransportCapabilities[c]).toBe(TransportCapabilities[c]);
+    for (const c of ["Notifications", "DelayedDelivery", "UnroutableDetection"] as const) expect(t.capabilities & TransportCapabilities[c]).toBe(0);
     expect(new AzureServiceBusTransport("app", { connectionString: "x", useManagementApi: false }).capabilities & TransportCapabilities.CreatesResources).toBe(0);
     const m = new Messaging({ applicationName: "app", transport: t });
     expect(() => m.sends("scratch.do:1.0", { validate: false })).not.toThrow();
-    expect(() => m.requests("a.ask:1.0", "a.answer:1.0", { validate: false })).toThrow(UnsupportedTransportCapabilityError);
+    expect(() => m.requests("a.ask:1.0", "a.answer:1.0", { validate: false })).not.toThrow();   // so are requests (docs/request-response-cloud-design.md)
+    expect(() => requireCapability(t, TransportCapabilities.Notifications)).toThrow(UnsupportedTransportCapabilityError);
+  });
+
+  it("names reply queues and sessions like the .NET adapter and refuses what cannot be one", () => {
+    const sid = "0123456789abcdef0123456789abcdef";
+    expect(replyQueueFor("azapp1")).toBe("azapp1._reply");
+    expect(replyTargetFor(`azapp1._reply.${sid}`)).toEqual({ queue: "azapp1._reply", sessionId: sid });
+    expect(replyTargetFor(`my.app-1._reply.${sid}`)).toEqual({ queue: "my.app-1._reply", sessionId: sid });
+    for (const bad of ["", "azapp1._reply", `azapp1._reply.${sid.toUpperCase()}`, `azapp1.cmd.${sid}`, `amq.x._reply.${sid}`, `/${sid}`]) expect(() => replyTargetFor(bad)).toThrow(RangeError);
+    const t = new AzureServiceBusTransport("x", { connectionString: "x" });
+    for (const app of ["", "-a", "a b", "a".repeat(300)]) expect(() => t.validateReplyOwner(app)).toThrow(/reply queue/);
   });
 
   it("keys the inbox on <application>.<contract> and <application>.<contract>._command", () => {
@@ -581,6 +592,179 @@ emulator("the Azure Service Bus transport: commands against the emulator", () =>
     const parked = await rawQueue(`azapp1/${contract}._command`, { deadLetter: true });
     expect(parked.map((m) => m.deadLetterReason)).toEqual(["fault"]);
     expect((parked[0]!.applicationProperties as Record<string, string>)["x-error-consumer"]).toBe("azapp1");
+  }, 90_000);
+});
+
+// -- request / response (docs/request-response-cloud-design.md) -------------------------------------------------------
+// azapp2 asks, azapp1 answers: the emulator has the session-enabled queues azapp1._reply and azapp2._reply, and the command queues azapp1/conf.cmd4..7._command left by the command tests.
+function reqBus(app: string, contract: string, o: { ask?: boolean; answer?: (ctx: MessageContext) => unknown } = {}): Messaging {
+  const m = new Messaging({
+    applicationName: app, transport: new AzureServiceBusTransport(app, options()), retryInitialDelayMs: 0, retryJitter: false, maxConsumerAttempts: 1, shutdownTimeoutMs: 5000,
+    logger: process.env.TS_DEBUG ? console : undefined,
+  } as any);
+  if (o.ask) m.requests(`${contract}:1.0`, `${contract}.answer:1.0`, { validate: false });
+  if (o.answer) m.responds(`${contract}:1.0`, `${contract}.answer:1.0`, o.answer as any, { validate: false });
+  return m;
+}
+
+const textHeaders = (p: Record<string, unknown>) => Object.fromEntries(Object.entries(p).map(([k, v]) => [k, String(v)]));
+
+/** What the .NET transport writes for a request or a response: the envelope as the body and every header as an application property. */
+function rawWire(messageId: string, kind: string, extra: Record<string, string>, payload: unknown, name: string) {
+  const envelope = { messageId, messageType: name, contractVersion: "1.0", timestamp: "2026-01-01T00:00:00.000Z", source: "dotnet-app", correlationId: "net-corr", payload, ...(extra["x-in-reply-to"] ? { causationId: extra["x-in-reply-to"] } : {}) };
+  const headers = { "x-message-id": messageId, "x-message-type": name, "x-contract-version": "1.0", "x-messaging-protocol-version": "1", "x-source": "dotnet-app", "x-correlation-id": "net-corr", "x-message-kind": kind, ...extra };
+  return { body: Buffer.from(JSON.stringify(envelope)), headers };
+}
+
+async function rawReplySession(sessionId: string, waitMs = 10_000) {
+  const client = new ServiceBusClient(EMULATOR!);
+  try {
+    const receiver = await client.acceptSession("azapp2._reply", sessionId, { receiveMode: "peekLock", maxAutoLockRenewalDurationInMs: 0, skipParsingBodyAsJson: true } as any);
+    const messages = await receiver.receiveMessages(10, { maxWaitTimeInMs: waitMs });
+    for (const m of messages) await receiver.completeMessage(m);
+    await receiver.close();
+    return messages;
+  } finally {
+    await client.close();
+  }
+}
+
+emulator("the Azure Service Bus transport: request/response against the emulator", () => {
+  it("answers a request, rejects on purpose, keeps replies to the asking process, and a stopped caller is not an error", async () => {
+    const contract = nextCommand();
+    const seen: MessageContext[] = [];
+    const answer = async (ctx: MessageContext) => {
+      seen.push(ctx);
+      if (ctx.payload.reject) throw new RequestFailure("not-allowed", "nope");
+      return { doubled: ctx.payload.n * 2 };
+    };
+    let responder = reqBus("azapp1", contract, { answer });
+    const asker = reqBus("azapp2", contract, { ask: true }), twin = reqBus("azapp2", contract, { ask: true });
+    for (const m of [responder, asker, twin]) await m.start();
+    try {
+      expect(await asker.request(contract, "azapp1", { n: 21 }, { correlationId: "c-ask", timeoutMs: 15_000 })).toEqual({ doubled: 42 });
+      const h = seen[0]!.headers;
+      expect(h["x-message-kind"]).toBe("request");
+      expect(h["x-endpoint"]).toBe("azapp1");
+      expect(h["x-expires-at"]).toMatch(/Z$/);
+      expect(seen[0]!.correlationId).toBe("c-ask");
+      expect(h["x-reply-to"]).toMatch(/^azapp2\._reply\./);
+      const addresses = [(asker as any).transport.replyAddress, (twin as any).transport.replyAddress];
+      expect(h["x-reply-to"]).toBe(addresses[0]);
+      expect(addresses[0]).not.toBe(addresses[1]);
+      await expect(asker.request(contract, "azapp1", { n: 1, reject: true }, { timeoutMs: 15_000 })).rejects.toMatchObject({ code: "not-allowed" });
+      expect(seen.length).toBe(2);   // a deliberate rejection is not retried
+      const ns = [...Array(5).keys()].map((i) => i + 1);
+      const both = await Promise.all([...ns.map((n) => asker.request(contract, "azapp1", { n }, { timeoutMs: 20_000 })), ...ns.map((n) => twin.request(contract, "azapp1", { n: n + 10 }, { timeoutMs: 20_000 }))]);
+      expect(both).toEqual([...ns.map((n) => ({ doubled: n * 2 })), ...ns.map((n) => ({ doubled: (n + 10) * 2 }))]);
+      // The caller stops while the responder is still working: the answer is left in a session nobody holds and expires; the responder is not harmed.
+      let release!: () => void;
+      const gate = new Promise<void>((r) => { release = r; });
+      await responder.stop();
+      responder = reqBus("azapp1", contract, { answer: async () => { await gate; return { doubled: 0 }; } });
+      await responder.start();
+      const goneSession = (twin as any).transport.replyAddress.split(".").pop() as string;
+      const ac = new AbortController();
+      const pending = twin.request(contract, "azapp1", { n: 1 }, { timeoutMs: 30_000, signal: ac.signal }).catch(() => undefined);
+      await wait(1000);
+      ac.abort();
+      await pending;
+      await twin.stop();
+      release();
+      await wait(2000);
+      expect(responder.isReady).toBe(true);
+      const orphan = await rawReplySession(goneSession, 3000);
+      expect(orphan.length).toBe(1);
+      expect(orphan[0]!.applicationProperties!["x-message-kind"]).toBe("response");
+    } finally {
+      for (const m of [responder, asker, twin]) await m.stop().catch(() => {});
+    }
+  }, 120_000);
+
+  it("releases a request that times out, drops its late answer, reports a missing endpoint and stays usable", async () => {
+    const contract = nextCommand();
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    let slow = true;
+    const responder = reqBus("azapp1", contract, { answer: async () => { if (slow) await gate; return { doubled: 0 }; } });
+    const asker = reqBus("azapp2", contract, { ask: true });
+    await responder.start();
+    await asker.start();
+    try {
+      await expect(asker.request(contract, "azapp1", { n: 1 }, { timeoutMs: 1000 })).rejects.toBeInstanceOf(RequestTimeoutError);
+      expect((asker as any).pending.size).toBe(0);
+      slow = false;
+      release();
+      await wait(2000);   // the late answer arrives and is dropped
+      expect((asker as any).pending.size).toBe(0);
+      await expect(asker.request(contract, "nobody", { n: 1 }, { timeoutMs: 5000 })).rejects.toBeInstanceOf(EndpointNotFoundError);
+      expect(await asker.request(contract, "azapp1", { n: 1 }, { timeoutMs: 15_000 })).toEqual({ doubled: 0 });   // still usable
+    } finally {
+      release();
+      for (const m of [asker, responder]) await m.stop().catch(() => {});
+    }
+  }, 90_000);
+
+  it("works across SDKs: a .NET-style requester gets a TypeScript answer and a TypeScript requester gets a .NET-style answer", async () => {
+    const contract = nextCommand();
+    const queue = commandQueueFor("azapp1", contract);
+    const client = new ServiceBusClient(EMULATOR!);
+    try {
+      // A request written the way the .NET requester writes one, answered by TypeScript.
+      const responder = reqBus("azapp1", contract, { answer: (ctx) => ({ doubled: ctx.payload.n * 2 }) });
+      await responder.start();
+      const session = randomUUID().replaceAll("-", ""), requestId = randomUUID();
+      try {
+        const expires = new Date(Date.now() + 60_000).toISOString();
+        const { body, headers } = rawWire(requestId, "request", { "x-endpoint": "azapp1", "x-reply-to": `azapp2._reply.${session}`, "x-expires-at": expires }, { n: 21 }, contract);
+        const sender = client.createSender(queue);
+        await sender.sendMessages({ body, contentType: "application/json", messageId: requestId, correlationId: "net-corr", applicationProperties: headers, timeToLive: 60_000 });
+        await sender.close();
+        const [reply] = await rawReplySession(session);
+        const props = textHeaders(reply!.applicationProperties ?? {});
+        expect(props["x-message-kind"]).toBe("response");
+        expect(props["x-in-reply-to"]).toBe(requestId);
+        expect(props["x-reply-status"]).toBe("ok");
+        expect(props["x-message-type"]).toBe(`${contract}.answer`);
+        expect(reply!.sessionId).toBe(session);
+        expect(reply!.contentType).toBe("application/json");
+        expect(reply!.messageId).toBe(props["x-message-id"]);
+        const envelope = JSON.parse(Buffer.from(reply!.body as Buffer).toString());
+        expect(envelope.payload).toEqual({ doubled: 42 });
+        expect(envelope.causationId).toBe(requestId);
+        expect(envelope.correlationId).toBe("net-corr");
+      } finally {
+        await responder.stop();
+      }
+
+      // A request written by TypeScript, answered the way the .NET responder answers: the reply is a message in the caller's session.
+      const asker = reqBus("azapp2", contract, { ask: true });
+      await asker.start();
+      try {
+        const task = asker.request(contract, "azapp1", { n: 4 }, { timeoutMs: 30_000 });
+        const receiver = client.createReceiver(queue, { receiveMode: "peekLock", skipParsingBodyAsJson: true });
+        const [raw] = await receiver.receiveMessages(1, { maxWaitTimeInMs: 15_000 });
+        await receiver.completeMessage(raw!);
+        await receiver.close();
+        const props = textHeaders(raw!.applicationProperties ?? {});
+        expect(props["x-message-kind"]).toBe("request");
+        expect(props["x-endpoint"]).toBe("azapp1");
+        expect(props["x-reply-to"]).toMatch(/^azapp2\._reply\./);
+        expect(props["x-expires-at"]).toMatch(/Z$/);
+        expect(raw!.messageId).toBe(props["x-message-id"]);
+        expect(raw!.timeToLive).toBeLessThanOrEqual(30_000);
+        const replyId = randomUUID();
+        const { body, headers } = rawWire(replyId, "response", { "x-in-reply-to": props["x-message-id"]!, "x-reply-status": "ok" }, { doubled: 8 }, `${contract}.answer`);
+        const sender = client.createSender("azapp2._reply");
+        await sender.sendMessages({ body, contentType: "application/json", messageId: replyId, sessionId: props["x-reply-to"]!.split(".").pop(), applicationProperties: headers, timeToLive: 60_000 });
+        await sender.close();
+        expect(await task).toEqual({ doubled: 8 });
+      } finally {
+        await asker.stop();
+      }
+    } finally {
+      await client.close();
+    }
   }, 90_000);
 });
 

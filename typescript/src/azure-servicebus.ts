@@ -7,19 +7,23 @@
  *
  * This is a separate entry point (`polytransit/azure-servicebus`) with `@azure/service-bus` as an optional peer dependency, so importing `polytransit` never loads an Azure SDK.
  * Point-to-point **commands** (PT-934) go to one queue per endpoint and contract, `<endpoint>/<contract>._command` (the .NET name), consumed by the workers of that endpoint only; a missing queue is
- * `EndpointNotFoundError` and a sender never creates one. Request/response, notifications and native scheduling are not supported and fail deterministically (`UnsupportedTransportCapabilityError`).
+ * `EndpointNotFoundError` and a sender never creates one. Request/response (docs/request-response-cloud-design.md) uses one session-enabled reply queue per application, one session per process. Notifications and native scheduling are not
+ * supported and fail deterministically (`UnsupportedTransportCapabilityError`).
  */
+import { randomUUID } from "node:crypto";
 import {
   ServiceBusAdministrationClient, ServiceBusClient, type ProcessErrorArgs, type ServiceBusMessage, type ServiceBusReceivedMessage, type ServiceBusReceiver, type ServiceBusSender,
+  type ServiceBusSessionReceiver,
 } from "@azure/service-bus";
 import type { ContractIdentity } from "./contracts.js";
+import * as topology from "./topology.js";
 import { H } from "./envelope.js";
 import { EndpointNotFoundError, PublishOutcomeUnknownError, PublishRejectedError, StartupError, TransportUnavailableError } from "./errors.js";
 import { readRetryCount, type InboundResult } from "./pipeline.js";
 import {
   TransportCapabilities, TransportProvisioningMode, TransportResourceMissingError, UnsupportedTransportCapabilityError, classifyPublishOutcome,
   type ConsumeSettings, type ConsumerEndpoint, type ConsumerTransport, type EventRouteTransport, type InboundTransportMessage, type MessageTransport, type OutboundTransportMessage,
-  type PublishOptions,
+  type PublishOptions, type RequestTransport,
 } from "./transport.js";
 
 export const PROVIDER = "azure-service-bus";
@@ -29,6 +33,9 @@ export const MAX_SUBSCRIPTION_LENGTH = 50;
 export const TARGET_APPLICATION_PROPERTY = "x-target-application";
 export const TARGET_RULE_NAME = "polytransit-target";
 export const COMMAND_QUEUE_SUFFIX = "._command";
+export const REPLY_QUEUE_SUFFIX = "._reply";
+/** A reply to a caller that is gone expires unread after this long when the response carries no `x-expires-at` (a live caller gets it in milliseconds). */
+export const REPLY_TTL_MS = 60_000;
 /** Milliseconds after a connection problem during which the transport reports itself not ready (the SDK reconnects by itself and gives no positive signal; a publish in the window is "not sent"). */
 export const PROBLEM_WINDOW_MS = 10_000;
 
@@ -57,6 +64,21 @@ export function commandQueueFor(endpoint: string, contractName: string): string 
   if (name.length > MAX_TOPIC_LENGTH || !TOPIC.test(name))
     throw new RangeError(`The endpoint '${endpoint}' and contract '${contractName}' cannot be a Service Bus queue name (letters, digits, '.', '_', '-', '/', at most ${MAX_TOPIC_LENGTH} characters, starting and ending with a letter or digit).`);
   return name;
+}
+
+/** The session-enabled reply queue of an application: `<application>._reply`. Throws `RangeError` for a name that can never own one. */
+export function replyQueueFor(applicationName: string): string {
+  const name = `${applicationName}${REPLY_QUEUE_SUFFIX}`;
+  if (name.length > MAX_TOPIC_LENGTH || !TOPIC.test(name) || !topology.validReplyAddress(topology.replyQueueName(applicationName, "0".repeat(32))))
+    throw new RangeError(`The application '${applicationName}' cannot own a Service Bus reply queue (letters, digits, '.', '_', '-', at most ${MAX_TOPIC_LENGTH} characters, starting and ending with a letter or digit).`);
+  return name;
+}
+
+/** The queue and session a validated reply address names (`<application>._reply.<32 hex>`): the broker entity is derived from the address, so a hostile `x-reply-to` can name nothing but the reply queue of an application. */
+export function replyTargetFor(address: string): { queue: string; sessionId: string } {
+  if (!topology.validReplyAddress(address)) throw new RangeError(`'${String(address)}' is not a valid reply address.`);
+  const split = address.length - 33;   // '.' + 32 hex
+  return { queue: replyQueueFor(address.slice(0, split - REPLY_QUEUE_SUFFIX.length)), sessionId: address.slice(split + 1) };
 }
 
 /** The SQL filter of the target rule: untargeted messages and copies addressed to this application. */
@@ -141,7 +163,7 @@ const describe = (reason: string, pairs: Record<string, string>): string => {
 };
 
 /** Events and commands over Azure Service Bus. Pass it as `new Messaging({ applicationName, transport })`; it serves one application (its subscription name). */
-export class AzureServiceBusTransport implements MessageTransport, ConsumerTransport, EventRouteTransport {
+export class AzureServiceBusTransport implements MessageTransport, ConsumerTransport, EventRouteTransport, RequestTransport {
   readonly provider = PROVIDER;
   readonly capabilities: number;
   readonly stats: TransportStats = { published: 0, publishFailed: {}, settled: {}, abandoned: 0, lockLost: 0 };
@@ -160,6 +182,11 @@ export class AzureServiceBusTransport implements MessageTransport, ConsumerTrans
   private started = false;
   private sendProblem = 0;      // Date.now() of the last sender connection problem; 0 = none
   private receiveProblem = 0;   // the same for receivers: a healthy sender must not hide a broken consumer
+  private replyReceiver?: ServiceBusSessionReceiver;
+  private replySubscription?: { close(): Promise<void> };
+  private replySession?: string;
+  private replyStop = false;
+  private replyReopen?: NodeJS.Timeout;
   private receiverFailed = false;   // a receiver hit a permanent problem (a deleted subscription, a lost role)
 
   constructor(readonly applicationName: string, options: AzureServiceBusOptions) {
@@ -183,7 +210,7 @@ export class AzureServiceBusTransport implements MessageTransport, ConsumerTrans
     if (!(o.operationTimeoutMs > 0)) throw new RangeError("operationTimeoutMs must be positive.");
     if (!Number.isInteger(o.maxRetries) || o.maxRetries < 0) throw new RangeError("maxRetries must not be negative.");
     this.log = options.logger ?? silent;
-    this.capabilities = TransportCapabilities.Events | TransportCapabilities.Consuming | TransportCapabilities.Commands | TransportCapabilities.EventRouteProvisioning | TransportCapabilities.PreprovisionedResources
+    this.capabilities = TransportCapabilities.Events | TransportCapabilities.Consuming | TransportCapabilities.Commands | TransportCapabilities.RequestReply | TransportCapabilities.EventRouteProvisioning | TransportCapabilities.PreprovisionedResources
       | TransportCapabilities.FailedMessageInspect | TransportCapabilities.FailedMessageCount | TransportCapabilities.FailedMessageReplay
       | (o.useManagementApi ? TransportCapabilities.CreatesResources : 0);
   }
@@ -211,6 +238,7 @@ export class AzureServiceBusTransport implements MessageTransport, ConsumerTrans
   }
 
   async start(): Promise<void> {
+    await this.closeReply();
     await this.closeReceivers();
     await this.disposeClients();
     this.stopping = false;
@@ -248,6 +276,7 @@ export class AzureServiceBusTransport implements MessageTransport, ConsumerTrans
 
   async stop(): Promise<void> {
     await this.stopConsuming();
+    await this.closeReply();
     await this.disposeClients();
   }
 
@@ -337,17 +366,27 @@ export class AzureServiceBusTransport implements MessageTransport, ConsumerTrans
   }
 
   /** Creates (`create-if-missing`, needs Manage) or verifies (`verify-existing`, a read-only look needing Listen) the command queue of this application. Never altered if it exists. */
-  private async ensureQueue(queue: string): Promise<void> {
+  private async ensureQueue(queue: string, reply = false): Promise<void> {
     const o = this.o;
     if (o.provisioningMode === TransportProvisioningMode.CreateIfMissing) {
       try {
-        await this.admin!.createQueue(queue, { lockDuration: `PT${o.lockDurationSeconds}S`, maxDeliveryCount: o.maxDeliveryCount });
+        // The longest request lives one hour; a reply to a caller that is gone expires unread, never dead-lettered (nobody would look).
+        await this.admin!.createQueue(queue, reply
+          ? { lockDuration: `PT${o.lockDurationSeconds}S`, maxDeliveryCount: 1, requiresSession: true, defaultMessageTimeToLive: "PT1H", deadLetteringOnMessageExpiration: false }
+          : { lockDuration: `PT${o.lockDurationSeconds}S`, maxDeliveryCount: o.maxDeliveryCount });
         this.log.info(`Topology created: queue ${queue}`);
       } catch (ex) {
-        if (statusOf(ex) === 409) return;   // already exists
-        if (isDenied(ex)) throw this.unauthorized(queue, "create", ex);
-        throw ex;
+        if (statusOf(ex) !== 409) {
+          if (isDenied(ex)) throw this.unauthorized(queue, "create", ex);
+          throw ex;
+        }
+        // already exists: never altered afterwards
       }
+      if (reply) await this.verifyReplyQueue(queue);   // an existing queue is never altered, so one without sessions must fail now, not at the first timeout
+      return;
+    }
+    if (reply) {
+      await this.verifyReplyQueue(queue);
       return;
     }
     const probe = this.client!.createReceiver(queue);
@@ -359,6 +398,128 @@ export class AzureServiceBusTransport implements MessageTransport, ConsumerTrans
       throw ex;
     } finally {
       await probe.close().catch(() => {});
+    }
+  }
+
+  /** Checks that the reply queue exists and requires sessions, on the data plane (Listen is enough): a session is opened on a random id. A queue without sessions refuses it, so a misconfigured queue fails startup instead of timing out every request. */
+  private async verifyReplyQueue(queue: string): Promise<void> {
+    const missing = (what: string) => `The Service Bus reply queue '${queue}' ${what}. Create it with requiresSession: true, or set provisioningMode to create-if-missing.`;
+    try {
+      const probe = await this.client!.acceptSession(queue, randomUUID().replaceAll("-", ""), { receiveMode: "receiveAndDelete", maxAutoLockRenewalDurationInMs: 0 });
+      await probe.close().catch(() => {});
+    } catch (ex) {
+      if (isNotFound(ex)) throw new TransportResourceMissingError(queue, missing("does not exist"), { cause: ex });
+      if (isDenied(ex)) throw this.unauthorized(queue, "listen on", ex);
+      if (codeOf(ex) === "SessionCannotBeLocked") return;   // a session of that id is open: the queue has sessions
+      if (/session/i.test((ex as Error).message ?? "") && !this.isUnreachable(ex)) throw new TransportResourceMissingError(queue, missing(`could not be opened as a session queue (${(ex as Error).message})`), { cause: ex });
+      throw ex;
+    }
+  }
+
+  // -- request / response (docs/request-response-cloud-design.md) -----------------------------------------
+  get replyAddress(): string | undefined {
+    return this.replySession === undefined ? undefined : topology.replyQueueName(this.applicationName, this.replySession);
+  }
+
+  validateReplyOwner(applicationName: string): void {
+    replyQueueFor(applicationName);
+  }
+
+  isValidReplyAddress(address: unknown): address is string {
+    return topology.validReplyAddress(address);
+  }
+
+  /** Opens this process's session (new at every start) on the application's reply queue; the reply address is `<application>._reply.<session>`. */
+  async startReplyConsumer(onReply: (message: InboundTransportMessage) => void): Promise<void> {
+    if (!this.client || !this.started) throw new StartupError("The Azure Service Bus transport has not been started.");
+    const queue = replyQueueFor(this.applicationName);
+    try {
+      await this.ensureQueue(queue, true);
+    } catch (ex) {
+      if (ex instanceof TransportResourceMissingError || ex instanceof RangeError) throw ex;
+      throw new StartupError(`Azure Service Bus unavailable: ${(ex as Error).message}`, this.isUnreachable(ex), { cause: ex });
+    }
+    await this.closeReply();   // a second start replaces the first, it never leaks it
+    this.replyStop = false;
+    this.replySession = randomUUID().replaceAll("-", "");
+    try {
+      await this.openReplyReceiver(queue, this.replySession, onReply);
+    } catch (ex) {
+      this.replySession = undefined;
+      throw new StartupError(`Azure Service Bus unavailable: ${(ex as Error).message}`, this.isUnreachable(ex), { cause: ex });
+    }
+    this.log.info(`Reply queue ${queue} session ${this.replyAddress} ready`);
+  }
+
+  /** A reply is never retried (a lost reply is a timeout), so replies are received and deleted; a session that is lost is opened again. */
+  private async openReplyReceiver(queue: string, session: string, onReply: (message: InboundTransportMessage) => void): Promise<void> {
+    const receiver = await this.client!.acceptSession(queue, session, { receiveMode: "receiveAndDelete", maxAutoLockRenewalDurationInMs: 0 });
+    if (this.replyStop) { await receiver.close().catch(() => {}); return; }   // stopped while the session was being accepted
+    this.replyReceiver = receiver;
+    this.replySubscription = receiver.subscribe({
+      processMessage: async (message) => {
+        try { onReply({ body: bodyOf(message), headers: headersOf(message.applicationProperties), messageId: message.messageId === undefined ? undefined : String(message.messageId) }); }
+        catch (ex) { this.log.warn(`Could not process a reply from ${queue}: ${(ex as Error).message}`); }
+      },
+      processError: async (args: ProcessErrorArgs) => {
+        if (this.replyStop) return;
+        this.log.warn(`Service Bus error on reply queue ${queue} (${args.errorSource}): ${args.error.message}`);
+        if (codeOf(args.error) === "SessionLockLost" || codeOf(args.error) === "SessionCannotBeLocked") this.scheduleReplyReopen(queue, session, onReply);
+      },
+    }, { autoCompleteMessages: false });
+  }
+
+  private scheduleReplyReopen(queue: string, session: string, onReply: (message: InboundTransportMessage) => void): void {
+    if (this.replyReopen || this.replyStop) return;
+    this.replyReopen = setTimeout(async () => {
+      this.replyReopen = undefined;
+      if (this.replyStop || !this.client) return;
+      await this.replySubscription?.close().catch(() => {});
+      await this.replyReceiver?.close().catch(() => {});
+      if (this.replyStop || this.replySession !== session) return;   // stopped, or replaced by a second start, while closing
+      try { await this.openReplyReceiver(queue, session, onReply); }
+      catch (ex) { this.log.warn(`Could not open the reply session again: ${(ex as Error).message}`); this.scheduleReplyReopen(queue, session, onReply); }
+    }, 1000);
+  }
+
+  private async closeReply(): Promise<void> {
+    this.replyStop = true;
+    clearTimeout(this.replyReopen);
+    this.replyReopen = undefined;
+    const { replySubscription, replyReceiver } = this;
+    this.replySubscription = this.replyReceiver = undefined;
+    this.replySession = undefined;
+    await replySubscription?.close().catch(() => {});
+    await replyReceiver?.close().catch(() => {});
+  }
+
+  /** Sends a reply into the caller's session. A reply to a queue that does not exist, nobody is waiting for: dropped and logged, never created here. */
+  async publishReply(replyTo: string, message: OutboundTransportMessage): Promise<void> {
+    if (!this.client || !this.started) throw new TransportUnavailableError("Cannot reply: the transport is not started (or was stopped).");
+    const { queue, sessionId } = replyTargetFor(replyTo);
+    // A live caller receives a reply in milliseconds; the TTL only bounds one to a caller that is gone. A response carries no x-expires-at today, so one minute applies;
+    // when present it bounds the reply (1 second to 1 hour).
+    const at = Date.parse(message.headers[H.expiresAt] ?? "");
+    const ttl = Math.min(3_600_000, Math.max(1000, Number.isNaN(at) ? REPLY_TTL_MS : at - Date.now()));
+    const sb: ServiceBusMessage = {
+      body: message.body, contentType: "application/json", messageId: message.headers[H.messageId], correlationId: message.headers[H.correlationId],
+      applicationProperties: { ...message.headers }, sessionId, timeToLive: ttl,
+    };
+    try {
+      await this.sender(queue, true).sendMessages(sb);
+      this.sendProblem = 0;
+    } catch (ex) {
+      if (isNotFound(ex)) {
+        await this.dropSender(queue, true);
+        this.log.warn(`Dropped a reply to ${replyTo}: the reply queue ${queue} does not exist`);   // nobody is waiting; as on RabbitMQ, not an error
+        return;
+      }
+      if (isDenied(ex)) throw new PublishRejectedError(`Not authorized to send to '${queue}': ${(ex as Error).message}`, { cause: ex });
+      const code = codeOf(ex);
+      if (code === "MessageSizeExceeded" || code === "MessagingEntityDisabled") throw new PublishRejectedError(`Service Bus refused the reply for '${queue}': ${(ex as Error).message}`, { cause: ex });
+      if (code === "ServerBusy" || code === "QuotaExceeded" || isCredentialFailure(ex)) throw new TransportUnavailableError(`Service Bus did not accept the reply for '${queue}' (${(ex as Error).message}); try again later.`, { cause: ex });
+      this.sendProblem = Date.now();
+      throw new PublishOutcomeUnknownError(`Service Bus did not confirm the reply for '${queue}' (${(ex as Error).message}).`, { cause: ex });
     }
   }
 

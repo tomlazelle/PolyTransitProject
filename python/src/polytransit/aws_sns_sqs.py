@@ -716,7 +716,6 @@ class AwsSnsSqsTransport(MessageTransport):
                     await self._ensure_reply_queue()
                     continue
                 response = await sqs.receive_message(QueueUrl=url, MaxNumberOfMessages=10, WaitTimeSeconds=opts.wait_time_seconds, MessageAttributeNames=["All"])
-                self._last_problem = 0.0
                 batch = response.get("Messages", [])
                 for message in batch:
                     try:

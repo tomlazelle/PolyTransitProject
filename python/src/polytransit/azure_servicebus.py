@@ -596,8 +596,6 @@ class AzureServiceBusTransport(MessageTransport):
                     window = 0.0   # the session lock lasts as long as the queue's lock duration (unknown for an existing queue: learned from the first lock)
                     while not stop.is_set():
                         batch = await receiver.receive_messages(max_message_count=10, max_wait_time=self._options.receive_wait)
-                        if batch:
-                            self._last_problem = 0.0
                         for message in batch:
                             try:
                                 await on_reply(InboundTransportMessage(_body(message), _headers(message.application_properties), message.message_id))
@@ -614,7 +612,6 @@ class AzureServiceBusTransport(MessageTransport):
             except asyncio.CancelledError:
                 raise
             except Exception as ex:  # noqa: BLE001 - the SDK reconnects by itself; back off so a broken namespace is not a hot loop
-                self._note_problem()
                 if isinstance(ex, (_sb.MessagingEntityNotFoundError, _sb.ServiceBusAuthorizationError, _sb.ServiceBusAuthenticationError)):
                     log.error("Cannot receive replies from %s: %s", queue, ex)
                 else:
