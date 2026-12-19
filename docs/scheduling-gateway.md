@@ -104,3 +104,7 @@ A caller sees and changes only schedules it owns. Idempotency keys are scoped to
 * **Races.** Cancel or reschedule during dispatch is `409 too_late` and changes nothing; `200 cancelled` guarantees nothing will be published.
 * **Gateway down.** Scheduling calls fail (connection error or `503`); publishing and consuming are unaffected, and stored schedules are still dispatched by the workers.
 * **Contracts.** Only the configured contracts and versions are accepted; the payload is validated before anything is stored. The payload is never returned or logged.
+
+## .NET client
+
+`PolyTransit.Scheduling.Gateway` (`dotnet/src/PolyTransit.Scheduling.Gateway/`) implements `IMessageScheduler` over this API: `services.AddGatewayScheduling(o => { o.BaseUrl; o.Token or o.TokenProvider; o.ExpectedTransport; o.Timeout })`. Its hosted service reads `GET /v1/capabilities` at start (an unreachable gateway is retried on first use) and fails on an API version other than 1 or a `transport` other than `ExpectedTransport` (an older gateway reporting none is accepted). A write whose answer is lost raises `SchedulerUnavailableException` with `MaybeApplied = true`; repeat a create only with an idempotency key.
