@@ -21,7 +21,7 @@ classifiers = [
   "Typing :: Typed",
 ]
 dependencies = [
-  "aio-pika>=9.5,<11",
+  "aio-pika>=10.2.7,<11",
   "httpx>=0.27,<1",
   "jsonschema>=4.23,<5",
   "rfc3339-validator>=0.1.4",
