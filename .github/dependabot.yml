@@ -40,18 +40,23 @@ updates:
       - dependency-name: "dotnet/*"
         update-types: ["version-update:semver-major"]
 
+  # Library ranges are a promise to consumers: a bump must not raise a floor (`>=9.5` becoming `>=10.2.7` would exclude users on 9.x). `widen` adds the
+  # new version to the range instead of replacing the lower bound.
   - package-ecosystem: pip
     directory: /python
     schedule: { interval: weekly }
+    versioning-strategy: widen
 
   - package-ecosystem: gomod
     directory: /go
     schedule: { interval: weekly }
 
   # @types/node must match the oldest Node we support (engines >=20, tested on 22), so its major is held back.
+  # `lockfile-only`: package.json (including the optional peer ranges consumers see) stays as written; package-lock.json moves to the newest allowed version.
   - package-ecosystem: npm
     directory: /typescript
     schedule: { interval: weekly }
+    versioning-strategy: lockfile-only
     ignore:
       - dependency-name: "@types/node"
         update-types: ["version-update:semver-major"]
