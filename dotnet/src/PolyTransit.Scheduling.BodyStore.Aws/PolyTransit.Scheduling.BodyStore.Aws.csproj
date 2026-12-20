@@ -6,7 +6,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="AWSSDK.S3" Version="4.1.100" />
+    <PackageReference Include="AWSSDK.S3" Version="4.1.100.2" />
   </ItemGroup>
 
   <PropertyGroup>
