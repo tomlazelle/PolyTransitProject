@@ -18,10 +18,7 @@ builder.Services.AddSingleton<ISchemaValidator, JsonSchemaNetSchemaValidator>();
 builder.Services.AddSingleton(sp => RegistryStorageOptions.From(sp.GetRequiredService<IConfiguration>(), sp.GetRequiredService<IHostEnvironment>()));
 builder.Services.AddSingleton<IContractRepository>(sp => sp.GetRequiredService<RegistryStorageOptions>().CreateRepository());
 builder.Services.AddSingleton(sp => new CompatibilityPolicy(sp.GetRequiredService<IConfiguration>()));
-builder.Services.AddSingleton<IContractNotifier>(sp =>
-    sp.GetRequiredService<IConfiguration>()["Notifications:AmqpUrl"] is { Length: > 0 } url
-        ? new RabbitMqContractNotifier(new Uri(url), sp.GetRequiredService<ILogger<RabbitMqContractNotifier>>())
-        : new NoopContractNotifier());
+builder.Services.AddSingleton<IContractNotifier>(sp => ContractNotifierFactory.Create(sp.GetRequiredService<IConfiguration>(), sp.GetRequiredService<ILoggerFactory>()));
 builder.Services.AddSingleton(sp => RegistryLimits.From(sp.GetRequiredService<IConfiguration>())); // an invalid limit fails startup
 builder.Services.AddSingleton(sp => new ContractService(
     sp.GetRequiredService<IContractRepository>(), sp.GetRequiredService<ISchemaValidator>(), sp.GetRequiredService<CompatibilityPolicy>(),
@@ -41,7 +38,7 @@ var auth = app.Services.GetRequiredService<RegistryAuthOptions>(); // an invalid
 if (auth.Mode == AuthMode.Jwt) // also initializes the bearer options now (e.g. an http Authority without RequireHttpsMetadata=false), not on the first request
     _ = app.Services.GetRequiredService<Microsoft.Extensions.Options.IOptionsMonitor<JwtBearerOptions>>().Get(JwtBearerDefaults.AuthenticationScheme);
 _ = app.Services.GetRequiredService<IContractRepository>(); // a missing or unknown Registry:Storage setting fails startup, not the first request
-_ = app.Services.GetRequiredService<IContractNotifier>(); // an invalid Notifications:AmqpUrl fails startup (it does not connect)
+_ = app.Services.GetRequiredService<IContractNotifier>(); // an invalid Notifications setting fails startup (no notifier connects at startup)
 _ = app.Services.GetRequiredService<CompatibilityPolicy>(); // an invalid Compatibility setting fails startup, not the first request
 
 // Optional bootstrap: Seeding:Directory points at a folder of canonical schemas (see ContractSeeder).
