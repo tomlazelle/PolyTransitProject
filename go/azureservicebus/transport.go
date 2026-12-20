@@ -106,6 +106,10 @@ type Options struct {
 	MaxDeliveryCount int32
 	// OperationTimeout bounds one send; past it the outcome is unknown (default 30 s).
 	OperationTimeout time.Duration
+	// NotificationSubscription is the name of an existing subscription on the topic polytransit.contracts to listen on for registry
+	// notifications (Listen is enough, nothing is created). Without it every process creates its own ntf-<32 hex> subscription (needs
+	// CreateIfMissing and Manage on the topic), deleted at stop and removed by the broker after an hour idle.
+	NotificationSubscription string
 
 	Logger *slog.Logger
 }
@@ -145,6 +149,10 @@ type Transport struct {
 	receiverFailed atomic.Bool
 
 	replies replyState
+
+	onNotify    func(ctx context.Context, body []byte)
+	onReconnect func(ctx context.Context)
+	notifier    *notifier
 
 	statMu sync.Mutex
 	stats  Stats
@@ -200,6 +208,11 @@ func New(applicationName string, o Options) (*Transport, error) {
 	if _, err := SubscriptionFor(applicationName); err != nil {
 		return nil, err
 	}
+	if o.NotificationSubscription != "" {
+		if _, err := SubscriptionFor(o.NotificationSubscription); err != nil {
+			return nil, err
+		}
+	}
 	log := o.Logger
 	if log == nil {
 		log = slog.Default()
@@ -211,7 +224,7 @@ func New(applicationName string, o Options) (*Transport, error) {
 func (t *Transport) Provider() string { return Provider }
 
 func (t *Transport) Capabilities() polytransit.Capabilities {
-	c := polytransit.CapEvents | polytransit.CapConsuming | polytransit.CapCommands | polytransit.CapRequestReply | polytransit.CapEventRouteProvisioning | polytransit.CapPreprovisionedResources | polytransit.CapFailedMessageInspect | polytransit.CapFailedMessageCount | polytransit.CapFailedMessageReplay
+	c := polytransit.CapEvents | polytransit.CapConsuming | polytransit.CapCommands | polytransit.CapRequestReply | polytransit.CapEventRouteProvisioning | polytransit.CapNotifications | polytransit.CapPreprovisionedResources | polytransit.CapFailedMessageInspect | polytransit.CapFailedMessageCount | polytransit.CapFailedMessageReplay
 	if !t.o.DisableManagementAPI {
 		c |= polytransit.CapCreatesResources
 	}
@@ -376,6 +389,9 @@ func (t *Transport) start(ctx context.Context) error {
 	if err := t.startReplies(ctx); err != nil {
 		return err
 	}
+	if err := t.startNotifications(ctx); err != nil {
+		return err
+	}
 	t.mu.Lock()
 	for _, e := range entities {
 		var receiver *azservicebus.Receiver
@@ -406,12 +422,17 @@ func (t *Transport) teardown() {
 	loops := t.loops
 	senders := t.senders
 	client := t.client
+	notifier := t.notifier
+	t.notifier = nil
 	t.loops, t.senders, t.topics, t.client, t.admin = nil, map[string]*azservicebus.Sender{}, map[string]bool{}, nil, nil
 	t.mu.Unlock()
 	if cancel != nil {
 		cancel()
 	}
 	t.stopReplies()
+	if notifier != nil {
+		notifier.stop() // before the client closes: it deletes its subscription
+	}
 	ctx, done := context.WithTimeout(context.Background(), 10*time.Second)
 	defer done()
 	for _, l := range loops {

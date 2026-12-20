@@ -2,7 +2,7 @@
 
 Contract-governed **events** over Azure Service Bus topics and subscriptions (PT-936) point-to-point **commands** over queues (PT-937) and **request/response** (#301) for the Go SDK. It uses the same entity names, message properties and settlement behaviour as the
 .NET adapter ([Azure Service Bus (.NET)](azure-service-bus.md), ADR 016) and the [Python](azure-service-bus-python.md) and [TypeScript](azure-service-bus-typescript.md) adapters, so a Go producer and a .NET, Python or
-TypeScript consumer (or the reverse) exchange real Service Bus messages. **Registry notifications and native scheduling are not supported** here and fail
+TypeScript consumer (or the reverse) exchange real Service Bus messages. **Native scheduling is not supported** here and fails
 explicitly (`*polytransit.UnsupportedCapabilityError`); settlement, lock renewal and loss, redelivery, dead-lettering and the PostgreSQL outbox through this adapter are described under [Reliability](#reliability-how-settlement-maps-to-service-bus) (PT-938).
 
 The adapter is **its own Go module**, `github.com/tomlazelle/PolyTransitProject/go/azureservicebus` (directory `go/azureservicebus`), so a RabbitMQ-only application's `go.mod` never lists an Azure SDK:
@@ -136,6 +136,10 @@ The [Go outbox](outbox-go.md) dispatches events and commands through this transp
 | `OperationTimeout` | 30s | one broker operation; past it a send's outcome is unknown |
 | `Logger` | `slog.Default()` | |
 
+## Registry notifications
+
+`Config.RefreshOnNotification` or `m.OnContractPublished(handler, onResync)` works on this transport: the process listens on the topic `polytransit.contracts` that a registry with `Notifications:Transport=azureservicebus` announces on (design `docs/contract-notifications-cloud-design.md`, wire `docs/azure-service-bus.md`; the topic is created by your infrastructure code, never by the transport). Each process gets its own subscription `ntf-<32 hex>` (auto-delete after an hour idle, deleted at stop, created again if the broker removed it), which needs `ProvisioningMode: CreateIfMissing` with the management API and Manage on the topic. `Options.NotificationSubscription` listens on an existing subscription instead (Listen is enough, nothing is created; the only mode on the emulator). Notifications are hints; the runtime reconciles with the registry after the listener starts and after a receive problem (at most once a minute). Tested on a Service Bus emulator of its own (`conformance/servicebus/notifications-emulator-config.json`, port 5674, `go/azureservicebus/notifications_test.go`); the per-process subscription is not exercised there and nothing ran on a real namespace.
+
 ## Tests
 
 `go/azureservicebus/transport_test.go` and `reliability_test.go` (every disposition, lock renewal and loss, the broker's delivery limit, replay identity, the counters, a paused broker, and the outbox: they also need PostgreSQL, `POLYTRANSIT_POSTGRES_URL`, and for the paused-broker tests `POLYTRANSIT_ASB_PAUSE_CMD` / `POLYTRANSIT_ASB_UNPAUSE_CMD`, for example `docker pause polytransit-servicebus-servicebus-1`, which must run on the host that can reach Docker). In `transport_test.go` the first group needs no broker. The rest run against the Service Bus **emulator** (`docker compose -f docker-compose.servicebus.yml up -d --wait`, `POLYTRANSIT_ASB_CONNECTION_STRING`;
@@ -172,6 +176,6 @@ report, _ := admin.ReplayEvents(ctx, "orders.placed", "billing", azureservicebus
 
 ## Limits
 
-* Events, commands and requests; notifications, native scheduling and FIFO are not supported. There is no command-line failed-message tool; the library is [below](#failed-messages-inspect-count-replay).
+* Events, commands, requests and registry notifications; native scheduling and FIFO are not supported. There is no command-line failed-message tool; the library is [below](#failed-messages-inspect-count-replay).
 * The .NET standalone outbox dispatcher is not run against this adapter in CI, there is no OpenTelemetry meter, the real-namespace run covers retry, poison, inbox duplicates and the outbox redelivery identity ([run](https://github.com/tomlazelle/PolyTransitProject/actions/runs/49916154018)) but not the paused-broker scenarios, and the sample `Outbox.Worker` publishes over RabbitMQ only, so it cannot be pointed at this adapter without extending the sample.
 * Ordering is not guaranteed and delivery is at-least-once: use the [inbox](idempotency.md).
