@@ -220,12 +220,12 @@ func TestCreatesNothingByDefaultAndDeclaresWhatItSupports(t *testing.T) {
 		t.Error("the default provisioning mode creates resources")
 	}
 	caps := tr.Capabilities()
-	for _, c := range []polytransit.Capabilities{polytransit.CapEvents, polytransit.CapConsuming, polytransit.CapCommands, polytransit.CapRequestReply, polytransit.CapEventRouteProvisioning, polytransit.CapCreatesResources, polytransit.CapPreprovisionedResources} {
+	for _, c := range []polytransit.Capabilities{polytransit.CapEvents, polytransit.CapConsuming, polytransit.CapCommands, polytransit.CapRequestReply, polytransit.CapEventRouteProvisioning, polytransit.CapCreatesResources, polytransit.CapPreprovisionedResources, polytransit.CapNotifications} {
 		if caps&c == 0 {
 			t.Errorf("capability %v missing", c)
 		}
 	}
-	for _, c := range []polytransit.Capabilities{polytransit.CapNotifications, polytransit.CapDelayedDelivery} {
+	for _, c := range []polytransit.Capabilities{polytransit.CapDelayedDelivery} {
 		if caps&c != 0 {
 			t.Errorf("capability %v is claimed", c)
 		}

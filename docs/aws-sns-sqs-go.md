@@ -2,7 +2,7 @@
 
 Contract-governed **events** over AWS SNS topics fanned out to SQS Standard queues (PT-946) point-to-point **commands** over direct SQS queues (PT-947) and **request/response** (#301) for the Go SDK. It uses the same resource names, queue attributes and message layout as the
 .NET adapter ([AWS SNS/SQS (.NET)](aws-sns-sqs.md)) and the [Python](aws-sns-sqs-python.md) and [TypeScript](aws-sns-sqs-typescript.md) adapters, so a Go producer and a .NET, Python or
-TypeScript consumer (or the reverse) exchange real SNS/SQS messages. **Registry notifications, native scheduling and FIFO are not supported** and fail explicitly with
+TypeScript consumer (or the reverse) exchange real SNS/SQS messages. **Native scheduling and FIFO are not supported** and fail explicitly with
 `*polytransit.UnsupportedCapabilityError`; a command is never degraded to an event. page covers PT-946 events and PT-947 commands: publish, subscribe, provisioning, outcome classification and health. A basic settlement (ack, retry, defer, park) is in place because a consumer needs it; the reliability behaviour and the PostgreSQL outbox through the adapter are PT-948 ([below](#reliability-how-settlement-maps-to-sqs)).
 
 The adapter is **its own Go module**, `github.com/tomlazelle/PolyTransitProject/go/awssnssqs` (directory `go/awssnssqs`), so a RabbitMQ-only application's `go.mod` never lists an AWS SDK:
@@ -153,6 +153,10 @@ sdl, _ := admin.InspectSubscriptionFailures(ctx, "orders.placed", "billing", aws
 * **Subscription failures** (`InspectSubscriptionFailures`, `CountSubscriptionFailures`) read `<queue>__sdl` with SNS's `ERROR_CODE` and `ERROR_MESSAGE`, stage `publish-to-subscription`; replay is not offered for them.
 * **Refusals.** A missing permission is an `UnsupportedCapabilityError` naming the capability and the IAM action; a wrong or expired credential is not reported as a missing permission; a missing queue is a `ResourceMissingError`. Needs `sqs:GetQueueUrl`, `sqs:ReceiveMessage`, `sqs:ChangeMessageVisibility` (inspect), `sqs:GetQueueAttributes` (count), and for replay also `sqs:DeleteMessage` on the parking queue and `sqs:SendMessage` on the source queue.
 * **Tests.** `go/awssnssqs/admin_test.go`: fake-SQS tests of a refused permission, a copy rejected midway, a failed delete, a foreign message, the loop guard, the dry run and batch renewal, and a LocalStack test of a real failing consumer inspected, counted and replayed under the same id.
+
+## Registry notifications
+
+`Config.RefreshOnNotification` or `m.OnContractPublished(handler, onResync)` works on this transport: the process listens on its own queue `<prefix><application>__contracts__<16 hex>`, subscribed with raw delivery to the SNS topic `pt-polytransit_pcontracts` that a registry with `Notifications:Transport=awssnssqs` publishes to (design `docs/contract-notifications-cloud-design.md`, wire `docs/aws-sns-sqs.md`). The queue is created even under `VerifyExisting` (needs `sqs:CreateQueue`, `SetQueueAttributes`, `TagQueue`, `GetQueueAttributes`, `DeleteQueue`, `ListQueues` on `<prefix><application>__contracts__*` and `sns:Subscribe`, `Unsubscribe`, `ListSubscriptionsByTopic` on the topic), kept alive every 5 minutes, deleted with its subscription at a graceful stop, recreated if a sibling swept it, and abandoned ones of this application are removed at the next start. `Options.NotificationQueue` listens on an existing, already subscribed queue instead and creates nothing. The topic is never created: a missing one fails startup naming it. Notifications are hints; the runtime reconciles with the registry after the listener starts and after a receive problem (at most once a minute). Tested on LocalStack (`go/awssnssqs/notifications_test.go`), which does not enforce IAM; not run on a real account.
 
 ## Tests
 

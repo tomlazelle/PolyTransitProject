@@ -151,6 +151,10 @@ type Options struct {
 	OperationTimeout time.Duration
 	// MaxRetries is the SDK's retries of a call before the failure is reported (default 3; negative for none).
 	MaxRetries int
+	// NotificationQueue is the name of an existing queue, subscribed to the topic pt-polytransit_pcontracts with raw delivery, to listen on for
+	// registry notifications (nothing is created). Without it every process creates its own queue <prefix><application>__contracts__<16 hex>
+	// with its SNS subscription, deleted at stop (needs sqs:CreateQueue and sns:Subscribe), even under VerifyExisting.
+	NotificationQueue string
 
 	Logger *slog.Logger
 }
@@ -191,6 +195,10 @@ type Transport struct {
 	handlers  sync.WaitGroup
 
 	replies replyState
+
+	onNotify    func(ctx context.Context, body []byte)
+	onReconnect func(ctx context.Context)
+	notifier    *notifier
 
 	sendProblem  atomic.Int64 // unix nanoseconds of the last publishing problem; 0 = none
 	recvProblem  atomic.Int64 // the same for receiving: a success on one side never hides a failure on the other
@@ -272,6 +280,11 @@ func New(applicationName string, o Options) (*Transport, error) {
 	case o.OperationTimeout < 0:
 		return nil, errors.New("awssnssqs: OperationTimeout must not be negative")
 	}
+	if o.NotificationQueue != "" {
+		if _, err := check(o.NotificationQueue, MaxQueueLength, o.NotificationQueue, "an SQS queue"); err != nil {
+			return nil, fmt.Errorf("awssnssqs: %w", err)
+		}
+	}
 	log := o.Logger
 	if log == nil {
 		log = slog.Default()
@@ -283,7 +296,7 @@ func New(applicationName string, o Options) (*Transport, error) {
 func (t *Transport) Provider() string { return Provider }
 
 func (t *Transport) Capabilities() polytransit.Capabilities {
-	return polytransit.CapEvents | polytransit.CapConsuming | polytransit.CapCommands | polytransit.CapRequestReply | polytransit.CapEventRouteProvisioning | polytransit.CapCreatesResources | polytransit.CapPreprovisionedResources |
+	return polytransit.CapEvents | polytransit.CapConsuming | polytransit.CapCommands | polytransit.CapRequestReply | polytransit.CapEventRouteProvisioning | polytransit.CapNotifications | polytransit.CapCreatesResources | polytransit.CapPreprovisionedResources |
 		polytransit.CapFailedMessageInspect | polytransit.CapFailedMessageCount | polytransit.CapFailedMessageReplay
 }
 
@@ -495,12 +508,22 @@ func (t *Transport) start(ctx context.Context) error {
 		t.log.Info("Consumer started", "queue", p.queue, "contract", p.ep.Contract.String())
 	}
 	t.mu.Unlock()
-	return t.startReplies(ctx)
+	if err := t.startReplies(ctx); err != nil {
+		return err
+	}
+	return t.startNotifications(ctx)
 }
 
 // teardown forgets every client (a failed start, and the end of Stop).
 func (t *Transport) teardown() {
 	t.stopReplies() // before the clients are forgotten: it deletes this process's reply queue
+	t.mu.Lock()
+	notifier := t.notifier
+	t.notifier = nil
+	t.mu.Unlock()
+	if notifier != nil {
+		notifier.stop() // before the clients are forgotten: it deletes its queue and subscription
+	}
 	t.mu.Lock()
 	t.started = false
 	cancel, loops := t.runCancel, t.loops

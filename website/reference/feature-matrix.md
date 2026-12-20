@@ -37,8 +37,8 @@ Be careful how you read it. Each cell describes the shipped SDK path for that tr
 | Contract refresh | Azure Service Bus | native | none | none | none |
 | Contract refresh | AWS SNS/SQS | native | none | none | none |
 | Registry notifications | RabbitMQ | native | native | native | native |
-| Registry notifications | Azure Service Bus | native | native | native | none |
-| Registry notifications | AWS SNS/SQS | native | native | native | none |
+| Registry notifications | Azure Service Bus | native | native | native | native |
+| Registry notifications | AWS SNS/SQS | native | native | native | native |
 | Code generation | Any transport | native (3) | native (3) | native (3) | native (3) |
 
 ## Reliability
@@ -71,7 +71,7 @@ Be careful how you read it. Each cell describes the shipped SDK path for that tr
 
 ## What is not in the table
 
-- **Request and response** works on every transport in all four SDKs. **Registry notifications** work on RabbitMQ in every SDK and on Azure and AWS in .NET, Python and TypeScript (not yet Go). **Failed-message admin** on the clouds is a library in all four SDKs (inspect, count and replay; no `polytransit-admin` command and no purge). See [Inspecting and replaying failures](/operations/replay).
+- **Request and response** works on every transport in all four SDKs. **Registry notifications** work on RabbitMQ in every SDK and on Azure and AWS in every SDK. **Failed-message admin** on the clouds is a library in all four SDKs (inspect, count and replay; no `polytransit-admin` command and no purge). See [Inspecting and replaying failures](/operations/replay).
 - **Outbox.** All four SDKs have a transactional outbox over PostgreSQL that shares one table and dispatches events and commands through any transport that supports them. .NET also has SQL Server, MongoDB and RavenDB stores. The Python, TypeScript and Go outboxes are PostgreSQL only, write no ordering keys and have no automatic poison replay. The TypeScript and Go outboxes have not yet been run against the .NET writer and worker samples; Python's has. The standalone .NET outbox dispatcher has not been run against the Python, TypeScript or Go cloud adapters. See [Transactional outbox](/guide/outbox).
 - **Inbox.** It is opt-in, with in-memory and PostgreSQL stores. Duplicate suppression does not mean exactly-once external side effects. See [Idempotent consumers](/guide/idempotency).
 - **AWS** supports Standard topics and queues, not FIFO.
