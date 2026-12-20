@@ -27,6 +27,10 @@ Each NuGet package carries its own `README.md` (in its project folder, packed th
 
 The ecosystems publish independently, so a failure in one leaves the others published. All four publish jobs are safe to run again for the same version (NuGet `--skip-duplicate`, PyPI `skip-existing`, npm checks the registry first, Go skips tags that exist), so after a workflow defect fix the workflow and repeat the release for the ecosystems that did not publish. A skipped version is never overwritten: if the content of a published version was wrong, fix forward with the next version. The first release (`v0.1.0-alpha.1`) hit two defects only a real release shows: `dotnet pack --no-build` failed on the Admin tool, and npm trusted publishing needs npm 11.5.1 or newer (Node 22 ships npm 10).
 
+## Versions, support and rollback
+
+All ecosystems of a release share one version. Only the latest prerelease is supported, and a faulty release is replaced by a higher one (the old one is unlisted on NuGet, yanked on PyPI, deprecated on npm; Go tags are never moved). What may be upgraded independently (SDKs, registry, gateway, outbox functions), the support window and the rollback guidance per component are in [compatibility.md](compatibility.md#upgrade-support-and-rollback-policy-before-10). Run the cross-version interop harness below against the previous release before publishing.
+
 ## Public-feed smoke (local only)
 
 `packaging/verify-*.sh` test locally built artifacts. The public-feed smoke checks what the registries actually serve for one pinned release, from clean directories outside the repository. It is **local only and never part of CI**: it installs published artifacts and can take many minutes.
