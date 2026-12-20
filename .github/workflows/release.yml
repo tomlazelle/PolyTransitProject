@@ -93,7 +93,7 @@ jobs:
       - run: |
           python -m pip install build
           python -m build python --outdir dist
-      - uses: pypa/gh-action-pypi-publish@release/v1
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
         with:
           packages-dir: dist
           skip-existing: true   # a re-run after another ecosystem failed must not stop on the version PyPI already has

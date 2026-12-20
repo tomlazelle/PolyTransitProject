@@ -32,6 +32,14 @@ updates:
       - dependency-name: "dotnet/*"
         update-types: ["version-update:semver-major"]
 
+  # The registry image's own Dockerfile (floating aspnet:10.0 / sdk:10.0 tags; keep the .NET 10 line).
+  - package-ecosystem: docker
+    directory: /dotnet/src/PolyTransit.ContractRegistry.Api
+    schedule: { interval: weekly }
+    ignore:
+      - dependency-name: "dotnet/*"
+        update-types: ["version-update:semver-major"]
+
   - package-ecosystem: pip
     directory: /python
     schedule: { interval: weekly }

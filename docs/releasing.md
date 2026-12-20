@@ -7,7 +7,7 @@ happens and how to run the checks yourself.
 
 | Ecosystem | Artifact | Version source |
 | --- | --- | --- |
-| NuGet | 19 library packages, one per `IsPackable` project under `dotnet/src` (core, three transports, four outbox providers, inbox, scheduling providers and body stores, `PolyTransit.Admin`, `PolyTransit.ContractCli`) | `<Version>` in `dotnet/Directory.Build.props` |
+| NuGet | 20 library packages, one per `IsPackable` project under `dotnet/src` (core, three transports, four outbox providers, inbox, scheduling providers and body stores, `PolyTransit.Admin`, `PolyTransit.ContractCli`) | `<Version>` in `dotnet/Directory.Build.props` |
 | PyPI | `polytransit` (wheel and sdist) | `version` in `python/pyproject.toml` (PEP 440: `0.1.0a1` for `0.1.0-alpha.1`) |
 | npm | `polytransit` (published with provenance, tag `next`) | `typescript/package.json` |
 | Go | the core module `github.com/tomlazelle/PolyTransitProject/go` (tag `go/vX.Y.Z`) and the adapter modules `.../go/azureservicebus` and `.../go/awssnssqs` (tags `go/azureservicebus/vX.Y.Z` and `go/awssnssqs/vX.Y.Z`) | the git tags, one version for all three |
@@ -73,9 +73,28 @@ In the repository an adapter's `go.mod` has `replace github.com/tomlazelle/PolyT
 Add `<IsPackable>true</IsPackable>` and a description to its project, then a scenario to `packaging/consumer/` (a `PackageReference` condition in `PackageConsumer.csproj`, a branch in `Program.cs`) and its name
 to the list in `verify-dotnet.sh`. The script fails when a packable project produces no package, so a new library cannot be forgotten.
 
+## Supply chain: what is attached, how to verify, how it stays current
+
+What each release carries (the first release that includes the image and Cosign steps is the next one; none of it is verifiable on `0.1.0-alpha.2` or earlier):
+
+| Artifact | Attached | How a consumer verifies it |
+| --- | --- | --- |
+| Registry image | SLSA provenance (`mode=max`), an SBOM (BuildKit attestation), a keyless Cosign signature on the image digest | `cosign verify docker.io/<user>/polytransit-registry@sha256:<digest> --certificate-oidc-issuer https://token.actions.githubusercontent.com --certificate-identity-regexp '^https://github\.com/tomlazelle/PolyTransitProject/\.github/workflows/publish-registry-image\.yml@refs/(heads/main|tags/v.+)$'`; the attestations: `docker buildx imagetools inspect <image>:<version> --format '{{ json .Provenance }}'` and `--format '{{ json .SBOM }}'` |
+| npm | provenance attestation from `npm publish --provenance` | `npm audit signatures` in a project that depends on it, or `npm view polytransit@<version> dist.attestations` |
+| PyPI | trusted publishing (OIDC); the publish action uploads PEP 740 attestations | the file's page on pypi.org shows the publisher, or `pypi-attestations verify pypi --repository https://github.com/tomlazelle/PolyTransitProject <file URL>` |
+| NuGet | trusted publishing (OIDC); nuget.org signs every package it hosts | `dotnet nuget verify <package>.nupkg` checks the repository signature |
+
+Pin the image by digest in anything you deploy (`image: ...@sha256:<digest>`; the tag `latest` moves). Docker Hub shows the digest for each tag, and the publish job's summary prints it.
+
+The CI job `registry-image-scan` builds the image on the current base image on every run, writes a CycloneDX SBOM (kept as the artifact `registry-image-sbom`) and fails on a CRITICAL vulnerability that has a fix (on a pull request it only reports, because a new advisory must not block unrelated changes; on `main` it fails, and a re-run on the refreshed base image clears it). The scanner is Trivy, run as a container pinned by digest (not an action); update the digest and the version comment together. Unfixed vulnerabilities and HIGH ones are not gating (a HIGH finding in the base image is cleared by rebuilding on the current base image: the Dockerfile uses floating tags, so release a new image; Dependabot's docker entry for `dotnet/src/PolyTransit.ContractRegistry.Api` proposes tag changes such as a new major); read the full report with the same command locally. A first local scan on a stale cached base image showed fixable CRITICAL findings in the .NET runtime; the same image rebuilt on a fresh `aspnet:10.0` was clean, so rebuild with `--pull` before blaming the code.
+
+Workflow permissions are least-privilege: every workflow defaults to `contents: read`; `id-token: write` is granted to the jobs that publish through OIDC (`nuget`, `pypi`, `npm`, and the image job for Cosign), each behind the protected `release` environment, and to the Pages deploy in `website.yml` (environment `github-pages`); `ci-gate` adds only `actions: read` and the Go tagging job `contents: write`. Actions from GitHub (`actions/*`) and Docker are referenced by major tag; third-party actions that publish or sign (`pypa/gh-action-pypi-publish`, `sigstore/cosign-installer`) are pinned by commit SHA with the version in a comment, and Dependabot updates the pins. The image's `latest` tag moves only after the Cosign signature exists.
+
+Dependency updates: Dependabot proposes weekly updates for NuGet (grouped; Microsoft major bumps are held back because they are a .NET upgrade), npm, pip, Go modules, GitHub Actions and Docker base images (`.github/dependabot.yml`). A base-image update is how the registry image gets runtime security fixes: merge it and release a new image.
+
 ## Not verified here
 
-Publishing itself (it needs the real registries and your trusted-publisher setup) and installation from the public feeds are not exercised until a release is made; the checks above install from the packed files.
+The Cosign signature, the image SBOM and PyPI attestations (they appear only on a real release). Publishing itself (it needs the real registries and your trusted-publisher setup) and installation from the public feeds are not exercised until a release is made; the checks above install from the packed files.
 
 ## Feature parity gate
 
