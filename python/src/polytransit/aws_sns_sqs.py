@@ -8,7 +8,8 @@ The queue message body is the canonical JSON envelope; every header travels in o
 attributes per message). Messages a handler gave up on are moved to the queue's parking queue (``<queue>__dlq``) with a reason attribute.
 
 This module needs the optional ``aws`` extra (``pip install "polytransit[aws]"``); importing ``polytransit`` itself never loads it. Point-to-point commands (PT-941) go straight to one SQS queue per endpoint and contract. Request/response
-(docs/request-response-cloud-design.md) gives every process one short-lived reply queue. Notifications and native scheduling are not supported here and fail deterministically
+(docs/request-response-cloud-design.md) gives every process one short-lived reply queue. Registry notifications (docs/contract-notifications-cloud-design.md) are heard through a
+queue of their own per process, subscribed to the SNS topic ``pt-polytransit_pcontracts``. Native scheduling is not supported here and fails deterministically
 (:class:`~polytransit.transport.UnsupportedTransportCapabilityError`).
 
 >>> from polytransit.aws_sns_sqs import AwsSnsSqsOptions, AwsSnsSqsTransport
@@ -59,6 +60,11 @@ PARKING_SUFFIX = "__dlq"
 SUBSCRIPTION_DEAD_LETTER_SUFFIX = "__sdl"
 COMMAND_SUFFIX = "__cmd"
 REPLY_INFIX = "__reply__"
+NOTIFICATION_INFIX = "__contracts__"
+#: The registry announces published contracts on the SNS topic named after this contract-like name (the .NET registry and adapters use the same).
+NOTIFICATION_TOPIC_NAME = "polytransit.contracts"
+NOTIFICATION_RESYNC_DELAY = 5.0
+NOTIFICATION_MIN_RESYNC_INTERVAL = 60.0
 #: A reply queue of a crashed process is deleted by the next start of the same application once it is this idle (a live process touches its queue more often).
 REPLY_QUEUE_MAX_IDLE = 15 * 60.0
 REPLY_QUEUE_TOUCH_EVERY = 5 * 60.0
@@ -118,6 +124,16 @@ def command_queue_for(prefix: str, endpoint: str, contract_name: str) -> str:
 def reply_queue_prefix_for(prefix: str, application_name: str) -> str:
     """The name every reply queue of ``application_name`` starts with (what the start-up sweep lists)."""
     return prefix + escape(application_name) + REPLY_INFIX
+
+
+def notification_queue_prefix_for(prefix: str, application_name: str) -> str:
+    """The name every contract-notification queue of ``application_name`` starts with (what the start-up sweep lists)."""
+    return prefix + escape(application_name) + NOTIFICATION_INFIX
+
+
+def notification_queue_for(prefix: str, application_name: str, instance: str) -> str:
+    """The queue one running process owns to receive the registry's announcements: ``<prefix><app>__contracts__<instance>``."""
+    return _check(notification_queue_prefix_for(prefix, application_name) + instance, MAX_QUEUE_LENGTH, application_name, "an SQS contract-notification queue")
 
 
 def reply_queue_for(prefix: str, reply_address: str) -> str:
@@ -196,10 +212,15 @@ class AwsSnsSqsOptions:
     operation_timeout: float = 30.0
     #: Retries of a call inside the SDK before the failure is reported.
     max_retries: int = 3
+    #: Registry notifications: the name of an existing queue, subscribed to the topic ``pt-polytransit_pcontracts`` with raw delivery, to listen on (nothing is created). Without it
+    #: every process creates its own queue ``<prefix><application>__contracts__<16 hex>`` with its SNS subscription, deleted at stop (needs sqs:CreateQueue and sns:Subscribe).
+    notification_queue: str | None = None
 
     def validate(self) -> None:
         """Raise ``ValueError`` for settings that cannot work. Called when the transport is built, before any connection."""
         validate_prefix(self.name_prefix)
+        if self.notification_queue is not None:
+            _check(self.notification_queue, MAX_QUEUE_LENGTH, self.notification_queue, "an SQS queue")
         if not self.region or not self.region.strip():
             raise ValueError("region is required.")
         if bool(self.access_key_id) != bool(self.secret_access_key):
@@ -255,7 +276,7 @@ class AwsSnsSqsTransport(MessageTransport):
         self.application_name = application_name
         self._options = options
         self.capabilities = (TransportCapabilities.EVENTS | TransportCapabilities.CONSUMING | TransportCapabilities.COMMANDS | TransportCapabilities.REQUEST_REPLY
-                             | TransportCapabilities.EVENT_ROUTE_PROVISIONING
+                             | TransportCapabilities.EVENT_ROUTE_PROVISIONING | TransportCapabilities.NOTIFICATIONS
                              | TransportCapabilities.CREATES_RESOURCES | TransportCapabilities.PREPROVISIONED_RESOURCES | TransportCapabilities.FAILED_MESSAGE_INSPECT
                              | TransportCapabilities.FAILED_MESSAGE_COUNT | TransportCapabilities.FAILED_MESSAGE_REPLAY)
         self._publishes: list[ContractIdentity] = []
@@ -276,6 +297,16 @@ class AwsSnsSqsTransport(MessageTransport):
         self._reply_keepalive_task: asyncio.Task[None] | None = None
         self._reply_queue_lock = asyncio.Lock()
         self._touch_toggle = False
+        self._notify_task: asyncio.Task[None] | None = None
+        self._notify_stop = asyncio.Event()
+        self._notify_queue: str | None = None               # the queue this process listens on
+        self._notify_owned = False                          # this process created it (and deletes it with its subscription)
+        self._notify_url: str | None = None
+        self._notify_subscription: str | None = None
+        self._notify_topic_arn = ""
+        self._reconnect_callbacks: list[Callable[[], Awaitable[None]]] = []
+        self._last_resync = 0.0
+        self._resync_task: asyncio.Task[None] | None = None
         self._workers: list[asyncio.Task[None]] = []
         self._retry = RetrySchedule(5, 0.0, 0.0, 1.0, False)
         self._stopping = asyncio.Event()
@@ -345,6 +376,7 @@ class AwsSnsSqsTransport(MessageTransport):
     async def _dispose_clients(self) -> None:
         self._started = False
         await self._cancel_reply_tasks()
+        await self._stop_notifications()
         self._topic_arns.clear()
         self._command_urls.clear()
         self._reply_targets.clear()
@@ -353,6 +385,225 @@ class AwsSnsSqsTransport(MessageTransport):
         if stack is not None:
             with contextlib.suppress(Exception):
                 await stack.aclose()
+
+    # -- notifications --------------------------------------------------------------------------------------
+    def on_reconnect(self, callback: Callable[[], Awaitable[None]]) -> None:
+        """Run ``callback`` when notifications may have been missed: after the listener starts and after a receive problem (at most once a minute)."""
+        if callback not in self._reconnect_callbacks:
+            self._reconnect_callbacks.append(callback)
+
+    def _schedule_resync(self, recovered: bool = False) -> None:
+        if not self._reconnect_callbacks or self._notify_stop.is_set() or (self._resync_task is not None and not self._resync_task.done()):
+            return
+        if not recovered and self._last_resync and time.monotonic() - self._last_resync < NOTIFICATION_MIN_RESYNC_INTERVAL:   # a recovery always reconciles
+            return
+        self._resync_task = asyncio.create_task(self._resync(), name="sqs:notification-resync")
+
+    async def _resync(self) -> None:
+        stop = self._notify_stop
+        with contextlib.suppress(asyncio.TimeoutError):
+            await asyncio.wait_for(stop.wait(), NOTIFICATION_RESYNC_DELAY)
+        if stop.is_set():
+            return
+        self._last_resync = time.monotonic()
+        for callback in list(self._reconnect_callbacks):
+            try:
+                await callback()
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001
+                log.exception("Reconciling contracts after a notification listener problem failed")
+
+    async def start_notifications(self, on_notification: Callable[[bytes], Awaitable[None]]) -> None:
+        """Listen for the registry's contract-published notifications on this process's own queue, subscribed to the SNS topic ``pt-polytransit_pcontracts``."""
+        if self._sqs is None or not self._started:
+            raise StartupError("The AWS SNS/SQS transport has not been started.")
+        await self._stop_notifications()   # a second start replaces the first
+        self._notify_stop = asyncio.Event()
+        self._last_resync = 0.0
+        topic = topic_for(self._options.name_prefix, NOTIFICATION_TOPIC_NAME)
+        try:
+            self._notify_topic_arn = await self._topic_arn(topic)
+            if self._options.notification_queue:
+                name = self._options.notification_queue
+                self._notify_queue = name
+                self._notify_url = await self._queue_url(name, "notification queue")
+                await self._verify_subscription(self._notify_topic_arn, topic, await self._queue_arn(self._notify_url), name)   # subscribed, with raw delivery
+            else:
+                await self._sweep_abandoned_notification_queues()
+                await self._create_notification_queue(topic)
+        except (TransportResourceMissingError, StartupError):
+            await self._stop_notifications()
+            raise
+        except Exception as ex:  # noqa: BLE001
+            await self._stop_notifications()
+            if _is_denied(ex):
+                raise self._notification_denied(self._notify_queue or topic, ex) from ex
+            if self.is_unreachable(ex):
+                raise StartupError(f"AWS SNS/SQS unavailable: {ex}") from ex
+            raise
+        self._notify_task = asyncio.create_task(self._notification_loop(on_notification), name=f"sqs:notifications#{self._notify_queue}")
+        log.info("Listening for contract notifications on %s", self._notify_queue)
+        self._schedule_resync()   # anything announced while no listener existed is repaired by reconciling now
+
+    def _notification_denied(self, resource: str, ex: BaseException) -> TransportResourceMissingError:
+        prefix = notification_queue_prefix_for(self._options.name_prefix, self.application_name)
+        topic = topic_for(self._options.name_prefix, NOTIFICATION_TOPIC_NAME)
+        return TransportResourceMissingError(resource, f"Not authorized for contract notifications on '{resource}': the identity needs sqs:CreateQueue, SetQueueAttributes, TagQueue, "
+                                                       f"GetQueueAttributes, DeleteQueue, ListQueues on '{prefix}*' and sns:Subscribe, Unsubscribe, ListSubscriptionsByTopic on '{topic}' "
+                                                       f"(or name an existing, subscribed queue in notification_queue). ({ex})")
+
+    async def _create_notification_queue(self, topic: str) -> None:
+        """Created even under VERIFY_EXISTING (the second exception, docs/contract-notifications-cloud-design.md): a per-process queue cannot exist in infrastructure code."""
+        name = notification_queue_for(self._options.name_prefix, self.application_name, uuid.uuid4().hex[:16])
+        try:
+            self._notify_url = (await self._sqs.create_queue(QueueName=name, Attributes={"MessageRetentionPeriod": "600", "VisibilityTimeout": "30"},
+                                                            tags={"polytransit:owner": self.application_name}))["QueueUrl"]
+            self._notify_queue, self._notify_owned = name, True
+            arn = await self._queue_arn(self._notify_url)
+            await self._sqs.set_queue_attributes(QueueUrl=self._notify_url, Attributes={"Policy": self._queue_policy(arn, self._notify_topic_arn)})
+            self._notify_subscription = (await self._sns.subscribe(TopicArn=self._notify_topic_arn, Protocol="sqs", Endpoint=arn, Attributes={"RawMessageDelivery": "true"},
+                                                                  ReturnSubscriptionArn=True))["SubscriptionArn"]
+        except BaseException as ex:
+            await self._delete_notification_queue()
+            if isinstance(ex, ClientError) and _code(ex) in _NO_TOPIC:
+                raise TransportResourceMissingError(topic, f"The SNS topic '{topic}' does not exist; create it in your infrastructure code (the registry publishes to it, "
+                                                           "applications subscribe to it).") from ex
+            raise
+
+    async def _delete_notification_queue(self) -> None:
+        subscription, self._notify_subscription = self._notify_subscription, None
+        url, owned = self._notify_url, self._notify_owned
+        self._notify_owned = False
+        if subscription is not None and self._sns is not None:
+            try:
+                await asyncio.shield(self._sns.unsubscribe(SubscriptionArn=subscription))
+            except Exception as ex:  # noqa: BLE001
+                log.debug("Could not remove the notification subscription; the next start of this application removes it: %s", ex)
+        if owned and url is not None and self._sqs is not None:
+            try:
+                await asyncio.shield(self._sqs.delete_queue(QueueUrl=url))
+                log.info("Notification queue %s deleted", self._notify_queue)
+            except Exception as ex:  # noqa: BLE001
+                log.debug("Could not delete the notification queue %s; the next start of this application removes it: %s", self._notify_queue, ex)
+
+    async def _stop_notifications(self) -> None:
+        self._notify_stop.set()
+        tasks = [t for t in (self._notify_task, self._resync_task) if t is not None]
+        self._notify_task = self._resync_task = None
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.wait(tasks, timeout=10)
+        await self._delete_notification_queue()
+        self._notify_queue = self._notify_url = None
+
+    async def _notification_loop(self, on_notification: Callable[[bytes], Awaitable[None]]) -> None:
+        """Receives announcements until stopped. Best effort: each is deleted after it was handed on, never retried. A broken receive is retried after a growing pause; a queue another
+        instance swept as abandoned (this process was suspended for 15 minutes) is created again, or the process would stay deaf."""
+        stop, failures, last_touch = self._notify_stop, 0, time.monotonic()
+        opts = self._options
+        while not stop.is_set():
+            try:
+                sqs, url = self._sqs, self._notify_url
+                if sqs is None or url is None:
+                    return
+                response = await sqs.receive_message(QueueUrl=url, MaxNumberOfMessages=10, WaitTimeSeconds=opts.wait_time_seconds)
+                if failures:
+                    failures = 0
+                    self._schedule_resync(recovered=True)   # the receive works again: repair what the outage swallowed
+                batch = response.get("Messages", [])
+                for message in batch:
+                    try:
+                        await on_notification(message["Body"].encode("utf-8"))
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception:  # noqa: BLE001
+                        log.warning("A contract notification could not be processed", exc_info=True)
+                    try:
+                        await sqs.delete_message(QueueUrl=url, ReceiptHandle=message["ReceiptHandle"])
+                    except Exception as ex:  # noqa: BLE001
+                        if isinstance(ex, asyncio.CancelledError):
+                            raise
+                        log.debug("Could not delete a notification message: %s", ex)
+                if self._notify_owned and time.monotonic() - last_touch >= REPLY_QUEUE_TOUCH_EVERY:
+                    last_touch = time.monotonic()
+                    self._touch_toggle = not self._touch_toggle   # a different value each time: SQS may not count an unchanged attribute as a modification
+                    await sqs.set_queue_attributes(QueueUrl=url, Attributes={"VisibilityTimeout": "31" if self._touch_toggle else "30"})
+                if not batch and opts.wait_time_seconds == 0:
+                    await asyncio.sleep(1.0)   # short polling returns at once: never a tight request loop
+            except asyncio.CancelledError:
+                raise
+            except Exception as ex:  # noqa: BLE001
+                failures += 1
+                if isinstance(ex, ClientError) and _code(ex) in _NO_QUEUE:
+                    if not opts.notification_queue:
+                        log.warning("The notification queue %s disappeared; creating a new one", self._notify_queue)
+                        try:
+                            old, self._notify_owned, self._notify_subscription = self._notify_subscription, False, None   # the queue is gone: nothing to delete
+                            if old is not None:
+                                with contextlib.suppress(Exception):
+                                    await self._sns.unsubscribe(SubscriptionArn=old)   # its subscription is not: it would stay on the topic, delivering to nothing
+                            await self._create_notification_queue(topic_for(opts.name_prefix, NOTIFICATION_TOPIC_NAME))
+                            last_touch, failures = time.monotonic(), 0
+                            self._schedule_resync()
+                            continue
+                        except asyncio.CancelledError:
+                            raise
+                        except Exception as again:  # noqa: BLE001
+                            log.error("Could not recreate the notification queue: %s", again)
+                    else:
+                        log.warning("The notification queue %s does not exist", self._notify_queue)
+                    pause = 30.0
+                else:
+                    log.warning("Contract notification listener problem on %s: %s", self._notify_queue, ex)
+                    self._schedule_resync()
+                    pause = min(60.0, 2.0 * 2 ** min(failures, 5))
+                with contextlib.suppress(asyncio.TimeoutError):
+                    await asyncio.wait_for(stop.wait(), pause)
+
+    async def _sweep_abandoned_notification_queues(self) -> None:
+        """Deletes this application's notification queues that nothing has touched for 15 minutes, and their subscriptions: the leftovers of crashed processes. Best effort."""
+        sqs = self._sqs
+        prefix = notification_queue_prefix_for(self._options.name_prefix, self.application_name)
+        try:
+            token: str | None = None
+            while True:
+                page = await sqs.list_queues(QueueNamePrefix=prefix, MaxResults=100, **({"NextToken": token} if token else {}))
+                for url in page.get("QueueUrls", []):
+                    name = url[url.rfind("/") + 1:]
+                    if len(name) != len(prefix) + 16:
+                        continue
+                    try:
+                        attributes = (await sqs.get_queue_attributes(QueueUrl=url, AttributeNames=["LastModifiedTimestamp", "QueueArn"]))["Attributes"]
+                        if time.time() - float(attributes["LastModifiedTimestamp"]) < REPLY_QUEUE_MAX_IDLE:
+                            continue
+                        await self._unsubscribe_endpoint(attributes["QueueArn"])
+                        await sqs.delete_queue(QueueUrl=url)
+                        log.info("Deleted the abandoned notification queue %s", name)
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as ex:  # noqa: BLE001
+                        log.debug("Could not clean up notification queue %s: %s", name, ex)
+                token = page.get("NextToken")
+                if not token:
+                    break
+        except asyncio.CancelledError:
+            raise
+        except Exception as ex:  # noqa: BLE001
+            log.warning("Could not list this application's notification queues to remove abandoned ones (sqs:ListQueues, sqs:GetQueueAttributes, sqs:DeleteQueue on '%s*', "
+                        "sns:ListSubscriptionsByTopic, sns:Unsubscribe): %s", prefix, ex)
+
+    async def _unsubscribe_endpoint(self, queue_arn: str) -> None:
+        token: str | None = None
+        while True:
+            page = await self._sns.list_subscriptions_by_topic(TopicArn=self._notify_topic_arn, **({"NextToken": token} if token else {}))
+            for subscription in page.get("Subscriptions", []):
+                if subscription.get("Endpoint") == queue_arn:
+                    await self._sns.unsubscribe(SubscriptionArn=subscription["SubscriptionArn"])
+            token = page.get("NextToken")
+            if not token:
+                return
 
     async def stop(self) -> None:
         await self.stop_consuming()

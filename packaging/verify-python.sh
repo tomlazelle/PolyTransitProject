@@ -51,7 +51,7 @@ python3 -m venv "$work/azure-env"
 from polytransit import TransportCapabilities
 from polytransit.azure_servicebus import AzureServiceBusOptions, AzureServiceBusTransport
 t = AzureServiceBusTransport("app", AzureServiceBusOptions(connection_string="Endpoint=sb://x;SharedAccessKeyName=k;SharedAccessKey=v"))
-assert t.provider == "azure-service-bus" and TransportCapabilities.EVENTS in t.capabilities and TransportCapabilities.COMMANDS in t.capabilities and TransportCapabilities.REQUEST_REPLY in t.capabilities and TransportCapabilities.NOTIFICATIONS not in t.capabilities
+assert t.provider == "azure-service-bus" and TransportCapabilities.EVENTS in t.capabilities and TransportCapabilities.COMMANDS in t.capabilities and TransportCapabilities.REQUEST_REPLY in t.capabilities and TransportCapabilities.NOTIFICATIONS in t.capabilities
 print("python azure extra ok")
 PY
 # With the extra the AWS transport imports and declares only what it supports (PT-940).
@@ -61,7 +61,7 @@ python3 -m venv "$work/aws-env"
 from polytransit import TransportCapabilities
 from polytransit.aws_sns_sqs import AwsSnsSqsOptions, AwsSnsSqsTransport
 t = AwsSnsSqsTransport("app", AwsSnsSqsOptions(region="eu-west-1"))
-assert t.provider == "aws-sns-sqs" and TransportCapabilities.EVENTS in t.capabilities and TransportCapabilities.COMMANDS in t.capabilities and TransportCapabilities.REQUEST_REPLY in t.capabilities and TransportCapabilities.NOTIFICATIONS not in t.capabilities
+assert t.provider == "aws-sns-sqs" and TransportCapabilities.EVENTS in t.capabilities and TransportCapabilities.COMMANDS in t.capabilities and TransportCapabilities.REQUEST_REPLY in t.capabilities and TransportCapabilities.NOTIFICATIONS in t.capabilities
 print("python aws extra ok")
 PY
 "$work/clean-env/bin/polytransit-admin" --help > /dev/null && echo "polytransit-admin entry point ok"

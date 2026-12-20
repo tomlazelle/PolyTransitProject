@@ -18,7 +18,7 @@
       "tests": [
         "dotnet/tests/PolyTransit.Client.Tests/TransportCapabilityTests.cs"
       ],
-      "note": "Request/reply on the clouds is supported by all four SDKs (net-azure-replies, net-aws-replies, python-azure-replies, python-aws-replies, typescript-azure-replies, typescript-aws-replies, go-azure-replies, go-aws-replies). Registry notification listeners exist for .NET (net-azure-notifications, net-aws-notifications); Python, TypeScript and Go do not have them yet. Failed-message inspection, counting and replay on the clouds are a library API (net-cloud-admin), not a CLI."
+      "note": "Request/reply on the clouds is supported by all four SDKs (net-azure-replies, net-aws-replies, python-azure-replies, python-aws-replies, typescript-azure-replies, typescript-aws-replies, go-azure-replies, go-aws-replies). Registry notification listeners exist for .NET (net-azure-notifications, net-aws-notifications); Python has them too (python-azure-notifications, python-aws-notifications); TypeScript and Go do not yet. Failed-message inspection, counting and replay on the clouds are a library API (net-cloud-admin), not a CLI."
     },
     "python-outbox": {
       "sources": [
@@ -266,7 +266,7 @@
       "tests": [
         "python/tests/test_refresh.py"
       ],
-      "note": "Manual/reconcile contract refresh; accepted versions and periodic refresh are also available. Refresh is core code over registry HTTP: the manual and periodic paths are tested on a transport that is not RabbitMQ, so they apply unchanged to the Azure Service Bus and AWS SNS/SQS adapters. Announcement-triggered refresh needs the Notifications capability (unsupported on the clouds)."
+      "note": "Manual/reconcile contract refresh; accepted versions and periodic refresh are also available. Refresh is core code over registry HTTP: the manual and periodic paths are tested on a transport that is not RabbitMQ, so they apply unchanged to the Azure Service Bus and AWS SNS/SQS adapters. Announcement-triggered refresh needs the Notifications capability (on the clouds: .NET and Python only, see the notifications row)."
     },
     "python-notifications": {
       "sources": [
@@ -275,7 +275,7 @@
       "tests": [
         "python/tests/test_notifications.py"
       ],
-      "note": "Registry notifications over RabbitMQ; no cloud listener."
+      "note": "Registry notifications over RabbitMQ; the cloud listeners are python-azure-notifications and python-aws-notifications."
     },
     "python-admin": {
       "sources": [
@@ -348,7 +348,7 @@
       "tests": [
         "typescript/test/refresh.test.ts"
       ],
-      "note": "Manual/reconcile contract refresh; accepted versions and periodic refresh are also available. Refresh is core code over registry HTTP: the manual and periodic paths are tested on a transport that is not RabbitMQ, so they apply unchanged to the Azure Service Bus and AWS SNS/SQS adapters. Announcement-triggered refresh needs the Notifications capability (unsupported on the clouds)."
+      "note": "Manual/reconcile contract refresh; accepted versions and periodic refresh are also available. Refresh is core code over registry HTTP: the manual and periodic paths are tested on a transport that is not RabbitMQ, so they apply unchanged to the Azure Service Bus and AWS SNS/SQS adapters. Announcement-triggered refresh needs the Notifications capability (on the clouds: .NET and Python only, see the notifications row)."
     },
     "typescript-notifications": {
       "sources": [
@@ -434,7 +434,7 @@
         "go/refresh_test.go",
         "go/accepted_versions_test.go"
       ],
-      "note": "Manual/reconcile contract refresh, accepted versions (AcceptVersions) and the periodic refresh timer (ContractRefreshInterval). Refresh is core code over registry HTTP: the manual and periodic paths are tested on a transport that is not RabbitMQ, so they apply unchanged to the Azure Service Bus and AWS SNS/SQS adapters. Announcement-triggered refresh needs the Notifications capability (unsupported on the clouds)."
+      "note": "Manual/reconcile contract refresh, accepted versions (AcceptVersions) and the periodic refresh timer (ContractRefreshInterval). Refresh is core code over registry HTTP: the manual and periodic paths are tested on a transport that is not RabbitMQ, so they apply unchanged to the Azure Service Bus and AWS SNS/SQS adapters. Announcement-triggered refresh needs the Notifications capability (on the clouds: .NET and Python only, see the notifications row)."
     },
     "go-notifications": {
       "sources": [
@@ -466,7 +466,7 @@
         "python/tests/test_azure_servicebus.py",
         "python/tests/test_azure_servicebus_reliability.py"
       ],
-      "note": "Optional azure extra (polytransit.azure_servicebus): contract-governed events over Service Bus topics and subscriptions with the .NET entity names and wire format, one copy per subscribed application, competing workers per application, schema validation, VERIFY_EXISTING and CREATE_IF_MISSING, publish-outcome classification, health. Tested against the Service Bus emulator in CI; the real-namespace CREATE_IF_MISSING test is gated and no real-cloud run is recorded. Events and commands (queues, missing endpoint unroutable): no request/reply, notifications or native scheduling; settlement, lock renewal and loss, the broker's delivery limit, dead-lettering, replay identity and the Python outbox dispatching through the adapter are tested against the emulator (PT-932); the .NET standalone outbox dispatcher is not run against it. The core inbox suppresses a duplicate delivery on Azure commands (tested with the in-memory store)."
+      "note": "Optional azure extra (polytransit.azure_servicebus): contract-governed events over Service Bus topics and subscriptions with the .NET entity names and wire format, one copy per subscribed application, competing workers per application, schema validation, VERIFY_EXISTING and CREATE_IF_MISSING, publish-outcome classification, health. Tested against the Service Bus emulator in CI; the real-namespace CREATE_IF_MISSING test is gated and no real-cloud run is recorded. Events and commands (queues, missing endpoint unroutable): no native scheduling (request/reply and notifications have their own rows); settlement, lock renewal and loss, the broker's delivery limit, dead-lettering, replay identity and the Python outbox dispatching through the adapter are tested against the emulator (PT-932); the .NET standalone outbox dispatcher is not run against it. The core inbox suppresses a duplicate delivery on Azure commands (tested with the in-memory store)."
     },
     "python-aws-events": {
       "sources": [
@@ -478,7 +478,7 @@
         "python/tests/test_aws_sns_sqs.py",
         "python/tests/test_aws_sns_sqs_reliability.py"
       ],
-      "note": "Optional aws extra (polytransit.aws_sns_sqs): contract-governed events over SNS topics fanned out to SQS queues with the .NET names, raw message delivery and polytransit-headers wire format, one copy per subscribed application, competing workers per queue, schema validation, VERIFY_EXISTING and CREATE_IF_MISSING, publish-outcome classification, health, visibility extension, parking queue. Tested against LocalStack 4.4 in CI; the real-AWS CREATE_IF_MISSING test is gated and no real-cloud run is recorded. Events and commands (direct SQS queues, a missing endpoint unroutable, an inbox-suppressed duplicate tested with the in-memory store); request/reply, notifications and native scheduling raise UnsupportedTransportCapabilityError; settlement, visibility extension and expiry, SQS redrive to the parking queue, replay identity, duplicates with the inbox, a paused broker and the Python outbox dispatching through the adapter are tested against LocalStack and PostgreSQL (PT-942); the .NET standalone outbox dispatcher is not run against it."
+      "note": "Optional aws extra (polytransit.aws_sns_sqs): contract-governed events over SNS topics fanned out to SQS queues with the .NET names, raw message delivery and polytransit-headers wire format, one copy per subscribed application, competing workers per queue, schema validation, VERIFY_EXISTING and CREATE_IF_MISSING, publish-outcome classification, health, visibility extension, parking queue. Tested against LocalStack 4.4 in CI; the real-AWS CREATE_IF_MISSING test is gated and no real-cloud run is recorded. Events and commands (direct SQS queues, a missing endpoint unroutable, an inbox-suppressed duplicate tested with the in-memory store); native scheduling raises UnsupportedTransportCapabilityError (request/reply and notifications have their own rows); settlement, visibility extension and expiry, SQS redrive to the parking queue, replay identity, duplicates with the inbox, a paused broker and the Python outbox dispatching through the adapter are tested against LocalStack and PostgreSQL (PT-942); the .NET standalone outbox dispatcher is not run against it."
     },
     "typescript-azure-servicebus": {
       "sources": [
@@ -742,6 +742,24 @@
         "dotnet/tests/PolyTransit.IntegrationTests/RegistryCloudNotifierTests.cs"
       ],
       "note": "The registry publishes to the SNS topic pt-polytransit_pcontracts and every instance refreshes the announced version through its own queue and subscription (created and removed by the listener, or a named NotificationQueue), tested on LocalStack. LocalStack does not enforce IAM, so the refusal of a missing right is not exercised; not run on a real account (#295)."
+    },
+    "python-azure-notifications": {
+      "sources": [
+        "python/src/polytransit/azure_servicebus.py"
+      ],
+      "tests": [
+        "python/tests/test_azure_servicebus_notifications.py"
+      ],
+      "note": "The Python Azure transport listens on the topic polytransit.contracts (the .NET registry announces on it) and the runtime refreshes the announced version. Tested on a Service Bus emulator of its own with a named subscription only (the emulator has no management API); the per-process subscription (needs Manage) is not exercised and nothing ran on a real namespace (#295)."
+    },
+    "python-aws-notifications": {
+      "sources": [
+        "python/src/polytransit/aws_sns_sqs.py"
+      ],
+      "tests": [
+        "python/tests/test_aws_sns_sqs_notifications.py"
+      ],
+      "note": "The Python AWS transport listens through its own queue and SNS subscription on pt-polytransit_pcontracts (or a named queue), removed at stop, recreated when swept. Tested on LocalStack, which does not enforce IAM; nothing ran on a real account (#295)."
     }
   },
   "rows": [
@@ -1206,9 +1224,9 @@
           ]
         },
         "notifications": {
-          "implementation": "unsupported",
+          "implementation": "native",
           "evidence": [
-            "cloud-gaps"
+            "python-azure-notifications"
           ]
         },
         "admin": {
@@ -1316,9 +1334,9 @@
           ]
         },
         "notifications": {
-          "implementation": "unsupported",
+          "implementation": "native",
           "evidence": [
-            "cloud-gaps"
+            "python-aws-notifications"
           ]
         },
         "admin": {

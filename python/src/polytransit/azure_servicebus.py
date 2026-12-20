@@ -7,8 +7,8 @@ applications each get their own copy. A Python producer and a .NET consumer (or 
 
 This module needs the optional ``azure`` extra (``pip install "polytransit[azure]"``); importing ``polytransit`` itself never loads it, so a
 RabbitMQ-only application pulls in no Azure SDK. Request/response (docs/request-response-cloud-design.md) uses one session-enabled reply queue per
-application, one session per process. Notifications and native scheduling are not supported and fail
-deterministically (:class:`~polytransit.transport.UnsupportedTransportCapabilityError`).
+application, one session per process. Registry notifications (docs/contract-notifications-cloud-design.md) are heard on the topic ``polytransit.contracts`` through a
+subscription of their own per process. Native scheduling is not supported and fails deterministically (:class:`~polytransit.transport.UnsupportedTransportCapabilityError`).
 
 >>> from polytransit.azure_servicebus import AzureServiceBusOptions, AzureServiceBusTransport
 >>> transport = AzureServiceBusTransport("billing", AzureServiceBusOptions(connection_string="Endpoint=sb://...;..."))
@@ -62,6 +62,10 @@ MAX_SUBSCRIPTION_LENGTH = 50
 TARGET_APPLICATION_PROPERTY = "x-target-application"
 TARGET_RULE_NAME = "polytransit-target"
 COMMAND_QUEUE_SUFFIX = "._command"
+#: The registry announces published contracts on this topic (the .NET registry and adapters use the same name).
+NOTIFICATION_TOPIC = "polytransit.contracts"
+NOTIFICATION_RESYNC_DELAY = 5.0
+NOTIFICATION_MIN_RESYNC_INTERVAL = 60.0
 #: Seconds after a connection problem during which the transport reports itself not ready (the SDK reconnects by itself and gives no positive signal; a publish in the window is "not sent", safe to retry).
 PROBLEM_WINDOW = 10.0
 
@@ -173,6 +177,9 @@ class AzureServiceBusOptions:
     max_retries: int = 3
     #: Seconds a receiver waits for a message before polling again (also the longest a stop waits for an idle receiver).
     receive_wait: float = 5.0
+    #: Registry notifications: the name of an existing subscription on the topic ``polytransit.contracts`` to listen on (Listen is enough, nothing is created). Without it
+    #: every process creates its own ``ntf-<32 hex>`` subscription (needs ``CREATE_IF_MISSING`` and Manage on the topic), deleted at stop, removed by the broker after an hour idle.
+    notification_subscription: str | None = None
 
     def validate(self) -> None:
         """Raise ``ValueError`` for settings that cannot work. Called when the transport is built, before any connection."""
@@ -201,6 +208,8 @@ class AzureServiceBusOptions:
             raise ValueError("max_retries must not be negative.")
         if self.receive_wait <= 0:
             raise ValueError("receive_wait must be positive.")
+        if self.notification_subscription is not None:
+            subscription_for(self.notification_subscription)   # raises ValueError for a name that can never be a subscription
 
 
 def _headers(properties: Any) -> dict[str, str]:
@@ -230,7 +239,7 @@ class AzureServiceBusTransport(MessageTransport):
         self.application_name = application_name
         self._options = options
         self.capabilities = (TransportCapabilities.EVENTS | TransportCapabilities.CONSUMING | TransportCapabilities.COMMANDS | TransportCapabilities.REQUEST_REPLY
-                             | TransportCapabilities.EVENT_ROUTE_PROVISIONING
+                             | TransportCapabilities.EVENT_ROUTE_PROVISIONING | TransportCapabilities.NOTIFICATIONS
                              | TransportCapabilities.PREPROVISIONED_RESOURCES | TransportCapabilities.FAILED_MESSAGE_INSPECT | TransportCapabilities.FAILED_MESSAGE_COUNT
                              | TransportCapabilities.FAILED_MESSAGE_REPLAY
                              | (TransportCapabilities.CREATES_RESOURCES if options.use_management_api else TransportCapabilities.NONE))
@@ -245,6 +254,12 @@ class AzureServiceBusTransport(MessageTransport):
         self._workers: list[asyncio.Task[None]] = []
         self._reply_task: asyncio.Task[None] | None = None
         self._reply_stop = asyncio.Event()
+        self._notify_task: asyncio.Task[None] | None = None
+        self._notify_stop = asyncio.Event()
+        self._notify_subscription: str | None = None      # the subscription this process created (and deletes), if any
+        self._reconnect_callbacks: list[Callable[[], Awaitable[None]]] = []
+        self._last_resync = 0.0
+        self._resync_task: asyncio.Task[None] | None = None
         self._retry = RetrySchedule(5, 0.0, 0.0, 1.0, False)
         self._stopping = asyncio.Event()
         self._last_problem = 0.0   # time.monotonic() of the last connection problem; 0 = none
@@ -307,6 +322,7 @@ class AzureServiceBusTransport(MessageTransport):
     async def _dispose_clients(self) -> None:
         self._started = False
         await self._stop_reply_consumer()
+        await self._stop_notifications()
         senders, self._senders = list(self._senders.values()), {}
         self._send_locks.clear()
         self._topics.clear()
@@ -316,6 +332,162 @@ class AzureServiceBusTransport(MessageTransport):
         for closer in [*(s.close for s in senders), *(x.close for x in (renewer, admin, client) if x is not None)]:
             with contextlib.suppress(Exception):
                 await closer()
+
+    # -- notifications --------------------------------------------------------------------------------------
+    def on_reconnect(self, callback: Callable[[], Awaitable[None]]) -> None:
+        """Run ``callback`` when notifications may have been missed: after the listener starts and after a receive problem (at most once a minute)."""
+        if callback not in self._reconnect_callbacks:
+            self._reconnect_callbacks.append(callback)
+
+    def _schedule_resync(self, recovered: bool = False) -> None:
+        if not self._reconnect_callbacks or self._notify_stop.is_set() or (self._resync_task is not None and not self._resync_task.done()):
+            return
+        if not recovered and self._last_resync and time.monotonic() - self._last_resync < NOTIFICATION_MIN_RESYNC_INTERVAL:   # a recovery always reconciles
+            return
+        self._resync_task = asyncio.create_task(self._resync(), name="asb:notification-resync")
+
+    async def _resync(self) -> None:
+        stop = self._notify_stop
+        with contextlib.suppress(asyncio.TimeoutError):
+            await asyncio.wait_for(stop.wait(), NOTIFICATION_RESYNC_DELAY)
+        if stop.is_set():
+            return
+        self._last_resync = time.monotonic()
+        for callback in list(self._reconnect_callbacks):
+            try:
+                await callback()
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001
+                log.exception("Reconciling contracts after a notification listener problem failed")
+
+    async def start_notifications(self, on_notification: Callable[[bytes], Awaitable[None]]) -> None:
+        """Listen for the registry's contract-published notifications on this process's own subscription of the topic ``polytransit.contracts``."""
+        if self._client is None or not self._started:
+            raise StartupError("The Azure Service Bus transport has not been started.")
+        await self._stop_notifications()   # a second start replaces the first
+        self._notify_stop = asyncio.Event()
+        self._last_resync = 0.0
+        try:
+            subscription = await self._open_notification_subscription()
+        except (TransportResourceMissingError, StartupError):
+            raise
+        except Exception as ex:  # noqa: BLE001
+            await self._stop_notifications()
+            if self.is_unreachable(ex):
+                raise StartupError(f"Azure Service Bus unavailable: {ex}") from ex
+            raise
+        self._notify_task = asyncio.create_task(self._notification_loop(subscription, on_notification), name=f"asb:notifications#{subscription}")
+        log.info("Listening for contract notifications on %s/%s", NOTIFICATION_TOPIC, subscription)
+        self._schedule_resync()   # anything announced while no listener existed is repaired by reconciling now
+
+    async def _open_notification_subscription(self) -> str:
+        """Create (or take the configured) subscription and prove it can be read, so a missing entity or right fails startup naming it."""
+        opts, topic = self._options, NOTIFICATION_TOPIC
+        if opts.notification_subscription:
+            subscription = opts.notification_subscription
+        else:
+            if opts.provisioning_mode is not TransportProvisioningMode.CREATE_IF_MISSING or self._admin is None:
+                raise TransportResourceMissingError(
+                    topic, "Contract notifications on Azure Service Bus need a subscription of their own per process: use provisioning_mode CREATE_IF_MISSING with the management API "
+                           f"(Manage on the topic '{topic}'), or name an existing subscription in notification_subscription (created by your infrastructure code).")
+            subscription = "ntf-" + uuid.uuid4().hex
+            try:
+                await self._admin.create_subscription(topic, subscription, auto_delete_on_idle=timedelta(hours=1), default_message_time_to_live=timedelta(minutes=10),
+                                                      lock_duration=timedelta(seconds=30), max_delivery_count=3, dead_lettering_on_message_expiration=False,
+                                                      user_metadata=self.application_name)
+            except ResourceNotFoundError as ex:
+                raise TransportResourceMissingError(topic, f"The Service Bus topic '{topic}' does not exist; create it in your infrastructure code (the registry announces on it, "
+                                                           "applications listen on it).") from ex
+            except (ClientAuthenticationError, HttpResponseError) as ex:
+                if isinstance(ex, ClientAuthenticationError) or ex.status_code in (401, 403):
+                    raise TransportResourceMissingError(topic, f"Not authorized to create a notification subscription on '{topic}': the identity needs Manage on that topic "
+                                                               "(or name an existing subscription in notification_subscription).") from ex
+                raise
+            self._notify_subscription = subscription
+        assert self._client is not None
+        try:
+            async with self._client.get_subscription_receiver(topic, subscription) as probe:
+                await probe.peek_messages(max_message_count=1)
+        except BaseException as ex:
+            await self._delete_notification_subscription()
+            if isinstance(ex, _sb.MessagingEntityNotFoundError):
+                raise TransportResourceMissingError(f"{topic}/{subscription}", f"The Service Bus subscription '{subscription}' on topic '{topic}' does not exist.") from ex
+            if isinstance(ex, (_sb.ServiceBusAuthorizationError, _sb.ServiceBusAuthenticationError)):
+                raise TransportResourceMissingError(f"{topic}/{subscription}", f"Not authorized to listen on subscription '{subscription}' of topic '{topic}': "
+                                                                               "the identity needs Listen (Azure Service Bus Data Receiver).") from ex
+            if isinstance(ex, (_sb.ServiceBusConnectionError, _sb.ServiceBusCommunicationError, _sb.ServiceBusServerBusyError, ConnectionError)):
+                raise StartupError(f"Azure Service Bus unavailable: {ex}") from ex
+            if isinstance(ex, (_sb.OperationTimeoutError, _sb.ServiceBusError)):
+                # The emulator reports a missing subscription as a timeout, so a timeout is reported as missing or unreachable; the operator must know which entity.
+                raise TransportResourceMissingError(f"{topic}/{subscription}", f"Could not read the notification subscription '{subscription}' on topic '{topic}' ({ex}). "
+                                                                               "It may not exist, the identity may lack Listen, or the namespace may be unreachable.") from ex
+            raise
+        return subscription
+
+    async def _delete_notification_subscription(self) -> None:
+        created, self._notify_subscription = self._notify_subscription, None
+        if created is None or self._admin is None:
+            return
+        try:
+            await asyncio.shield(self._admin.delete_subscription(NOTIFICATION_TOPIC, created))
+        except Exception as ex:  # noqa: BLE001
+            log.warning("Could not delete the notification subscription %s (the broker removes it after an hour idle): %s", created, ex)
+
+    async def _stop_notifications(self) -> None:
+        self._notify_stop.set()
+        tasks = [t for t in (self._notify_task, self._resync_task) if t is not None]
+        self._notify_task = self._resync_task = None
+        if tasks:
+            _, pending = await asyncio.wait(tasks, timeout=self._options.receive_wait + 5)
+            for task in pending:
+                task.cancel()
+            if pending:
+                await asyncio.wait(pending, timeout=5)
+        await self._delete_notification_subscription()
+
+    async def _notification_loop(self, subscription: str, on_notification: Callable[[bytes], Awaitable[None]]) -> None:
+        """Receives announcements until stopped. Best effort: they are received and deleted, never retried. A broken receiver is reopened after a growing pause; a subscription
+        the broker removed (idle for an hour) is created again, or the process would stay deaf."""
+        stop, failures = self._notify_stop, 0
+        while not stop.is_set():
+            try:
+                client = self._client
+                if client is None:
+                    return
+                receiver = client.get_subscription_receiver(NOTIFICATION_TOPIC, subscription, receive_mode=ServiceBusReceiveMode.RECEIVE_AND_DELETE, max_wait_time=self._options.receive_wait)
+                async with receiver:
+                    while not stop.is_set():
+                        batch = await receiver.receive_messages(max_message_count=10, max_wait_time=self._options.receive_wait)
+                        if failures:
+                            failures = 0
+                            self._schedule_resync(recovered=True)   # the receive works again: repair what the outage swallowed
+                        for message in batch:
+                            try:
+                                await on_notification(_body(message))
+                            except asyncio.CancelledError:
+                                raise
+                            except Exception:  # noqa: BLE001
+                                log.warning("A contract notification could not be processed", exc_info=True)
+            except asyncio.CancelledError:
+                raise
+            except Exception as ex:  # noqa: BLE001
+                failures += 1
+                log.warning("Contract notification listener problem on %s/%s: %s", NOTIFICATION_TOPIC, subscription, ex)
+                self._schedule_resync()
+                if isinstance(ex, _sb.MessagingEntityNotFoundError) and not self._options.notification_subscription:
+                    self._notify_subscription = None   # already gone: nothing to delete
+                    try:
+                        subscription = await self._open_notification_subscription()
+                        log.warning("The notification subscription disappeared; listening on the new one %s", subscription)
+                        failures = 0
+                        continue
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as again:  # noqa: BLE001
+                        log.error("Could not recreate the notification subscription: %s", again)
+                with contextlib.suppress(asyncio.TimeoutError):
+                    await asyncio.wait_for(stop.wait(), min(60.0, 2.0 * 2 ** min(failures, 5)))
 
     async def stop(self) -> None:
         await self.stop_consuming()

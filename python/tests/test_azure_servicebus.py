@@ -134,7 +134,8 @@ def test_capabilities_are_events_commands_and_requests_and_notifications_fail_wh
     for capability in (TransportCapabilities.EVENTS, TransportCapabilities.CONSUMING, TransportCapabilities.COMMANDS, TransportCapabilities.REQUEST_REPLY,
                        TransportCapabilities.EVENT_ROUTE_PROVISIONING, TransportCapabilities.CREATES_RESOURCES, TransportCapabilities.PREPROVISIONED_RESOURCES):
         assert capability in t.capabilities
-    for capability in (TransportCapabilities.NOTIFICATIONS, TransportCapabilities.DELAYED_DELIVERY, TransportCapabilities.UNROUTABLE_DETECTION):
+    assert TransportCapabilities.NOTIFICATIONS in t.capabilities   # a listener of their own, per process (test_azure_servicebus_notifications.py)
+    for capability in (TransportCapabilities.DELAYED_DELIVERY, TransportCapabilities.UNROUTABLE_DETECTION):
         assert capability not in t.capabilities
     m = Messaging("app", transport=t)
     m.sends("scratch.do:1.0", validate=False)                                     # commands are supported now
