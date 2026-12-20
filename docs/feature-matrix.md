@@ -24,7 +24,7 @@ Source and test links show implementation and coverage, **not execution results*
 | outbox | native ([net-outbox](#evidence-net-outbox)) | native ([net-outbox](#evidence-net-outbox)) · **live 2026-12-16** | native ([net-outbox](#evidence-net-outbox)) · **live 2026-12-16** |
 | scheduling | native ([net-scheduling](#evidence-net-scheduling)) | native ([net-scheduling](#evidence-net-scheduling)) | native ([net-scheduling](#evidence-net-scheduling)) |
 | refresh | native ([net-refresh](#evidence-net-refresh)) | native ([net-refresh](#evidence-net-refresh)) | native ([net-refresh](#evidence-net-refresh)) |
-| notifications | native ([net-notifications](#evidence-net-notifications)) | unsupported ([net-cloud-limits](#evidence-net-cloud-limits)) | unsupported ([net-cloud-limits](#evidence-net-cloud-limits)) |
+| notifications | native ([net-notifications](#evidence-net-notifications)) | native ([net-azure-notifications](#evidence-net-azure-notifications)) | native ([net-aws-notifications](#evidence-net-aws-notifications)) |
 | admin | native ([net-admin](#evidence-net-admin)) | native ([net-cloud-admin](#evidence-net-cloud-admin)) | native ([net-cloud-admin](#evidence-net-cloud-admin)) |
 | generation | shared-tooling ([dotnet-generation](#evidence-dotnet-generation)) | shared-tooling ([dotnet-generation](#evidence-dotnet-generation)) | shared-tooling ([dotnet-generation](#evidence-dotnet-generation)) |
 
@@ -144,7 +144,7 @@ Tests: No shipped implementation to test.
 
 ### Evidence net-cloud-limits
 
-Request/reply on the clouds is supported by all four SDKs (net-azure-replies, net-aws-replies, python-azure-replies, python-aws-replies, typescript-azure-replies, typescript-aws-replies, go-azure-replies, go-aws-replies). The cloud adapters implement no registry notification listeners. Failed-message inspection, counting and replay on the clouds are a library API (net-cloud-admin), not a CLI.
+Request/reply on the clouds is supported by all four SDKs (net-azure-replies, net-aws-replies, python-azure-replies, python-aws-replies, typescript-azure-replies, typescript-aws-replies, go-azure-replies, go-aws-replies). Registry notification listeners exist for .NET (net-azure-notifications, net-aws-notifications); Python, TypeScript and Go do not have them yet. Failed-message inspection, counting and replay on the clouds are a library API (net-cloud-admin), not a CLI.
 
 Sources: [docs/transports.md](../docs/transports.md), [docs/failed-messages.md](../docs/failed-messages.md).
 
@@ -685,6 +685,22 @@ The .NET scheduling gateway dispatches to AWS SNS/SQS (Gateway:Transport=awssnss
 Sources: [dotnet/src/PolyTransit.SchedulingGateway/GatewayTransport.cs](../dotnet/src/PolyTransit.SchedulingGateway/GatewayTransport.cs), [dotnet/src/PolyTransit.Scheduling.Postgres/SchedulingTransportRecord.cs](../dotnet/src/PolyTransit.Scheduling.Postgres/SchedulingTransportRecord.cs), [docs/scheduling-gateway-cloud-design.md](../docs/scheduling-gateway-cloud-design.md), [docs/scheduling-gateway.md](../docs/scheduling-gateway.md).
 
 Tests: [dotnet/tests/PolyTransit.IntegrationTests/SchedulingGatewayAwsTests.cs](../dotnet/tests/PolyTransit.IntegrationTests/SchedulingGatewayAwsTests.cs).
+
+### Evidence net-azure-notifications
+
+The registry announces on the topic polytransit.contracts and the listener refreshes the announced version (refresh_on_notification semantics) on the Service Bus emulator. The emulator has no management API, so the per-instance subscription (created with Manage on the topic, deleted at stop) is not exercised there: the tests listen on a named subscription (NotificationSubscription). Not run on a real namespace (#295).
+
+Sources: [dotnet/src/PolyTransit.AzureServiceBus/AzureContractNotificationListener.cs](../dotnet/src/PolyTransit.AzureServiceBus/AzureContractNotificationListener.cs), [dotnet/src/PolyTransit.ContractRegistry.Api/Notifications/CloudContractNotifiers.cs](../dotnet/src/PolyTransit.ContractRegistry.Api/Notifications/CloudContractNotifiers.cs).
+
+Tests: [dotnet/tests/PolyTransit.IntegrationTests/AzureContractNotificationTests.cs](../dotnet/tests/PolyTransit.IntegrationTests/AzureContractNotificationTests.cs), [dotnet/tests/PolyTransit.IntegrationTests/RegistryCloudNotifierTests.cs](../dotnet/tests/PolyTransit.IntegrationTests/RegistryCloudNotifierTests.cs).
+
+### Evidence net-aws-notifications
+
+The registry publishes to the SNS topic pt-polytransit_pcontracts and every instance refreshes the announced version through its own queue and subscription (created and removed by the listener, or a named NotificationQueue), tested on LocalStack. LocalStack does not enforce IAM, so the refusal of a missing right is not exercised; not run on a real account (#295).
+
+Sources: [dotnet/src/PolyTransit.AwsSnsSqs/AwsContractNotificationListener.cs](../dotnet/src/PolyTransit.AwsSnsSqs/AwsContractNotificationListener.cs), [dotnet/src/PolyTransit.ContractRegistry.Api/Notifications/CloudContractNotifiers.cs](../dotnet/src/PolyTransit.ContractRegistry.Api/Notifications/CloudContractNotifiers.cs).
+
+Tests: [dotnet/tests/PolyTransit.IntegrationTests/AwsContractNotificationTests.cs](../dotnet/tests/PolyTransit.IntegrationTests/AwsContractNotificationTests.cs), [dotnet/tests/PolyTransit.IntegrationTests/RegistryCloudNotifierTests.cs](../dotnet/tests/PolyTransit.IntegrationTests/RegistryCloudNotifierTests.cs).
 
 ## Maintenance gate
 

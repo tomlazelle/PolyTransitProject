@@ -47,6 +47,9 @@ public enum TransportCapabilities
 
     /// <summary>Reserved. No transport implements purging failed messages; it is never set.</summary>
     FailedMessagePurge = 4096,
+
+    /// <summary>The cloud adapter listens for the registry's contract-published notifications (docs/contract-notifications-cloud-design.md). Declared only while a listener is configured; the RabbitMQ listener belongs to the runtime and does not declare it.</summary>
+    ContractNotifications = 8192,
 }
 
 /// <summary>

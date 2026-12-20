@@ -185,7 +185,7 @@ See [Commands](/guide/commands) for the sending and handling API.
 ## Limits
 
 ::: warning Support
-Request and response work in all four SDKs through a session-enabled reply queue. Registry notifications and native scheduling are not supported on this transport in any SDK and fail with an unsupported-capability error; to schedule, use the [scheduling gateway](/guide/scheduling) with `Gateway__Transport=azureservicebus`. A topic with no subscription accepts and drops a message, so there is no unroutable detection. Sessions, partitioning and duplicate-detection features are not used. Per-language details are in `docs/feature-matrix.json`.
+Request and response work in all four SDKs through a session-enabled reply queue. Native scheduling is not supported on this transport in any SDK and fails with an unsupported-capability error. Registry notifications are announced on the topic `polytransit.contracts` (set `Notifications:Transport=azureservicebus` on the registry) and .NET listens with `UseAzureContractNotifications` / `RefreshContractsOnAzureNotification`: each instance creates its own `ntf-<id>` subscription (needs Manage on the topic, deleted at stop) or reads a named subscription (`NotificationSubscription`); the other SDKs do not listen yet; to schedule, use the [scheduling gateway](/guide/scheduling) with `Gateway__Transport=azureservicebus`. A topic with no subscription accepts and drops a message, so there is no unroutable detection. Sessions, partitioning and duplicate-detection features are not used. Per-language details are in `docs/feature-matrix.json`.
 :::
 
 - Delivery is at-least-once. Make handlers idempotent or turn on the [inbox](/guide/idempotency).

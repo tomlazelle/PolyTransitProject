@@ -19,6 +19,7 @@ namespace PolyTransit.IntegrationTests;
 public sealed class NotificationServiceBusFixture : IAsyncLifetime
 {
     public const string Subscription = "listener1";
+    public const string ConsumerApplication = "refreshapp";
     private ServiceBusContainer? _container;
 
     public string ConnectionString => _container!.GetConnectionString();
@@ -35,6 +36,20 @@ public sealed class NotificationServiceBusFixture : IAsyncLifetime
                     Queues = Array.Empty<object>(),
                     Topics = new[]
                     {
+                        new
+                        {
+                            Name = "orders.order-submitted",
+                            Properties = new { DefaultMessageTimeToLive = "PT1H", RequiresDuplicateDetection = false },
+                            Subscriptions = new[]
+                            {
+                                new
+                                {
+                                    Name = ConsumerApplication,
+                                    Properties = new { DeadLetteringOnMessageExpiration = false, DefaultMessageTimeToLive = "PT1H", LockDuration = "PT30S", MaxDeliveryCount = 10, RequiresSession = false },
+                                    Rules = Array.Empty<object>(),
+                                },
+                            },
+                        },
                         new
                         {
                             Name = ContractPublished.ExchangeName,
