@@ -511,15 +511,17 @@ export class Messaging {
     };
   }
 
+  private readonly resyncAfterReconnect = async (): Promise<void> => {
+    if (this.o.refreshOnNotification) await this.reconcileContracts(); // notifications may have been missed while disconnected
+    if (this.notifyResync) await this.notifyResync();
+  };
+
   private async startNotifications(): Promise<void> {
     requireCapability(this.transport, TransportCapabilities.Notifications, "Registry notifications are delivered over the broker.");
     const t = this.transport;
     if (!isNotificationTransport(t)) throw new StartupError(`The '${t.provider}' transport cannot receive notifications.`);
     if (this.notifyResync || this.o.refreshOnNotification) {
-      t.onReconnect(async () => {
-        if (this.o.refreshOnNotification) await this.reconcileContracts(); // notifications may have been missed while disconnected
-        if (this.notifyResync) await this.notifyResync();
-      });
+      t.onReconnect(this.resyncAfterReconnect);   // one stable function: a transport keeps one callback per identity, so a restart does not stack duplicates
     }
     await t.startNotifications((body) => this.processNotification(body));
   }

@@ -10,7 +10,8 @@
  *
  * This is a separate entry point (`polytransit/aws-sns-sqs`) with `@aws-sdk/client-sns`, `@aws-sdk/client-sqs` and `@aws-sdk/client-sts` as optional peer dependencies, so importing
  * `polytransit` never loads an AWS SDK. Point-to-point commands (PT-944) go straight to one SQS queue per endpoint and contract, never through SNS. Request/response (docs/request-response-cloud-design.md) gives every process one short-lived
- * reply queue. Notifications and native scheduling are not supported and fail deterministically (`UnsupportedTransportCapabilityError`).
+ * reply queue. Registry notifications (docs/contract-notifications-cloud-design.md) are heard through a
+ * queue of their own per process, subscribed to the SNS topic `pt-polytransit_pcontracts`. Native scheduling is not supported here and fails deterministically (`UnsupportedTransportCapabilityError`).
  */
 import {
   ChangeMessageVisibilityCommand, CreateQueueCommand, DeleteMessageCommand, DeleteQueueCommand, GetQueueAttributesCommand, GetQueueUrlCommand, ListQueuesCommand, ReceiveMessageCommand,
@@ -19,7 +20,7 @@ import {
 import { randomUUID } from "node:crypto";
 import * as topology from "./topology.js";
 import {
-  CreateTopicCommand, GetSubscriptionAttributesCommand, GetTopicAttributesCommand, ListSubscriptionsByTopicCommand, PublishCommand, SNSClient, SubscribeCommand,
+  CreateTopicCommand, GetSubscriptionAttributesCommand, GetTopicAttributesCommand, ListSubscriptionsByTopicCommand, PublishCommand, SNSClient, SubscribeCommand, UnsubscribeCommand,
 } from "@aws-sdk/client-sns";
 import { GetCallerIdentityCommand, STSClient } from "@aws-sdk/client-sts";
 import type { ContractIdentity } from "./contracts.js";
@@ -30,7 +31,7 @@ import { RetrySchedule } from "./retry.js";
 import {
   TransportCapabilities, TransportProvisioningMode, TransportResourceMissingError, UnsupportedTransportCapabilityError, classifyPublishOutcome,
   type ConsumeSettings, type ConsumerEndpoint, type ConsumerTransport, type EventRouteTransport, type InboundTransportMessage, type MessageTransport, type OutboundTransportMessage,
-  type PublishOptions, type RequestTransport,
+  type NotificationTransport, type PublishOptions, type RequestTransport,
 } from "./transport.js";
 
 export const PROVIDER = "aws-sns-sqs";
@@ -40,6 +41,12 @@ export const PARKING_SUFFIX = "__dlq";
 export const COMMAND_SUFFIX = "__cmd";
 export const SEPARATOR = "__";
 export const REPLY_INFIX = "__reply__";
+export const NOTIFICATION_INFIX = "__contracts__";
+/** The registry announces published contracts on the SNS topic named after this contract-like name (the .NET registry and adapters use the same). */
+export const NOTIFICATION_TOPIC_NAME = "polytransit.contracts";
+/** Milliseconds after the listener starts, or recovers, before the resync callback runs; and the shortest gap between two resyncs caused by problems. */
+export const NOTIFICATION_RESYNC_DELAY_MS = 5_000;
+export const NOTIFICATION_MIN_RESYNC_INTERVAL_MS = 60_000;
 /** A reply queue of a crashed process is deleted by the next start of the same application once it is this idle (a live process touches its queue more often). */
 export const REPLY_QUEUE_MAX_IDLE_MS = 15 * 60_000;
 export const REPLY_QUEUE_TOUCH_EVERY_MS = 5 * 60_000;
@@ -98,6 +105,13 @@ export function replyQueueFor(prefix: string, replyAddress: string): string {
   return check(replyQueuePrefixFor(prefix, application) + replyAddress.slice(split + 1), MAX_QUEUE_LENGTH, application, "an SQS reply queue");
 }
 
+/** The name every contract-notification queue of `applicationName` starts with (what the start-up sweep lists). */
+export const notificationQueuePrefixFor = (prefix: string, applicationName: string): string => prefix + escape(applicationName) + NOTIFICATION_INFIX;
+
+/** The queue one running process owns to receive the registry's announcements: `<prefix><app>__contracts__<instance>`. Throws `RangeError` for names that can never be a queue. */
+export const notificationQueueFor = (prefix: string, applicationName: string, instance: string): string =>
+  check(notificationQueuePrefixFor(prefix, applicationName) + instance, MAX_QUEUE_LENGTH, applicationName, "an SQS contract-notification queue");
+
 export const parkingQueueFor = (queue: string): string => queue + PARKING_SUFFIX;
 
 export const SUBSCRIPTION_DEAD_LETTER_SUFFIX = "__sdl";
@@ -154,6 +168,9 @@ export interface AwsSnsSqsOptions {
   operationTimeoutMs?: number;
   /** Attempts of a call inside the SDK before the failure is reported, minus one. Default 3. */
   maxRetries?: number;
+  /** Registry notifications: the name of an existing queue, subscribed to the topic `pt-polytransit_pcontracts` with raw delivery, to listen on (nothing is created). Without it every process
+   *  creates its own queue `<prefix><application>__contracts__<16 hex>` with its SNS subscription, deleted at stop (needs sqs:CreateQueue and sns:Subscribe). */
+  notificationQueue?: string;
   logger?: { info(msg: string): void; warn(msg: string): void; error(msg: string): void };
 }
 
@@ -167,19 +184,20 @@ const isDenied = (e: unknown): boolean => isAwsError(e) && (DENIED.has(codeOf(e)
 const detail = (text: string): string => (!text || !text.trim() ? "(no detail)" : text.length <= 1024 ? text : text.slice(0, 1023) + "…");
 const sleepMs = (ms: number, signal: AbortSignal) => new Promise<void>((resolve) => {
   if (signal.aborted) return resolve();
-  const t = setTimeout(resolve, ms);
-  signal.addEventListener("abort", () => { clearTimeout(t); resolve(); }, { once: true });
+  const done = () => { clearTimeout(t); signal.removeEventListener("abort", done); resolve(); };
+  const t = setTimeout(done, ms);   // the listener goes with the timer: a long-lived signal must not collect one per sleep
+  signal.addEventListener("abort", done, { once: true });
 });
 const stringAttribute = (value: string) => ({ DataType: "String", StringValue: value });
 
 interface Delivery { url: string; message: Message; released: boolean }
 
 /** Events over AWS SNS and SQS. Pass it as `new Messaging({ applicationName, transport })`; it serves one application (the queue names). */
-export class AwsSnsSqsTransport implements MessageTransport, ConsumerTransport, EventRouteTransport, RequestTransport {
+export class AwsSnsSqsTransport implements MessageTransport, ConsumerTransport, EventRouteTransport, RequestTransport, NotificationTransport {
   readonly provider = PROVIDER;
   readonly capabilities: number;
   readonly stats: TransportStats = { published: 0, publishFailed: {}, settled: {}, abandoned: 0, unrecognized: 0, visibilityExtended: 0 };
-  private readonly o: Required<Omit<AwsSnsSqsOptions, "serviceUrl" | "credentials" | "accountId" | "commandQueueOwnerAccountId" | "logger">> & Pick<AwsSnsSqsOptions, "serviceUrl" | "credentials" | "accountId" | "commandQueueOwnerAccountId">;
+  private readonly o: Required<Omit<AwsSnsSqsOptions, "serviceUrl" | "credentials" | "accountId" | "commandQueueOwnerAccountId" | "notificationQueue" | "logger">> & Pick<AwsSnsSqsOptions, "serviceUrl" | "credentials" | "accountId" | "commandQueueOwnerAccountId" | "notificationQueue">;
   private readonly log: NonNullable<AwsSnsSqsOptions["logger"]>;
   private readonly publishes: ContractIdentity[] = [];
   private sns?: SNSClient;
@@ -210,6 +228,17 @@ export class AwsSnsSqsTransport implements MessageTransport, ConsumerTransport, 
   private replyAbort = new AbortController();
   private replyCreating?: Promise<void>;
   private touchToggle = false;
+  private notifyTask?: Promise<void>;
+  private notifyStop = new AbortController();
+  private notifyQueue?: string;               // the queue this process listens on
+  private notifyOwned = false;                // this process created it (and deletes it with its subscription)
+  private notifyUrl?: string;
+  private notifySubscription?: string;
+  private notifyTopicArn = "";
+  private notifyToggle = false;
+  private resyncTask?: Promise<void>;
+  private lastResync = 0;
+  private readonly reconnectCallbacks: (() => Promise<void>)[] = [];
   private lastProblem = 0;   // Date.now() of the last connection problem; 0 = none
 
   constructor(readonly applicationName: string, options: AwsSnsSqsOptions = {}) {
@@ -218,7 +247,7 @@ export class AwsSnsSqsTransport implements MessageTransport, ConsumerTransport, 
       region: options.region ?? "us-east-1", namePrefix: options.namePrefix ?? "pt-", provisioningMode: options.provisioningMode ?? TransportProvisioningMode.VerifyExisting, verifyTopics: options.verifyTopics ?? true,
       maxConcurrentCalls: options.maxConcurrentCalls ?? 1, waitTimeSeconds: options.waitTimeSeconds ?? 20, visibilityTimeoutSeconds: options.visibilityTimeoutSeconds ?? 60,
       maxVisibilityExtensionSeconds: options.maxVisibilityExtensionSeconds ?? 1800, maxReceiveCount: options.maxReceiveCount ?? 10, messageRetentionSeconds: options.messageRetentionSeconds ?? 4 * 24 * 3600,
-      operationTimeoutMs: options.operationTimeoutMs ?? 30_000, maxRetries: options.maxRetries ?? 3, serviceUrl: options.serviceUrl, credentials: options.credentials, accountId: options.accountId, commandQueueOwnerAccountId: options.commandQueueOwnerAccountId,
+      operationTimeoutMs: options.operationTimeoutMs ?? 30_000, maxRetries: options.maxRetries ?? 3, serviceUrl: options.serviceUrl, credentials: options.credentials, accountId: options.accountId, commandQueueOwnerAccountId: options.commandQueueOwnerAccountId, notificationQueue: options.notificationQueue,
     };
     const o = this.o;
     validatePrefix(o.namePrefix);
@@ -232,8 +261,9 @@ export class AwsSnsSqsTransport implements MessageTransport, ConsumerTransport, 
     if (!(o.messageRetentionSeconds >= 60 && o.messageRetentionSeconds <= 1_209_600)) throw new RangeError("messageRetentionSeconds must be between 1 minute and 14 days (SQS limit).");
     if (!(o.operationTimeoutMs > 0)) throw new RangeError("operationTimeoutMs must be positive.");
     if (!Number.isInteger(o.maxRetries) || o.maxRetries < 0) throw new RangeError("maxRetries must not be negative.");
+    if (o.notificationQueue !== undefined) check(o.notificationQueue, MAX_QUEUE_LENGTH, o.notificationQueue, "an SQS queue");   // RangeError for a name that can never be a queue
     this.log = options.logger ?? silent;
-    this.capabilities = TransportCapabilities.Events | TransportCapabilities.Consuming | TransportCapabilities.Commands | TransportCapabilities.RequestReply | TransportCapabilities.EventRouteProvisioning | TransportCapabilities.CreatesResources | TransportCapabilities.PreprovisionedResources
+    this.capabilities = TransportCapabilities.Events | TransportCapabilities.Notifications | TransportCapabilities.Consuming | TransportCapabilities.Commands | TransportCapabilities.RequestReply | TransportCapabilities.EventRouteProvisioning | TransportCapabilities.CreatesResources | TransportCapabilities.PreprovisionedResources
       | TransportCapabilities.FailedMessageInspect | TransportCapabilities.FailedMessageCount | TransportCapabilities.FailedMessageReplay;
   }
 
@@ -264,6 +294,7 @@ export class AwsSnsSqsTransport implements MessageTransport, ConsumerTransport, 
   }
 
   async start(): Promise<void> {
+    await this.stopNotifications();
     await this.disposeClients();
     this.stopping = false;
     this.stopSignal = new Promise<void>((r) => { this.wake = r; });
@@ -300,6 +331,7 @@ export class AwsSnsSqsTransport implements MessageTransport, ConsumerTransport, 
   }
 
   async stop(): Promise<void> {
+    await this.stopNotifications();
     await this.stopConsuming();
     await this.stopReplies();   // after the handlers drained: one of them may still be asking
     await this.disposeClients();
@@ -813,6 +845,207 @@ export class AwsSnsSqsTransport implements MessageTransport, ConsumerTransport, 
       }
     }
     this.replyAddr = undefined;
+  }
+
+  // -- notifications (docs/contract-notifications-cloud-design.md) ----------------------------------------
+  /** Run `callback` when notifications may have been missed: after the listener starts and after a receive problem (at most once a minute). */
+  onReconnect(callback: () => Promise<void>): void {
+    if (!this.reconnectCallbacks.includes(callback)) this.reconnectCallbacks.push(callback);
+  }
+
+  private scheduleResync(recovered = false): void {
+    if (!this.reconnectCallbacks.length || this.notifyStop.signal.aborted || this.resyncTask) return;
+    if (!recovered && this.lastResync && Date.now() - this.lastResync < NOTIFICATION_MIN_RESYNC_INTERVAL_MS) return;   // a recovery always reconciles
+    const task = this.resync(this.notifyStop.signal).finally(() => { if (this.resyncTask === task) this.resyncTask = undefined; });
+    this.resyncTask = task;
+  }
+
+  private async resync(signal: AbortSignal): Promise<void> {
+    await sleepMs(NOTIFICATION_RESYNC_DELAY_MS, signal);
+    if (signal.aborted) return;
+    this.lastResync = Date.now();
+    for (const callback of [...this.reconnectCallbacks]) {
+      try { await callback(); } catch (ex) { this.log.error(`Reconciling contracts after a notification listener problem failed: ${(ex as Error).message}`); }
+    }
+  }
+
+  /** Listens for the registry's contract-published notifications on this process's own queue, subscribed to the SNS topic `pt-polytransit_pcontracts`. Best effort: deleted once handed on, never retried. */
+  async startNotifications(onNotification: (body: Buffer) => Promise<void>): Promise<void> {
+    if (!this.sqs || !this.started) throw new StartupError("The AWS SNS/SQS transport has not been started.");
+    await this.stopNotifications();   // a second start replaces the first
+    this.notifyStop = new AbortController();
+    this.lastResync = 0;
+    const o = this.o, topic = topicFor(o.namePrefix, NOTIFICATION_TOPIC_NAME);
+    try {
+      this.notifyTopicArn = await this.topicArn(topic);
+      if (o.notificationQueue) {
+        this.notifyQueue = o.notificationQueue;
+        this.notifyUrl = await this.queueUrl(o.notificationQueue, "notification queue");
+        await this.verifySubscription(this.notifyTopicArn, topic, await this.queueArn(this.notifyUrl), o.notificationQueue);   // subscribed, with raw delivery
+      } else {
+        await this.sweepAbandonedNotificationQueues();
+        await this.createNotificationQueue(topic);
+      }
+    } catch (ex) {
+      await this.stopNotifications();
+      if (ex instanceof TransportResourceMissingError || ex instanceof StartupError) throw ex;
+      if (isDenied(ex)) throw this.notificationDenied(this.notifyQueue ?? topic, ex);
+      if (this.isUnreachable(ex)) throw new StartupError(`AWS SNS/SQS unavailable: ${(ex as Error).message}`, true, { cause: ex });
+      throw ex;
+    }
+    this.notifyTask = this.notificationLoop(onNotification, this.notifyStop.signal);
+    this.log.info(`Listening for contract notifications on ${this.notifyQueue}`);
+    this.scheduleResync();   // anything announced while no listener existed is repaired by reconciling now
+  }
+
+  private notificationDenied(resource: string, ex: unknown): TransportResourceMissingError {
+    const prefix = notificationQueuePrefixFor(this.o.namePrefix, this.applicationName), topic = topicFor(this.o.namePrefix, NOTIFICATION_TOPIC_NAME);
+    return new TransportResourceMissingError(resource, `Not authorized for contract notifications on '${resource}': the identity needs sqs:CreateQueue, SetQueueAttributes, TagQueue, GetQueueAttributes, DeleteQueue, ListQueues on '${prefix}*' and sns:Subscribe, Unsubscribe, ListSubscriptionsByTopic on '${topic}' (or name an existing, subscribed queue in notificationQueue). (${(ex as Error).message})`, { cause: ex });
+  }
+
+  /** Created even under verify-existing (the second exception, docs/contract-notifications-cloud-design.md): a per-process queue cannot exist in infrastructure code. */
+  private async createNotificationQueue(topic: string): Promise<void> {
+    const sqs = this.sqs!, sns = this.sns!;
+    const name = notificationQueueFor(this.o.namePrefix, this.applicationName, randomUUID().replaceAll("-", "").slice(0, 16));
+    try {
+      this.notifyUrl = (await sqs.send(new CreateQueueCommand({ QueueName: name, Attributes: { MessageRetentionPeriod: "600", VisibilityTimeout: "30" }, tags: { "polytransit:owner": this.applicationName } }))).QueueUrl!;
+      this.notifyQueue = name;
+      this.notifyOwned = true;
+      const arn = await this.queueArn(this.notifyUrl);
+      await sqs.send(new SetQueueAttributesCommand({ QueueUrl: this.notifyUrl, Attributes: { Policy: this.queuePolicy(arn, this.notifyTopicArn) } }));
+      this.notifySubscription = (await sns.send(new SubscribeCommand({ TopicArn: this.notifyTopicArn, Protocol: "sqs", Endpoint: arn, Attributes: { RawMessageDelivery: "true" }, ReturnSubscriptionArn: true }))).SubscriptionArn;
+    } catch (ex) {
+      await this.deleteNotificationQueue();
+      if (NO_TOPIC.has(codeOf(ex))) throw new TransportResourceMissingError(topic, `The SNS topic '${topic}' does not exist; create it in your infrastructure code (the registry publishes to it, applications subscribe to it).`, { cause: ex });
+      throw ex;
+    }
+  }
+
+  private async deleteNotificationQueue(): Promise<void> {
+    const subscription = this.notifySubscription, url = this.notifyUrl, owned = this.notifyOwned;
+    this.notifySubscription = undefined;
+    this.notifyOwned = false;
+    if (subscription !== undefined && this.sns) {
+      try { await this.sns.send(new UnsubscribeCommand({ SubscriptionArn: subscription })); }
+      catch (ex) { this.log.info(`Could not remove the notification subscription; the next start of this application removes it: ${(ex as Error).message}`); }
+    }
+    if (owned && url !== undefined && this.sqs) {
+      try {
+        await this.sqs.send(new DeleteQueueCommand({ QueueUrl: url }));
+        this.log.info(`Notification queue ${this.notifyQueue} deleted`);
+      } catch (ex) {
+        this.log.info(`Could not delete the notification queue ${this.notifyQueue}; the next start of this application removes it: ${(ex as Error).message}`);
+      }
+    }
+  }
+
+  private async stopNotifications(): Promise<void> {
+    this.notifyStop.abort();
+    const tasks = [this.notifyTask, this.resyncTask].filter((t): t is Promise<void> => t !== undefined);
+    this.notifyTask = this.resyncTask = undefined;
+    if (tasks.length) {
+      let timer: NodeJS.Timeout | undefined;
+      await Promise.race([Promise.allSettled(tasks), new Promise<void>((r) => { timer = setTimeout(r, 10_000); })]);
+      clearTimeout(timer);
+    }
+    await this.deleteNotificationQueue();
+    this.notifyQueue = this.notifyUrl = undefined;
+  }
+
+  /** Receives announcements until stopped. A broken receive is retried after a growing pause; a queue another instance swept as abandoned (this process was suspended for 15 minutes) is created again, or the process would stay deaf. */
+  private async notificationLoop(onNotification: (body: Buffer) => Promise<void>, signal: AbortSignal): Promise<void> {
+    let failures = 0, lastTouch = Date.now();
+    const o = this.o;
+    while (!signal.aborted) {
+      try {
+        const sqs = this.sqs, url = this.notifyUrl;
+        if (!sqs || !url) return;
+        const response = await sqs.send(new ReceiveMessageCommand({ QueueUrl: url, MaxNumberOfMessages: 10, WaitTimeSeconds: o.waitTimeSeconds }), { abortSignal: signal });
+        if (failures) { failures = 0; this.scheduleResync(true); }   // the receive works again: repair what the outage swallowed
+        const batch = response.Messages ?? [];
+        for (const message of batch) {
+          try { await onNotification(Buffer.from(message.Body ?? "", "utf8")); }
+          catch (ex) { this.log.warn(`A contract notification could not be processed: ${(ex as Error).message}`); }
+          await sqs.send(new DeleteMessageCommand({ QueueUrl: url, ReceiptHandle: message.ReceiptHandle }), { abortSignal: signal }).catch((ex) => { if (!signal.aborted) this.log.info(`Could not delete a notification message: ${(ex as Error).message}`); });
+        }
+        if (this.notifyOwned && Date.now() - lastTouch >= REPLY_QUEUE_TOUCH_EVERY_MS) {
+          lastTouch = Date.now();
+          this.notifyToggle = !this.notifyToggle;   // a different value each time: SQS may not count an unchanged attribute as a modification
+          try { await sqs.send(new SetQueueAttributesCommand({ QueueUrl: url, Attributes: { VisibilityTimeout: this.notifyToggle ? "31" : "30" } }), { abortSignal: signal }); }
+          catch (ex) {   // not a receive problem: a missing queue is found by the next receive, anything else only risks the sweep
+            if (!signal.aborted && !NO_QUEUE.has(codeOf(ex))) this.log.warn(`Could not refresh the notification queue ${this.notifyQueue} (sqs:SetQueueAttributes): a sibling instance of this application may delete it as abandoned: ${(ex as Error).message}`);
+          }
+        }
+        if (!batch.length && o.waitTimeSeconds === 0) await sleepMs(1000, signal);   // short polling returns at once: never a tight request loop
+      } catch (ex) {
+        if (signal.aborted) return;
+        failures++;
+        let pause: number;
+        if (NO_QUEUE.has(codeOf(ex))) {
+          if (!o.notificationQueue) {
+            this.log.warn(`The notification queue ${this.notifyQueue} disappeared; creating a new one`);
+            try {
+              const old = this.notifySubscription;
+              this.notifySubscription = undefined;
+              this.notifyOwned = false;   // the queue is gone: nothing to delete
+              if (old !== undefined) await this.sns!.send(new UnsubscribeCommand({ SubscriptionArn: old })).catch(() => {});   // its subscription is not: it would stay on the topic, delivering to nothing
+              await this.createNotificationQueue(topicFor(o.namePrefix, NOTIFICATION_TOPIC_NAME));
+              if (signal.aborted) { await this.deleteNotificationQueue(); return; }   // stopped while it was being created: nobody else would delete it
+              lastTouch = Date.now();
+              failures = 0;
+              this.scheduleResync();
+              continue;
+            } catch (again) {
+              if (signal.aborted) return;
+              this.log.error(`Could not recreate the notification queue: ${(again as Error).message}`);
+            }
+          } else this.log.warn(`The notification queue ${this.notifyQueue} does not exist`);
+          pause = 30;
+        } else {
+          this.log.warn(`Contract notification listener problem on ${this.notifyQueue}: ${(ex as Error).message}`);
+          this.scheduleResync();
+          pause = Math.min(60, 2 * 2 ** Math.min(failures, 5));
+        }
+        await sleepMs(pause * 1000, signal);
+      }
+    }
+  }
+
+  /** Deletes this application's notification queues that nothing has touched for 15 minutes, and their subscriptions: the leftovers of crashed processes. Best effort. */
+  private async sweepAbandonedNotificationQueues(): Promise<void> {
+    const sqs = this.sqs!, prefix = notificationQueuePrefixFor(this.o.namePrefix, this.applicationName);
+    try {
+      let token: string | undefined;
+      do {
+        const page = await sqs.send(new ListQueuesCommand({ QueueNamePrefix: prefix, MaxResults: 100, NextToken: token }));
+        for (const url of page.QueueUrls ?? []) {
+          const name = url.slice(url.lastIndexOf("/") + 1);
+          if (name.length !== prefix.length + 16) continue;
+          try {
+            const attributes = (await sqs.send(new GetQueueAttributesCommand({ QueueUrl: url, AttributeNames: ["LastModifiedTimestamp", "QueueArn"] }))).Attributes ?? {};
+            const modified = Number(attributes.LastModifiedTimestamp);
+            if (!Number.isFinite(modified) || Date.now() - modified * 1000 < REPLY_QUEUE_MAX_IDLE_MS) continue;   // unknown age: never delete
+            await this.unsubscribeEndpoint(attributes.QueueArn!);
+            await sqs.send(new DeleteQueueCommand({ QueueUrl: url }));
+            this.log.info(`Deleted the abandoned notification queue ${name}`);
+          } catch (ex) {
+            this.log.info(`Could not clean up notification queue ${name}: ${(ex as Error).message}`);
+          }
+        }
+        token = page.NextToken;
+      } while (token);
+    } catch (ex) {
+      this.log.warn(`Could not list this application's notification queues to remove abandoned ones (sqs:ListQueues, sqs:GetQueueAttributes, sqs:DeleteQueue on '${prefix}*', sns:ListSubscriptionsByTopic, sns:Unsubscribe): ${(ex as Error).message}`);
+    }
+  }
+
+  private async unsubscribeEndpoint(queueArn: string): Promise<void> {
+    let token: string | undefined;
+    do {
+      const page = await this.sns!.send(new ListSubscriptionsByTopicCommand({ TopicArn: this.notifyTopicArn, ...(token ? { NextToken: token } : {}) }));
+      for (const subscription of page.Subscriptions ?? []) if (subscription.Endpoint === queueArn) await this.sns!.send(new UnsubscribeCommand({ SubscriptionArn: subscription.SubscriptionArn! }));
+      token = page.NextToken;
+    } while (token);
   }
 
   // -- consuming ------------------------------------------------------------------------------------------

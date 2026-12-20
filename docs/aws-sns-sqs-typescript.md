@@ -2,7 +2,7 @@
 
 Contract-governed **events** over AWS SNS topics fanned out to SQS **Standard** queues (PT-943) and point-to-point **commands** over SQS queues (PT-944) for the TypeScript SDK. It uses the same topic and queue names, message attributes and settlement behaviour as the
 .NET adapter ([AWS SNS/SQS (.NET)](aws-sns-sqs.md), ADR 017) and the [Python adapter](aws-sns-sqs-python.md), so a TypeScript producer and a .NET or Python consumer (or the
-reverse, or two TypeScript services) exchange real SNS/SQS messages. **Registry notifications, FIFO and native scheduling are not supported** here and fail explicitly
+reverse, or two TypeScript services) exchange real SNS/SQS messages. **FIFO and native scheduling are not supported** here and fail explicitly
 (`UnsupportedTransportCapabilityError`); settlement, failure and recovery and the PostgreSQL outbox through this adapter are described under [Reliability](#reliability-how-settlement-maps-to-sqs) (PT-945).
 
 The adapter is a separate entry point with optional peer dependencies: `npm install @aws-sdk/client-sns @aws-sdk/client-sqs @aws-sdk/client-sts`, then
@@ -127,7 +127,7 @@ The mapping is the .NET one ([reliability](aws-sns-sqs.md#reliability-how-settle
 * **Replay identity.** Replay a parked message with the recipe in the [.NET guide](aws-sns-sqs.md#operating-it): the parked body and `x-message-id`, minus `x-retry-*`, `x-error-*` and `x-invalid-*`, with `x-replay-count` incremented, sent to the failing application's *queue* (not the topic, which would fan out). Tested: the replay reaches only that application, with the original canonical id and a full set of attempts. The recipe is now a library, `AwsFailedMessageAdmin` ([below](#failed-messages-inspect-count-replay)); `polytransit-admin` does not read SQS.
 * **Transient connection failure and unknown outcomes.** Every AWS request attempt is bounded by `operationTimeoutMs` (the SDK is configured to throw on a request timeout; its default is only a warning). The SDK retries a timed-out attempt, so a call is bounded by `(maxRetries + 1) × operationTimeoutMs` (about two minutes by default), and a retried `Publish` whose first attempt actually landed can put a second wire message on the topic with the same `x-message-id`; set `maxRetries: 0` for a strict single attempt (the outbox retries with the same id anyway). A paused broker makes a publish *unknown* and `isReady` false; the SDK reconnects by itself, the pollers retry every two seconds, and the same publish then succeeds (tested). A row whose outcome was unknown stays pending in the outbox, and its retry reuses the message id.
 * **Counters.** `transport.stats` (`TransportStats`): `published`, `publishFailed` by neutral outcome, `settled` by disposition, `abandoned`, `unrecognized`, `visibilityExtended`. The .NET adapter's OpenTelemetry meter and parking-depth gauge have no TypeScript counterpart; export the counters yourself, and watch the parking queue's `ApproximateNumberOfMessages` with CloudWatch.
-* **Unsupported, explicitly.** Notifications, native scheduling and FIFO queues throw `UnsupportedTransportCapabilityError`; retry delays use `DelaySeconds` on a copy, not a scheduler.
+* **Unsupported, explicitly.** Native scheduling and FIFO queues throw `UnsupportedTransportCapabilityError`; retry delays use `DelaySeconds` on a copy, not a scheduler.
 
 ### Request/response
 
@@ -165,6 +165,10 @@ The [TypeScript outbox](outbox-typescript.md) dispatches events and commands thr
 
 Invalid settings throw `RangeError` when the transport is constructed, before any connection.
 
+## Registry notifications
+
+`new Messaging({ ..., refreshOnNotification: true })` or `m.onContractPublished(handler)` works on this transport: the process listens on its own queue `<prefix><application>__contracts__<16 hex>`, subscribed with raw delivery to the SNS topic `pt-polytransit_pcontracts` that a registry with `Notifications:Transport=awssnssqs` publishes to (design `docs/contract-notifications-cloud-design.md`, wire `docs/aws-sns-sqs.md`). The queue is created even under `verify-existing` (needs `sqs:CreateQueue`, `SetQueueAttributes`, `TagQueue`, `GetQueueAttributes`, `DeleteQueue`, `ListQueues` on `<prefix><application>__contracts__*` and `sns:Subscribe`, `Unsubscribe`, `ListSubscriptionsByTopic` on the topic), kept alive every 5 minutes, deleted with its subscription at a graceful stop, recreated if a sibling swept it, and abandoned ones of this application are removed at the next start. `notificationQueue: "name"` listens on an existing, already subscribed queue instead and creates nothing. The topic is never created: a missing one fails startup naming it. Notifications are hints; the runtime reconciles with the registry after the listener starts and after a receive problem (at most once a minute). Tested on LocalStack (`typescript/test/aws-sns-sqs-notifications.test.ts`), which does not enforce IAM; not run on a real account.
+
 ## Tests
 
 `typescript/test/aws-sns-sqs.test.ts`: unit tests (names, options, outcome mapping, headers) need no broker; the rest run against **LocalStack 4.4** (`docker run -p 4566:4566 -e SERVICES=sns,sqs,sts localstack/localstack:4.4`,
@@ -198,7 +202,7 @@ admin.close();
 
 ## Limitations
 
-* Events, commands and requests; notifications, native scheduling and FIFO are not supported. No command-line failed-message tool (the library is [below](#failed-messages-inspect-count-replay)), no OpenTelemetry meters, no real-cloud run of the reliability tests, and the .NET standalone outbox dispatcher is not run against the TypeScript adapter in CI.
+* Events, commands, requests and registry notifications; native scheduling and FIFO are not supported. No command-line failed-message tool (the library is [below](#failed-messages-inspect-count-replay)), no OpenTelemetry meters, no real-cloud run of the reliability tests, and the .NET standalone outbox dispatcher is not run against the TypeScript adapter in CI.
 * LocalStack is an emulator: IAM is not enforced there, so the permission lists above are documented, not exercised.
 * No .NET process is run against the TypeScript adapter here; the wire format is tested in both directions at the message level (a raw SQS read and a message written as .NET writes it).
 

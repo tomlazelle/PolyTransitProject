@@ -97,12 +97,13 @@ describe("the Azure Service Bus transport: no broker needed", () => {
     const t = new AzureServiceBusTransport("app", { connectionString: "x" });
     expect(t.provider).toBe("azure-service-bus");
     for (const c of ["Events", "Consuming", "Commands", "RequestReply", "EventRouteProvisioning", "CreatesResources", "PreprovisionedResources"] as const) expect(t.capabilities & TransportCapabilities[c]).toBe(TransportCapabilities[c]);
-    for (const c of ["Notifications", "DelayedDelivery", "UnroutableDetection"] as const) expect(t.capabilities & TransportCapabilities[c]).toBe(0);
+    expect(t.capabilities & TransportCapabilities.Notifications).toBe(TransportCapabilities.Notifications);   // heard through a per-process subscription (docs/contract-notifications-cloud-design.md)
+    for (const c of ["DelayedDelivery", "UnroutableDetection"] as const) expect(t.capabilities & TransportCapabilities[c]).toBe(0);
     expect(new AzureServiceBusTransport("app", { connectionString: "x", useManagementApi: false }).capabilities & TransportCapabilities.CreatesResources).toBe(0);
     const m = new Messaging({ applicationName: "app", transport: t });
     expect(() => m.sends("scratch.do:1.0", { validate: false })).not.toThrow();
     expect(() => m.requests("a.ask:1.0", "a.answer:1.0", { validate: false })).not.toThrow();   // so are requests (docs/request-response-cloud-design.md)
-    expect(() => requireCapability(t, TransportCapabilities.Notifications)).toThrow(UnsupportedTransportCapabilityError);
+    expect(() => requireCapability(t, TransportCapabilities.DelayedDelivery)).toThrow(UnsupportedTransportCapabilityError);
   });
 
   it("names reply queues and sessions like the .NET adapter and refuses what cannot be one", () => {

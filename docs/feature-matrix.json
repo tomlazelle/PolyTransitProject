@@ -18,7 +18,7 @@
       "tests": [
         "dotnet/tests/PolyTransit.Client.Tests/TransportCapabilityTests.cs"
       ],
-      "note": "Request/reply on the clouds is supported by all four SDKs (net-azure-replies, net-aws-replies, python-azure-replies, python-aws-replies, typescript-azure-replies, typescript-aws-replies, go-azure-replies, go-aws-replies). Registry notification listeners exist for .NET (net-azure-notifications, net-aws-notifications); Python has them too (python-azure-notifications, python-aws-notifications); TypeScript and Go do not yet. Failed-message inspection, counting and replay on the clouds are a library API (net-cloud-admin), not a CLI."
+      "note": "Request/reply on the clouds is supported by all four SDKs (net-azure-replies, net-aws-replies, python-azure-replies, python-aws-replies, typescript-azure-replies, typescript-aws-replies, go-azure-replies, go-aws-replies). Registry notification listeners exist for .NET (net-azure-notifications, net-aws-notifications); Python (python-azure-notifications, python-aws-notifications) and TypeScript (typescript-azure-notifications, typescript-aws-notifications) have them too; Go does not yet. Failed-message inspection, counting and replay on the clouds are a library API (net-cloud-admin), not a CLI."
     },
     "python-outbox": {
       "sources": [
@@ -266,7 +266,7 @@
       "tests": [
         "python/tests/test_refresh.py"
       ],
-      "note": "Manual/reconcile contract refresh; accepted versions and periodic refresh are also available. Refresh is core code over registry HTTP: the manual and periodic paths are tested on a transport that is not RabbitMQ, so they apply unchanged to the Azure Service Bus and AWS SNS/SQS adapters. Announcement-triggered refresh needs the Notifications capability (on the clouds: .NET and Python only, see the notifications row)."
+      "note": "Manual/reconcile contract refresh; accepted versions and periodic refresh are also available. Refresh is core code over registry HTTP: the manual and periodic paths are tested on a transport that is not RabbitMQ, so they apply unchanged to the Azure Service Bus and AWS SNS/SQS adapters. Announcement-triggered refresh needs the Notifications capability (on the clouds: .NET, Python and TypeScript, see the notifications row)."
     },
     "python-notifications": {
       "sources": [
@@ -348,7 +348,7 @@
       "tests": [
         "typescript/test/refresh.test.ts"
       ],
-      "note": "Manual/reconcile contract refresh; accepted versions and periodic refresh are also available. Refresh is core code over registry HTTP: the manual and periodic paths are tested on a transport that is not RabbitMQ, so they apply unchanged to the Azure Service Bus and AWS SNS/SQS adapters. Announcement-triggered refresh needs the Notifications capability (on the clouds: .NET and Python only, see the notifications row)."
+      "note": "Manual/reconcile contract refresh; accepted versions and periodic refresh are also available. Refresh is core code over registry HTTP: the manual and periodic paths are tested on a transport that is not RabbitMQ, so they apply unchanged to the Azure Service Bus and AWS SNS/SQS adapters. Announcement-triggered refresh needs the Notifications capability (on the clouds: .NET, Python and TypeScript, see the notifications row)."
     },
     "typescript-notifications": {
       "sources": [
@@ -357,7 +357,7 @@
       "tests": [
         "typescript/test/notifications.test.ts"
       ],
-      "note": "Registry notifications over RabbitMQ; no cloud listener."
+      "note": "Registry notifications over RabbitMQ; the cloud listeners are typescript-azure-notifications and typescript-aws-notifications."
     },
     "typescript-admin": {
       "sources": [
@@ -434,7 +434,7 @@
         "go/refresh_test.go",
         "go/accepted_versions_test.go"
       ],
-      "note": "Manual/reconcile contract refresh, accepted versions (AcceptVersions) and the periodic refresh timer (ContractRefreshInterval). Refresh is core code over registry HTTP: the manual and periodic paths are tested on a transport that is not RabbitMQ, so they apply unchanged to the Azure Service Bus and AWS SNS/SQS adapters. Announcement-triggered refresh needs the Notifications capability (on the clouds: .NET and Python only, see the notifications row)."
+      "note": "Manual/reconcile contract refresh, accepted versions (AcceptVersions) and the periodic refresh timer (ContractRefreshInterval). Refresh is core code over registry HTTP: the manual and periodic paths are tested on a transport that is not RabbitMQ, so they apply unchanged to the Azure Service Bus and AWS SNS/SQS adapters. Announcement-triggered refresh needs the Notifications capability (on the clouds: .NET, Python and TypeScript, see the notifications row)."
     },
     "go-notifications": {
       "sources": [
@@ -490,7 +490,7 @@
         "typescript/test/azure-servicebus.test.ts",
         "typescript/test/azure-servicebus-reliability.test.ts"
       ],
-      "note": "Optional peer dependency @azure/service-bus, separate entry point polytransit/azure-servicebus: contract-governed events over Service Bus topics and subscriptions with the .NET entity names and wire format, one copy per subscribed application, competing workers per application, schema validation, verify-existing and create-if-missing, publish-outcome classification, health, basic settlement (retry, dead-letter with diagnostics as properties). Tested against the Service Bus emulator in CI; the real-namespace create-if-missing test is gated and no real-cloud run is recorded. Point-to-point commands over queues `<endpoint>/<contract>._command` (PT-934): competing workers, EndpointNotFoundError for a missing queue, never created by a sender. Request/reply, notifications and native scheduling raise UnsupportedTransportCapabilityError; settlement, lock renewal and loss, the broker's delivery limit, dead-lettering, replay identity and the TypeScript outbox dispatching through the adapter are tested against the emulator and PostgreSQL (PT-935); the core inbox suppresses a duplicate delivery; the .NET standalone outbox dispatcher is not run against it."
+      "note": "Optional peer dependency @azure/service-bus, separate entry point polytransit/azure-servicebus: contract-governed events over Service Bus topics and subscriptions with the .NET entity names and wire format, one copy per subscribed application, competing workers per application, schema validation, verify-existing and create-if-missing, publish-outcome classification, health, basic settlement (retry, dead-letter with diagnostics as properties). Tested against the Service Bus emulator in CI; the real-namespace create-if-missing test is gated and no real-cloud run is recorded. Point-to-point commands over queues `<endpoint>/<contract>._command` (PT-934): competing workers, EndpointNotFoundError for a missing queue, never created by a sender. Native scheduling raises UnsupportedTransportCapabilityError (request/reply and notifications have their own rows); settlement, lock renewal and loss, the broker's delivery limit, dead-lettering, replay identity and the TypeScript outbox dispatching through the adapter are tested against the emulator and PostgreSQL (PT-935); the core inbox suppresses a duplicate delivery; the .NET standalone outbox dispatcher is not run against it."
     },
     "typescript-aws-events": {
       "sources": [
@@ -502,7 +502,7 @@
         "typescript/test/aws-sns-sqs.test.ts",
         "typescript/test/aws-sns-sqs-reliability.test.ts"
       ],
-      "note": "Optional peer dependencies @aws-sdk/client-sns, client-sqs and client-sts, separate entry point polytransit/aws-sns-sqs: contract-governed events over SNS topics fanned out to SQS queues with the .NET names, raw message delivery and polytransit-headers wire format, one copy per subscribed application, competing workers per queue, schema validation, verify-existing and create-if-missing, publish-outcome classification, health, visibility extension, parking queue, basic settlement. Tested against LocalStack 4.4 in CI; the real-AWS create-if-missing test is gated and no real-cloud run is recorded. Point-to-point commands over direct SQS queues (PT-944): competing workers, EndpointNotFoundError for a missing queue, never created by a sender, never sent through SNS, an inbox-suppressed duplicate tested with the in-memory store. Request/reply, notifications and native scheduling raise UnsupportedTransportCapabilityError; settlement, visibility extension and expiry, SQS redrive to the parking queue, replay identity, duplicates with the inbox, a paused broker and the TypeScript outbox dispatching through the adapter are tested against LocalStack and PostgreSQL (PT-945); the .NET standalone outbox dispatcher is not run against it."
+      "note": "Optional peer dependencies @aws-sdk/client-sns, client-sqs and client-sts, separate entry point polytransit/aws-sns-sqs: contract-governed events over SNS topics fanned out to SQS queues with the .NET names, raw message delivery and polytransit-headers wire format, one copy per subscribed application, competing workers per queue, schema validation, verify-existing and create-if-missing, publish-outcome classification, health, visibility extension, parking queue, basic settlement. Tested against LocalStack 4.4 in CI; the real-AWS create-if-missing test is gated and no real-cloud run is recorded. Point-to-point commands over direct SQS queues (PT-944): competing workers, EndpointNotFoundError for a missing queue, never created by a sender, never sent through SNS, an inbox-suppressed duplicate tested with the in-memory store. Native scheduling raises UnsupportedTransportCapabilityError (request/reply and notifications have their own rows); settlement, visibility extension and expiry, SQS redrive to the parking queue, replay identity, duplicates with the inbox, a paused broker and the TypeScript outbox dispatching through the adapter are tested against LocalStack and PostgreSQL (PT-945); the .NET standalone outbox dispatcher is not run against it."
     },
     "go-azure-events": {
       "sources": [
@@ -760,6 +760,24 @@
         "python/tests/test_aws_sns_sqs_notifications.py"
       ],
       "note": "The Python AWS transport listens through its own queue and SNS subscription on pt-polytransit_pcontracts (or a named queue), removed at stop, recreated when swept. Tested on LocalStack, which does not enforce IAM; nothing ran on a real account (#295)."
+    },
+    "typescript-azure-notifications": {
+      "sources": [
+        "typescript/src/azure-servicebus.ts"
+      ],
+      "tests": [
+        "typescript/test/azure-servicebus-notifications.test.ts"
+      ],
+      "note": "The TypeScript Azure transport listens on the topic polytransit.contracts (the .NET registry announces on it) and the runtime refreshes the announced version. Tested on a Service Bus emulator of its own with a named subscription only (the emulator has no management API); the per-process subscription (needs Manage) is not exercised and nothing ran on a real namespace (#295)."
+    },
+    "typescript-aws-notifications": {
+      "sources": [
+        "typescript/src/aws-sns-sqs.ts"
+      ],
+      "tests": [
+        "typescript/test/aws-sns-sqs-notifications.test.ts"
+      ],
+      "note": "The TypeScript AWS transport listens through its own queue and SNS subscription on pt-polytransit_pcontracts (or a named queue), removed at stop, recreated when swept. Tested on LocalStack, which does not enforce IAM; nothing ran on a real account (#295)."
     }
   },
   "rows": [
@@ -1520,9 +1538,9 @@
           ]
         },
         "notifications": {
-          "implementation": "unsupported",
+          "implementation": "native",
           "evidence": [
-            "cloud-gaps"
+            "typescript-azure-notifications"
           ]
         },
         "admin": {
@@ -1630,9 +1648,9 @@
           ]
         },
         "notifications": {
-          "implementation": "unsupported",
+          "implementation": "native",
           "evidence": [
-            "cloud-gaps"
+            "typescript-aws-notifications"
           ]
         },
         "admin": {
