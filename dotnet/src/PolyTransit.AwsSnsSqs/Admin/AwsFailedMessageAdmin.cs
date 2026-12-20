@@ -214,7 +214,7 @@ public sealed class AwsFailedMessageAdmin : IDisposable
 
     /// <summary>
     /// Messages SNS could not deliver to <paramref name="application"/>'s queue for the event <paramref name="contract"/> (the subscription's dead-letter queue, <c>&lt;queue&gt;__sdl</c>), stage <see cref="FailureStage.PublishToSubscription"/>:
-    /// a different place from the parking queue, which holds what the consumer failed. Exists only with <see cref="AwsSnsSqsOptions.SubscriptionDeadLetterQueue"/>; <c>NativeReason</c> and <c>NativeDescription</c> are SNS's <c>ERROR_CODE</c> and <c>ERROR_MESSAGE</c>.
+    /// a different place from the parking queue, which holds what the consumer failed. Exists only with <see cref="AwsSnsSqsOptions.SubscriptionDeadLetterQueue"/>; <c>NativeReason</c> and <c>NativeDescription</c> are SNS's <c>ERROR_CODE</c> and <c>ERROR_MESSAGE</c> when present; a real SNS sends neither, so they are null there.
     /// Replay is not offered for these: the cause (the queue, its policy, its key) must be fixed first and the message re-published by its producer.
     /// </summary>
     public Task<IReadOnlyList<FailedMessageRecord>> InspectSubscriptionFailuresAsync(string contract, string application, int limit = 20, bool showPayload = false, CancellationToken cancellationToken = default)
@@ -336,7 +336,7 @@ public sealed class AwsFailedMessageAdmin : IDisposable
         string? H(string key) => headers.GetValueOrDefault(key);
         DateTimeOffset? Time(string key) => DateTimeOffset.TryParse(H(key), System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeUniversal, out var t) ? t : null;
 
-        var reason = subscription ? Attribute("ERROR_CODE") : Attribute(AwsSnsSqsTransport.ParkedReasonAttribute);   // SNS names why it could not deliver
+        var reason = subscription ? Attribute("ERROR_CODE") : Attribute(AwsSnsSqsTransport.ParkedReasonAttribute);   // read when SNS names why it could not deliver (a real SNS does not)
         var invalid = reason == "invalid";
         FailureStage? stage = subscription ? FailureStage.PublishToSubscription : reason switch { "invalid" => FailureStage.Validation, "fault" => FailureStage.ConsumerProcessing, "unrecognized" => null, null => FailureStage.ConsumerProcessing, _ => null };   // no reason: SQS moved it at maxReceiveCount, which only a consumer that never finished can cause
         var receives = m.Attributes is not null && m.Attributes.TryGetValue("ApproximateReceiveCount", out var rc) ? rc : null;
