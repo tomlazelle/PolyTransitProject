@@ -413,6 +413,38 @@ jobs:
       - name: Build the registry image and smoke-test it
         run: packaging/verify-registry-image.sh
 
+  # PT-1007: the registry image is scanned on every run and an SBOM is kept. Fails on a CRITICAL vulnerability that has a fix (a rebuild on the current base
+  # image usually clears it); unfixed ones are not reported. The scanner is a container pinned by digest, not an action.
+  registry-image-scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/docker-login
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          token: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Build the registry image
+        run: docker build --pull -f dotnet/src/PolyTransit.ContractRegistry.Api/Dockerfile --build-arg VERSION=0.0.0-scan -t polytransit-registry:scan .
+      - name: Write the SBOM
+        env:
+          TRIVY: ghcr.io/aquasecurity/trivy@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 # 0.77.0
+        run: |
+          mkdir -p out .trivycache
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$PWD/.trivycache:/root/.cache" -v "$PWD/out:/out" "$TRIVY" image --format cyclonedx --output /out/registry-image.cdx.json polytransit-registry:scan
+      # The vulnerability database changes independently of the code: on a pull request a finding is reported without failing the job (a new advisory must not
+      # block unrelated changes); on main it fails, and a re-run on the refreshed base image clears it.
+      - name: Fail on a fixable CRITICAL vulnerability
+        continue-on-error: ${{ github.event_name == 'pull_request' }}
+        env:
+          TRIVY: ghcr.io/aquasecurity/trivy@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 # 0.77.0
+        run: docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$PWD/.trivycache:/root/.cache" "$TRIVY" image --skip-db-update --ignore-unfixed --severity CRITICAL --exit-code 1 polytransit-registry:scan
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: registry-image-sbom
+          path: out/registry-image.cdx.json
+
   compose-and-sdks:
     runs-on: ubuntu-latest
     timeout-minutes: 15

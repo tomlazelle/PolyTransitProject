@@ -22,6 +22,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     environment: release
+    permissions:
+      contents: read
+      id-token: write   # keyless Cosign signing (GitHub's OIDC token); nothing else needs it
     steps:
       - uses: actions/checkout@v7
         with:
@@ -46,6 +49,8 @@ jobs:
         run: packaging/verify-registry-image.sh
       - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
+      # Pinned by commit: this action installs the tool that signs the release.
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
       - name: Log in to Docker Hub
         env:
           USER_NAME: ${{ vars.DOCKERHUB_USERNAME }}
@@ -57,14 +62,20 @@ jobs:
           VERSION: ${{ steps.v.outputs.version }}
         run: |
           set -euo pipefail
-          docker buildx build --platform linux/amd64,linux/arm64 --push --provenance=true \
+          docker buildx build --platform linux/amd64,linux/arm64 --push --provenance=mode=max --sbom=true --metadata-file "$RUNNER_TEMP/build.json" \
             -f dotnet/src/PolyTransit.ContractRegistry.Api/Dockerfile \
             --build-arg VERSION="$VERSION" --build-arg REVISION="$GITHUB_SHA" --build-arg CREATED="$(date -u +%FT%TZ)" \
-            -t "$IMAGE:$VERSION" -t "$IMAGE:latest" .
+            -t "$IMAGE:$VERSION" .
           docker buildx imagetools inspect "$IMAGE:$VERSION"
+          digest="$(jq -r '.["containerimage.digest"]' "$RUNNER_TEMP/build.json")"
+          # Keyless: the signature binds the image digest to this workflow run (docs/releasing.md, "Verify a release").
+          cosign sign --yes "$IMAGE@$digest"
+          # `latest` moves only after the signature exists, so it never points at an unsigned image.
+          docker buildx imagetools create -t "$IMAGE:latest" "$IMAGE@$digest"
           {
             echo "### Registry image published"
             echo "- \`docker pull $IMAGE:$VERSION\` (also \`latest\`)"
+            echo "- Digest: \`$digest\` (signed with Cosign, SBOM and SLSA provenance attached)"
             echo "- Commit: $GITHUB_SHA"
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Update the Docker Hub repository overview
