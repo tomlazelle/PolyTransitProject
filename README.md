@@ -234,7 +234,7 @@ One repository, one language-neutral core, one folder per language SDK. `contrac
 | `docs/commands.md` | Point-to-point commands to a named endpoint: addressing, `send` vs `publish`, competing workers, missing endpoints |
 | `docs/request-response.md` | Request/response: typed answers over commands, timeouts, failures, reply addresses |
 | [Topology (wiki)](https://github.com/tomlazelle/PolyTransitProject/wiki/Topology) | Queue-type policies (classic/quorum), prefetch and concurrency validation, safe handling of existing queues |
-| [Benchmarks (wiki)](https://github.com/tomlazelle/PolyTransitProject/wiki/Benchmarks) | The benchmark harness: what it measures, how to run it, how to read a report (and why it is not a capacity claim) |
+| [Benchmarks](docs/benchmarks.md) | The benchmark harness: what it measures, how to run it, how to read a report (and why it is not a capacity claim) |
 | [Scheduling (wiki)](https://github.com/tomlazelle/PolyTransitProject/wiki/Scheduling) | Scheduling an event or command for a UTC instant (.NET, ADR 008): API, outcomes, races, at-least-once; native PostgreSQL scheduler (ADR 009), Hangfire provider (ADR 010) Quartz.NET provider (ADR 011) and the HTTP scheduling gateway for other languages (ADR 012, [guide](docs/scheduling-gateway.md)); large message bodies in a body store (ADR 013, [guide](docs/scheduling-body-storage.md)) |
 | `docs/outbox.md` | Transactional outbox (.NET, PostgreSQL): messages stored with your business change, dispatched with retries and leases |
 | `docs/outbox-python.md` | Transactional outbox for Python (PostgreSQL): enqueue in your asyncpg transaction, scoped dispatcher with leases, retries and poison |
