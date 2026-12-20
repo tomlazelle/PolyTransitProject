@@ -7,8 +7,8 @@
  *
  * This is a separate entry point (`polytransit/azure-servicebus`) with `@azure/service-bus` as an optional peer dependency, so importing `polytransit` never loads an Azure SDK.
  * Point-to-point **commands** (PT-934) go to one queue per endpoint and contract, `<endpoint>/<contract>._command` (the .NET name), consumed by the workers of that endpoint only; a missing queue is
- * `EndpointNotFoundError` and a sender never creates one. Request/response (docs/request-response-cloud-design.md) uses one session-enabled reply queue per application, one session per process. Notifications and native scheduling are not
- * supported and fail deterministically (`UnsupportedTransportCapabilityError`).
+ * `EndpointNotFoundError` and a sender never creates one. Request/response (docs/request-response-cloud-design.md) uses one session-enabled reply queue per application, one session per process. Registry notifications (docs/contract-notifications-cloud-design.md) are heard on the topic `polytransit.contracts` through a
+ * per-process subscription; native scheduling is not supported and fails deterministically (`UnsupportedTransportCapabilityError`).
  */
 import { randomUUID } from "node:crypto";
 import {
@@ -23,7 +23,7 @@ import { readRetryCount, type InboundResult } from "./pipeline.js";
 import {
   TransportCapabilities, TransportProvisioningMode, TransportResourceMissingError, UnsupportedTransportCapabilityError, classifyPublishOutcome,
   type ConsumeSettings, type ConsumerEndpoint, type ConsumerTransport, type EventRouteTransport, type InboundTransportMessage, type MessageTransport, type OutboundTransportMessage,
-  type PublishOptions, type RequestTransport,
+  type NotificationTransport, type PublishOptions, type RequestTransport,
 } from "./transport.js";
 
 export const PROVIDER = "azure-service-bus";
@@ -32,6 +32,11 @@ export const MAX_SUBSCRIPTION_LENGTH = 50;
 /** Addresses a redelivered copy to one application's subscription (a subscription rule uses it; the transport also enforces it on receive). */
 export const TARGET_APPLICATION_PROPERTY = "x-target-application";
 export const TARGET_RULE_NAME = "polytransit-target";
+/** The topic the registry announces published contracts on. */
+export const NOTIFICATION_TOPIC = "polytransit.contracts";
+/** Milliseconds after the listener starts, or recovers, before the resync callback runs; and the shortest gap between two resyncs caused by problems. */
+export const NOTIFICATION_RESYNC_DELAY_MS = 5_000;
+export const NOTIFICATION_MIN_RESYNC_INTERVAL_MS = 60_000;
 export const COMMAND_QUEUE_SUFFIX = "._command";
 export const REPLY_QUEUE_SUFFIX = "._reply";
 /** A reply to a caller that is gone expires unread after this long when the response carries no `x-expires-at` (a live caller gets it in milliseconds). */
@@ -125,6 +130,11 @@ export interface AzureServiceBusOptions {
   operationTimeoutMs?: number;
   /** Retries of a broker operation inside the SDK before the failure is reported. Default 3. */
   maxRetries?: number;
+  /** Registry notifications: the name of an existing subscription on the topic `polytransit.contracts` to listen on (Listen is enough, nothing is created). Without it every process
+   *  creates its own `ntf-<32 hex>` subscription (needs `create-if-missing` and Manage on the topic), deleted at stop and removed by the broker after an hour idle. */
+  notificationSubscription?: string;
+  /** Milliseconds a notification receive waits for a message before polling again (also the longest a stop waits for it). Default 5000. */
+  notificationReceiveWaitMs?: number;
   logger?: { info(msg: string): void; warn(msg: string): void; error(msg: string): void };
 }
 
@@ -138,6 +148,13 @@ const isDenied = (e: unknown): boolean => codeOf(e) === "UnauthorizedAccess" || 
 const isCredentialFailure = (e: unknown): boolean => ["AuthenticationError", "CredentialUnavailableError", "AggregateAuthenticationError"].includes((e as Error | null)?.name ?? "");
 const isNotFound = (e: unknown): boolean => codeOf(e) === "MessagingEntityNotFound" || statusOf(e) === 404;
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+/** Waits `ms`, or less when `signal` aborts. */
+const abortableSleep = (ms: number, signal: AbortSignal) => new Promise<void>((resolve) => {
+  if (signal.aborted) return resolve();
+  const timer = setTimeout(done, ms);
+  function done() { clearTimeout(timer); signal.removeEventListener("abort", done); resolve(); }
+  signal.addEventListener("abort", done, { once: true });
+});
 
 /** The application properties as text. */
 function headersOf(properties: Record<string, unknown> | undefined): Record<string, string> {
@@ -163,11 +180,11 @@ const describe = (reason: string, pairs: Record<string, string>): string => {
 };
 
 /** Events and commands over Azure Service Bus. Pass it as `new Messaging({ applicationName, transport })`; it serves one application (its subscription name). */
-export class AzureServiceBusTransport implements MessageTransport, ConsumerTransport, EventRouteTransport, RequestTransport {
+export class AzureServiceBusTransport implements MessageTransport, ConsumerTransport, EventRouteTransport, RequestTransport, NotificationTransport {
   readonly provider = PROVIDER;
   readonly capabilities: number;
   readonly stats: TransportStats = { published: 0, publishFailed: {}, settled: {}, abandoned: 0, lockLost: 0 };
-  private readonly o: Required<Omit<AzureServiceBusOptions, "connectionString" | "fullyQualifiedNamespace" | "credential" | "logger">> & Pick<AzureServiceBusOptions, "connectionString" | "fullyQualifiedNamespace" | "credential">;
+  private readonly o: Required<Omit<AzureServiceBusOptions, "connectionString" | "fullyQualifiedNamespace" | "credential" | "logger" | "notificationSubscription">> & Pick<AzureServiceBusOptions, "connectionString" | "fullyQualifiedNamespace" | "credential" | "notificationSubscription">;
   private readonly log: NonNullable<AzureServiceBusOptions["logger"]>;
   private readonly publishes: ContractIdentity[] = [];
   private client?: ServiceBusClient;
@@ -187,6 +204,13 @@ export class AzureServiceBusTransport implements MessageTransport, ConsumerTrans
   private replySession?: string;
   private replyStop = false;
   private replyReopen?: NodeJS.Timeout;
+  private notifyTask?: Promise<void>;
+  private notifyStop = new AbortController();
+  private notifySubscription?: string;     // the subscription this process created (and deletes), if any
+  private notifyReceiver?: ServiceBusReceiver;
+  private resyncTask?: Promise<void>;
+  private lastResync = 0;
+  private readonly reconnectCallbacks: (() => Promise<void>)[] = [];
   private receiverFailed = false;   // a receiver hit a permanent problem (a deleted subscription, a lost role)
 
   constructor(readonly applicationName: string, options: AzureServiceBusOptions) {
@@ -198,8 +222,8 @@ export class AzureServiceBusTransport implements MessageTransport, ConsumerTrans
     this.o = {
       provisioningMode: options.provisioningMode ?? TransportProvisioningMode.VerifyExisting, useManagementApi: options.useManagementApi ?? true, maxConcurrentCalls: options.maxConcurrentCalls ?? 1,
       maxAutoLockRenewalMs: options.maxAutoLockRenewalMs ?? 300_000, lockDurationSeconds: options.lockDurationSeconds ?? 60,
-      maxDeliveryCount: options.maxDeliveryCount ?? 10, operationTimeoutMs: options.operationTimeoutMs ?? 30_000, maxRetries: options.maxRetries ?? 3,
-      connectionString: options.connectionString, fullyQualifiedNamespace: options.fullyQualifiedNamespace, credential: options.credential,
+      maxDeliveryCount: options.maxDeliveryCount ?? 10, operationTimeoutMs: options.operationTimeoutMs ?? 30_000, maxRetries: options.maxRetries ?? 3, notificationReceiveWaitMs: options.notificationReceiveWaitMs ?? 5_000,
+      notificationSubscription: options.notificationSubscription, connectionString: options.connectionString, fullyQualifiedNamespace: options.fullyQualifiedNamespace, credential: options.credential,
     };
     const o = this.o;
     if (o.provisioningMode === TransportProvisioningMode.CreateIfMissing && !o.useManagementApi) throw new RangeError("create-if-missing needs the management API (useManagementApi: true); with no management API (the emulator) use verify-existing.");
@@ -209,8 +233,10 @@ export class AzureServiceBusTransport implements MessageTransport, ConsumerTrans
     if (!Number.isInteger(o.maxDeliveryCount) || o.maxDeliveryCount < 1) throw new RangeError("maxDeliveryCount must be at least 1.");
     if (!(o.operationTimeoutMs > 0)) throw new RangeError("operationTimeoutMs must be positive.");
     if (!Number.isInteger(o.maxRetries) || o.maxRetries < 0) throw new RangeError("maxRetries must not be negative.");
+    if (!(o.notificationReceiveWaitMs > 0)) throw new RangeError("notificationReceiveWaitMs must be positive.");
+    if (o.notificationSubscription !== undefined) subscriptionFor(o.notificationSubscription);   // RangeError for a name that can never be a subscription
     this.log = options.logger ?? silent;
-    this.capabilities = TransportCapabilities.Events | TransportCapabilities.Consuming | TransportCapabilities.Commands | TransportCapabilities.RequestReply | TransportCapabilities.EventRouteProvisioning | TransportCapabilities.PreprovisionedResources
+    this.capabilities = TransportCapabilities.Events | TransportCapabilities.Notifications | TransportCapabilities.Consuming | TransportCapabilities.Commands | TransportCapabilities.RequestReply | TransportCapabilities.EventRouteProvisioning | TransportCapabilities.PreprovisionedResources
       | TransportCapabilities.FailedMessageInspect | TransportCapabilities.FailedMessageCount | TransportCapabilities.FailedMessageReplay
       | (o.useManagementApi ? TransportCapabilities.CreatesResources : 0);
   }
@@ -238,6 +264,7 @@ export class AzureServiceBusTransport implements MessageTransport, ConsumerTrans
   }
 
   async start(): Promise<void> {
+    await this.stopNotifications();
     await this.closeReply();
     await this.closeReceivers();
     await this.disposeClients();
@@ -275,6 +302,7 @@ export class AzureServiceBusTransport implements MessageTransport, ConsumerTrans
   }
 
   async stop(): Promise<void> {
+    await this.stopNotifications();
     await this.stopConsuming();
     await this.closeReply();
     await this.disposeClients();
@@ -413,6 +441,153 @@ export class AzureServiceBusTransport implements MessageTransport, ConsumerTrans
       if (codeOf(ex) === "SessionCannotBeLocked") return;   // a session of that id is open: the queue has sessions
       if (/session/i.test((ex as Error).message ?? "") && !this.isUnreachable(ex)) throw new TransportResourceMissingError(queue, missing(`could not be opened as a session queue (${(ex as Error).message})`), { cause: ex });
       throw ex;
+    }
+  }
+
+  // -- notifications (docs/contract-notifications-cloud-design.md) ----------------------------------------
+  /** Run `callback` when notifications may have been missed: after the listener starts and after a receive problem (at most once a minute). */
+  onReconnect(callback: () => Promise<void>): void {
+    if (!this.reconnectCallbacks.includes(callback)) this.reconnectCallbacks.push(callback);
+  }
+
+  private scheduleResync(recovered = false): void {
+    if (!this.reconnectCallbacks.length || this.notifyStop.signal.aborted || this.resyncTask) return;
+    if (!recovered && this.lastResync && Date.now() - this.lastResync < NOTIFICATION_MIN_RESYNC_INTERVAL_MS) return;   // a recovery always reconciles
+    const task = this.resync(this.notifyStop.signal).finally(() => { if (this.resyncTask === task) this.resyncTask = undefined; });
+    this.resyncTask = task;
+  }
+
+  private async resync(signal: AbortSignal): Promise<void> {
+    await abortableSleep(NOTIFICATION_RESYNC_DELAY_MS, signal);
+    if (signal.aborted) return;
+    this.lastResync = Date.now();
+    for (const callback of [...this.reconnectCallbacks]) {
+      try { await callback(); } catch (ex) { this.log.error(`Reconciling contracts after a notification listener problem failed: ${(ex as Error).message}`); }
+    }
+  }
+
+  /** Listens for the registry's contract-published notifications on this process's own subscription of the topic `polytransit.contracts`. Best effort: received and deleted, never retried. */
+  async startNotifications(onNotification: (body: Buffer) => Promise<void>): Promise<void> {
+    if (!this.client || !this.started) throw new StartupError("The Azure Service Bus transport has not been started.");
+    await this.stopNotifications();   // a second start replaces the first
+    this.notifyStop = new AbortController();
+    this.lastResync = 0;
+    let subscription: string;
+    try {
+      subscription = await this.openNotificationSubscription();
+    } catch (ex) {
+      await this.stopNotifications();
+      if (ex instanceof TransportResourceMissingError || ex instanceof StartupError) throw ex;
+      if (this.isUnreachable(ex)) throw new StartupError(`Azure Service Bus unavailable: ${(ex as Error).message}`, true, { cause: ex });
+      throw ex;
+    }
+    this.notifyTask = this.notificationLoop(subscription, onNotification, this.notifyStop.signal);
+    this.log.info(`Listening for contract notifications on ${NOTIFICATION_TOPIC}/${subscription}`);
+    this.scheduleResync();   // anything announced while no listener existed is repaired by reconciling now
+  }
+
+  /** Creates (or takes the configured) subscription and proves it can be read, so a missing entity or right fails startup naming it. */
+  private async openNotificationSubscription(): Promise<string> {
+    const o = this.o, topic = NOTIFICATION_TOPIC;
+    let subscription: string;
+    if (o.notificationSubscription) subscription = o.notificationSubscription;
+    else {
+      if (o.provisioningMode !== TransportProvisioningMode.CreateIfMissing || !this.admin)
+        throw new TransportResourceMissingError(topic, `Contract notifications on Azure Service Bus need a subscription of their own per process: use provisioningMode create-if-missing with the management API (Manage on the topic '${topic}'), or name an existing subscription in notificationSubscription (created by your infrastructure code).`);
+      subscription = `ntf-${randomUUID().replaceAll("-", "")}`;
+      try {
+        await this.admin.createSubscription(topic, subscription, {
+          autoDeleteOnIdle: "PT1H", defaultMessageTimeToLive: "PT10M", lockDuration: "PT30S", maxDeliveryCount: 3, deadLetteringOnMessageExpiration: false, userMetadata: this.applicationName,
+        });
+      } catch (ex) {
+        if (isNotFound(ex)) throw new TransportResourceMissingError(topic, `The Service Bus topic '${topic}' does not exist; create it in your infrastructure code (the registry announces on it, applications listen on it).`, { cause: ex });
+        if (isDenied(ex)) throw new TransportResourceMissingError(topic, `Not authorized to create a notification subscription on '${topic}': the identity needs Manage on that topic (or name an existing subscription in notificationSubscription).`, { cause: ex });
+        throw ex;
+      }
+      this.notifySubscription = subscription;
+    }
+    const probe = this.client!.createReceiver(topic, subscription);
+    try {
+      await probe.peekMessages(1);
+    } catch (ex) {
+      await this.deleteNotificationSubscription();
+      const entity = `${topic}/${subscription}`;
+      if (isNotFound(ex)) throw new TransportResourceMissingError(entity, `The Service Bus subscription '${subscription}' on topic '${topic}' does not exist.`, { cause: ex });
+      if (isDenied(ex)) throw new TransportResourceMissingError(entity, `Not authorized to listen on subscription '${subscription}' of topic '${topic}': the identity needs Listen (Azure Service Bus Data Receiver).`, { cause: ex });
+      if (["ServiceCommunicationProblem", "ServerBusy", "ServiceUnavailable"].includes(codeOf(ex) ?? "") || this.isUnreachable(ex) && codeOf(ex) !== "ServiceTimeout" && !(ex as Error).name.includes("Timeout"))
+        throw new StartupError(`Azure Service Bus unavailable: ${(ex as Error).message}`, true, { cause: ex });
+      // The emulator reports a missing subscription as a timeout, so a timeout is reported as missing or unreachable; the operator must know which entity.
+      throw new TransportResourceMissingError(entity, `Could not read the notification subscription '${subscription}' on topic '${topic}' (${(ex as Error).message}). It may not exist, the identity may lack Listen, or the namespace may be unreachable.`, { cause: ex });
+    } finally {
+      await probe.close().catch(() => {});
+    }
+    return subscription;
+  }
+
+  private async deleteNotificationSubscription(): Promise<void> {
+    const created = this.notifySubscription;
+    this.notifySubscription = undefined;
+    if (created === undefined || !this.admin) return;
+    try { await this.admin.deleteSubscription(NOTIFICATION_TOPIC, created); }
+    catch (ex) { this.log.warn(`Could not delete the notification subscription ${created} (the broker removes it after an hour idle): ${(ex as Error).message}`); }
+  }
+
+  private async stopNotifications(): Promise<void> {
+    this.notifyStop.abort();
+    const tasks = [this.notifyTask, this.resyncTask].filter((t): t is Promise<void> => t !== undefined);
+    this.notifyTask = this.resyncTask = undefined;
+    const receiver = this.notifyReceiver;
+    this.notifyReceiver = undefined;
+    await receiver?.close().catch(() => {});
+    if (tasks.length) {
+      let timer: NodeJS.Timeout | undefined;
+      await Promise.race([Promise.allSettled(tasks), new Promise<void>((r) => { timer = setTimeout(r, this.o.notificationReceiveWaitMs + 5_000); })]);
+      clearTimeout(timer);
+    }
+    await this.deleteNotificationSubscription();
+  }
+
+  /** Receives announcements until stopped. A broken receiver is reopened after a growing pause; a subscription the broker removed (idle for an hour) is created again, or the process would stay deaf. */
+  private async notificationLoop(first: string, onNotification: (body: Buffer) => Promise<void>, signal: AbortSignal): Promise<void> {
+    let subscription = first, failures = 0;
+    while (!signal.aborted) {
+      const client = this.client;
+      if (!client) return;
+      let receiver: ServiceBusReceiver | undefined;
+      try {
+        receiver = client.createReceiver(NOTIFICATION_TOPIC, subscription, { receiveMode: "receiveAndDelete" });
+        this.notifyReceiver = receiver;
+        while (!signal.aborted) {
+          const batch = await receiver.receiveMessages(10, { maxWaitTimeInMs: this.o.notificationReceiveWaitMs, abortSignal: signal });
+          if (failures) { failures = 0; this.scheduleResync(true); }   // the receive works again: repair what the outage swallowed
+          for (const message of batch) {
+            try { await onNotification(bodyOf(message)); }
+            catch (ex) { this.log.warn(`A contract notification could not be processed: ${(ex as Error).message}`); }
+          }
+        }
+      } catch (ex) {
+        if (signal.aborted) return;
+        failures++;
+        this.log.warn(`Contract notification listener problem on ${NOTIFICATION_TOPIC}/${subscription}: ${(ex as Error).message}`);
+        this.scheduleResync();
+        if (isNotFound(ex) && !this.o.notificationSubscription) {
+          this.notifySubscription = undefined;   // already gone: nothing to delete
+          try {
+            subscription = await this.openNotificationSubscription();
+            if (signal.aborted) { await this.deleteNotificationSubscription(); return; }   // stopped while it was being created: nobody else would delete it
+            this.log.warn(`The notification subscription disappeared; listening on the new one ${subscription}`);
+            failures = 0;
+            continue;
+          } catch (again) {
+            if (signal.aborted) return;
+            this.log.error(`Could not recreate the notification subscription: ${(again as Error).message}`);
+          }
+        }
+        await abortableSleep(Math.min(60, 2 * 2 ** Math.min(failures, 5)) * 1000, signal);
+      } finally {
+        if (this.notifyReceiver === receiver) this.notifyReceiver = undefined;
+        await receiver?.close().catch(() => {});
+      }
     }
   }
 

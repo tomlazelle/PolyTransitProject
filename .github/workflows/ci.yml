@@ -319,12 +319,32 @@ jobs:
           npm ci
           npm run typecheck
           npx vitest run --no-file-parallelism test/azure-servicebus.test.ts test/azure-servicebus-reliability.test.ts   # one at a time: the unknown-outcome test pauses the emulator
+      # the contract-notification listener needs the topic polytransit.contracts, which the shared emulator (at its 50-entity limit) does not have: an emulator of its own
+      - name: Start the notifications emulator
+        env:
+          POLYTRANSIT_ASB_CONFIG: ./conformance/servicebus/notifications-emulator-config.json
+          POLYTRANSIT_ASB_AMQP_PORT: "5674"
+        run: |
+          docker compose -p ptnotify -f docker-compose.servicebus.yml up -d --wait
+          for _ in $(seq 1 60); do
+            logs="$(docker compose -p ptnotify -f docker-compose.servicebus.yml logs servicebus 2>&1)"
+            if grep -q "Emulator Service is Successfully Up" <<<"$logs"; then exit 0; fi
+            sleep 5
+          done
+          echo "::error title=Service Bus emulator::the notifications emulator did not become ready"; docker compose -p ptnotify -f docker-compose.servicebus.yml logs; exit 1
+      - name: TypeScript Azure contract-notification tests
+        working-directory: typescript
+        env:
+          POLYTRANSIT_ASB_NOTIFICATIONS_CONNECTION_STRING: Endpoint=sb://localhost:5674;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;
+        run: npx vitest run test/azure-servicebus-notifications.test.ts
       - name: Emulator logs on failure
         if: failure()
         run: docker compose -f docker-compose.servicebus.yml logs
       - name: Stop
         if: always()
-        run: docker compose -f docker-compose.servicebus.yml down -v
+        run: |
+          docker compose -f docker-compose.servicebus.yml down -v
+          POLYTRANSIT_ASB_AMQP_PORT=5674 docker compose -p ptnotify -f docker-compose.servicebus.yml down -v
 
   # PT-943: the TypeScript AWS SNS/SQS adapter against LocalStack (its own job, like the Python one).
   typescript-aws-sns-sqs:
@@ -360,7 +380,7 @@ jobs:
         run: |
           npm ci
           npm run typecheck
-          npx vitest run test/aws-sns-sqs.test.ts test/aws-sns-sqs-reliability.test.ts
+          npx vitest run test/aws-sns-sqs.test.ts test/aws-sns-sqs-reliability.test.ts test/aws-sns-sqs-notifications.test.ts
       - name: LocalStack logs on failure
         if: failure()
         run: docker logs localstack

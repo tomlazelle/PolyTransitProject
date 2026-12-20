@@ -119,6 +119,7 @@ class FeatureMatrixTests(unittest.TestCase):
             json.loads('{"implementation":"native","implementation":"unsupported"}', object_pairs_hook=unique_object)
 
     def test_cloud_execution_cannot_verify_an_unsupported_feature(self):
+        self.data['rows'][7]['features']['notifications']['implementation'] = 'unsupported'   # whichever cells ship, this one is made unsupported here
         self.data['rows'][7]['real_cloud'] = {'status':'passed','runs':[
             {'url':'https://github.com/example/project/actions/runs/123',
              'date':'2026-12-13','commit':'a'*40,'features':['notifications'],'cleanup':'swept'} ]}

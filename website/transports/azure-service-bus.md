@@ -9,7 +9,7 @@ You can run events and commands over Azure Service Bus from .NET, Python, TypeSc
 - **Least privilege:** give each application only Send and Listen on its own entities, preferably through a managed identity.
 - **Same wire everywhere:** the same entity names and headers (as application properties) in .NET, Python, TypeScript and Go.
 - **Lock renewal built in:** the transport renews the message lock while a handler runs, up to a limit you set.
-- **Honest limits:** registry notifications only in .NET and Python, no broker-native scheduling (scheduled messages go through the [scheduling gateway](/guide/scheduling), which can dispatch to Azure Service Bus), and delivery is at-least-once.
+- **Honest limits:** registry notifications only in .NET, Python and TypeScript, no broker-native scheduling (scheduled messages go through the [scheduling gateway](/guide/scheduling), which can dispatch to Azure Service Bus), and delivery is at-least-once.
 
 ## Install
 
@@ -185,7 +185,7 @@ See [Commands](/guide/commands) for the sending and handling API.
 ## Limits
 
 ::: warning Support
-Request and response work in all four SDKs through a session-enabled reply queue. Native scheduling is not supported on this transport in any SDK and fails with an unsupported-capability error. Registry notifications are announced on the topic `polytransit.contracts` (set `Notifications:Transport=azureservicebus` on the registry) and .NET listens with `UseAzureContractNotifications` / `RefreshContractsOnAzureNotification`: each instance creates its own `ntf-<id>` subscription (needs Manage on the topic, deleted at stop) or reads a named subscription (`NotificationSubscription`); Python listens the same way (`notification_subscription`); TypeScript and Go do not yet; to schedule, use the [scheduling gateway](/guide/scheduling) with `Gateway__Transport=azureservicebus`. A topic with no subscription accepts and drops a message, so there is no unroutable detection. Sessions, partitioning and duplicate-detection features are not used. Per-language details are in `docs/feature-matrix.json`.
+Request and response work in all four SDKs through a session-enabled reply queue. Native scheduling is not supported on this transport in any SDK and fails with an unsupported-capability error. Registry notifications are announced on the topic `polytransit.contracts` (set `Notifications:Transport=azureservicebus` on the registry) and .NET listens with `UseAzureContractNotifications` / `RefreshContractsOnAzureNotification`: each instance creates its own `ntf-<id>` subscription (needs Manage on the topic, deleted at stop) or reads a named subscription (`NotificationSubscription`); Python (`notification_subscription`) and TypeScript (`notificationSubscription`) listen the same way; Go does not yet; to schedule, use the [scheduling gateway](/guide/scheduling) with `Gateway__Transport=azureservicebus`. A topic with no subscription accepts and drops a message, so there is no unroutable detection. Sessions, partitioning and duplicate-detection features are not used. Per-language details are in `docs/feature-matrix.json`.
 :::
 
 - Delivery is at-least-once. Make handlers idempotent or turn on the [inbox](/guide/idempotency).
