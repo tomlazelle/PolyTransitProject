@@ -28,6 +28,13 @@ public sealed class AzureServiceBusOptions
     /// </summary>
     public bool UseManagementApi { get; set; } = true;
 
+    /// <summary>
+    /// Contract notifications (<c>UseAzureContractNotifications</c>): the name of an existing subscription on the topic <c>polytransit.contracts</c> to listen on. Without it the listener creates
+    /// a subscription of its own per running instance (needs <see cref="TransportProvisioningMode.CreateIfMissing"/> and Manage on that topic) and deletes it at a graceful stop. A named
+    /// subscription is shared by every instance that names it, so only one of them receives each announcement; the others rely on the periodic refresh.
+    /// </summary>
+    public string? NotificationSubscription { get; set; }
+
     /// <summary>Messages one subscription may handle at once.</summary>
     public int MaxConcurrentCalls { get; set; } = 1;
 
@@ -57,6 +64,7 @@ public sealed class AzureServiceBusOptions
     /// <summary>Throws <see cref="ArgumentException"/> for settings that cannot work. Called at configuration time, before any connection.</summary>
     public void Validate()
     {
+        if (NotificationSubscription is { Length: > 50 }) throw new ArgumentException("AzureServiceBusOptions.NotificationSubscription must be at most 50 characters (a Service Bus subscription name limit).");
         var hasConnectionString = !string.IsNullOrWhiteSpace(ConnectionString);
         var hasNamespace = !string.IsNullOrWhiteSpace(FullyQualifiedNamespace);
         if (hasConnectionString == hasNamespace)
@@ -85,6 +93,7 @@ public sealed class AzureServiceBusOptions
         if (section["ProvisioningMode"] is { Length: > 0 } mode)
             ProvisioningMode = Enum.TryParse<TransportProvisioningMode>(mode, true, out var parsed) ? parsed
                 : throw new ArgumentException($"AzureServiceBus:ProvisioningMode '{mode}' must be CreateIfMissing or VerifyExisting.");
+        if (section["NotificationSubscription"] is { Length: > 0 } notificationSubscription) NotificationSubscription = notificationSubscription;
         if (section["UseManagementApi"] is { Length: > 0 } api) UseManagementApi = bool.TryParse(api, out var b) ? b : throw new ArgumentException($"AzureServiceBus:UseManagementApi '{api}' must be true or false.");
         if (section["MaxConcurrentCalls"] is { Length: > 0 } calls) MaxConcurrentCalls = int.TryParse(calls, out var c) ? c : throw new ArgumentException($"AzureServiceBus:MaxConcurrentCalls '{calls}' must be an integer.");
         if (section["PrefetchCount"] is { Length: > 0 } prefetch) PrefetchCount = int.TryParse(prefetch, out var p) ? p : throw new ArgumentException($"AzureServiceBus:PrefetchCount '{prefetch}' must be an integer.");

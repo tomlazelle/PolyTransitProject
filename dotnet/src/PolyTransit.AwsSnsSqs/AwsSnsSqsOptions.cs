@@ -42,6 +42,13 @@ public sealed class AwsSnsSqsOptions
     /// <summary>Messages one consumer queue may handle at once.</summary>
     public int MaxConcurrentCalls { get; set; } = 1;
 
+    /// <summary>
+    /// Contract notifications (<c>UseAwsContractNotifications</c>): the name of an existing queue, subscribed to the topic <c>pt-polytransit_pcontracts</c> with raw delivery, to listen on. Without it
+    /// the listener creates a queue and a subscription of its own per running instance (it needs sqs:CreateQueue, SetQueueAttributes, TagQueue, DeleteQueue, ListQueues and
+    /// sns:Subscribe, Unsubscribe, ListSubscriptionsByTopic) and removes them at a graceful stop. A named queue is shared by every instance that names it, so only one of them receives each announcement.
+    /// </summary>
+    public string? NotificationQueue { get; set; }
+
     /// <summary>How long SQS long-polls one receive (0 to 20 seconds).</summary>
     public int WaitTimeSeconds { get; set; } = 20;
 
@@ -111,6 +118,7 @@ public sealed class AwsSnsSqsOptions
         Bool(section, "VerifyTopics", v => VerifyTopics = v);
         Bool(section, "SubscriptionDeadLetterQueue", v => SubscriptionDeadLetterQueue = v);
         Int(section, "MaxConcurrentCalls", v => MaxConcurrentCalls = v);
+        if (section["NotificationQueue"] is { Length: > 0 } notificationQueue) NotificationQueue = notificationQueue;
         Int(section, "WaitTimeSeconds", v => WaitTimeSeconds = v);
         Int(section, "MaxReceiveCount", v => MaxReceiveCount = v);
         Int(section, "MaxRetries", v => MaxRetries = v);

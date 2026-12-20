@@ -81,13 +81,13 @@ class FeatureMatrixTests(unittest.TestCase):
         self.assertError('requires scoped successful run evidence')
 
     def test_cloud_run_requires_date_commit_url_and_feature_scope(self):
-        self.data['rows'][1]['real_cloud'] = {'status':'passed','runs':[
+        self.data['rows'][4]['real_cloud'] = {'status':'passed','runs':[
             {'url':'dotnet/tests/test.cs','date':'yesterday','commit':'main','features':['everything'],'cleanup':'swept'} ]}
         for message in ('GitHub Actions run', 'ISO date', 'full tested commit', 'features actually exercised'):
             self.assertError(message)
 
     def test_successful_cloud_record_is_feature_scoped(self):
-        self.data['rows'][1]['real_cloud'] = {'status':'passed','runs':[
+        self.data['rows'][4]['real_cloud'] = {'status':'passed','runs':[
             {'url':'https://github.com/example/project/actions/runs/123',
              'date':'2026-12-13','commit':'a'*40,'features':['pubsub'],'cleanup':'swept'} ]}
         self.assertEqual([], validate(self.data))
@@ -119,7 +119,7 @@ class FeatureMatrixTests(unittest.TestCase):
             json.loads('{"implementation":"native","implementation":"unsupported"}', object_pairs_hook=unique_object)
 
     def test_cloud_execution_cannot_verify_an_unsupported_feature(self):
-        self.data['rows'][1]['real_cloud'] = {'status':'passed','runs':[
+        self.data['rows'][4]['real_cloud'] = {'status':'passed','runs':[
             {'url':'https://github.com/example/project/actions/runs/123',
              'date':'2026-12-13','commit':'a'*40,'features':['notifications'],'cleanup':'swept'} ]}
         self.assertError('cloud run cannot verify notifications')

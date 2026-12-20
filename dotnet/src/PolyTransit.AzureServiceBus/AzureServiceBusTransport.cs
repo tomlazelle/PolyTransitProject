@@ -19,7 +19,8 @@ namespace PolyTransit.AzureServiceBus;
 public sealed class AzureServiceBusTransport(
     MessagingOptions messagingOptions,
     AzureServiceBusOptions options,
-    ILogger<AzureServiceBusTransport> logger) : IMessageTransport, IConsumerTransport, IRequestTransport, ICommandTransport, IEventRouteTransport, ITransportStatus, ITransportCapabilities
+    ILogger<AzureServiceBusTransport> logger,
+    AzureContractNotificationListener? notifications = null) : IMessageTransport, IConsumerTransport, IRequestTransport, ICommandTransport, IEventRouteTransport, ITransportStatus, ITransportCapabilities
 {
     private readonly ConcurrentDictionary<string, Lazy<ServiceBusSender>> _senders = new();
     private readonly ConcurrentDictionary<string, bool> _topics = new();
@@ -35,7 +36,7 @@ public sealed class AzureServiceBusTransport(
     public string Provider => "azure-service-bus";
 
     /// <summary>Events, consuming, commands and route provisioning come from the interfaces. The adapter creates topics and subscriptions when asked and works against pre-created ones.</summary>
-    public TransportCapabilities Capabilities => TransportCapabilities.CreatesResources | TransportCapabilities.PreprovisionedResources | TransportCapabilities.FailedMessageInspect | TransportCapabilities.FailedMessageCount | TransportCapabilities.FailedMessageReplay;
+    public TransportCapabilities Capabilities => TransportCapabilities.CreatesResources | TransportCapabilities.PreprovisionedResources | TransportCapabilities.FailedMessageInspect | TransportCapabilities.FailedMessageCount | TransportCapabilities.FailedMessageReplay | (notifications is not null ? TransportCapabilities.ContractNotifications : TransportCapabilities.None);
 
     private string ApplicationName => messagingOptions.ApplicationName ?? "messaging";
 
@@ -86,6 +87,7 @@ public sealed class AzureServiceBusTransport(
         {
             foreach (var type in messagingOptions.Publishers)
                 await EnsureEventRouteAsync(ContractMetadata.GetIdentity(type).Name, cancellationToken);
+            if (notifications is not null) await notifications.StartAsync(_client, _admin, options, ApplicationName, cancellationToken);
         }
         catch
         {
@@ -117,6 +119,7 @@ public sealed class AzureServiceBusTransport(
     public async Task StopAsync(CancellationToken cancellationToken)
     {
         // Stop taking new deliveries; handlers already running get ShutdownTimeout, then they are cancelled and their messages are given back.
+        if (notifications is not null) await notifications.StopAsync();
         await DisposeReplyProcessorAsync();
         var drained = Task.WhenAll(_processors.Select(p => p.Processor.StopProcessingAsync(CancellationToken.None)));
         if (await Task.WhenAny(drained, Task.Delay(options.ShutdownTimeout, cancellationToken)) != drained)

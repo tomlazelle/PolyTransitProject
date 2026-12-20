@@ -80,6 +80,20 @@ public static partial class AwsSnsSqsNames
         return name;
     }
 
+    /// <summary>Separates the application from the instance id in a contract-notification queue name: <c>&lt;prefix&gt;&lt;application&gt;__contracts__&lt;16 hex&gt;</c> (two <c>__</c>, ends in hex: none of the other queue kinds).</summary>
+    public const string NotificationInfix = "__contracts__";
+
+    /// <summary>The name every notification queue of <paramref name="applicationName"/> starts with (what the janitor lists).</summary>
+    public static string NotificationQueuePrefixFor(string prefix, string applicationName) => prefix + Escape(applicationName) + NotificationInfix;
+
+    /// <summary>The queue one running instance owns to receive the registry's contract-published announcements.</summary>
+    public static string NotificationQueueFor(string prefix, string applicationName, string instance)
+    {
+        var name = NotificationQueuePrefixFor(prefix, applicationName) + instance;
+        Check(name, MaxQueueLength, applicationName, "an SQS contract-notification queue");
+        return name;
+    }
+
     public static string ParkingQueueFor(string queueName) => queueName + ParkingSuffix;
 
     /// <summary>The dead-letter queue of the subscription of <paramref name="queueName"/> (an event queue) to its topic.</summary>

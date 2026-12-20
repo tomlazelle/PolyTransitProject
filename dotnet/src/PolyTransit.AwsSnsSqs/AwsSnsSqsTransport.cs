@@ -13,6 +13,7 @@ using Microsoft.Extensions.Logging;
 using PolyTransit.Client.Configuration;
 using PolyTransit.Contracts;
 using PolyTransit.Messages;
+using PolyTransit.Notifications;
 using PolyTransit.Transport;
 using SnsAttribute = Amazon.SimpleNotificationService.Model.MessageAttributeValue;
 using SqsAttribute = Amazon.SQS.Model.MessageAttributeValue;
@@ -28,7 +29,8 @@ namespace PolyTransit.AwsSnsSqs;
 public sealed partial class AwsSnsSqsTransport(
     MessagingOptions messagingOptions,
     AwsSnsSqsOptions options,
-    ILogger<AwsSnsSqsTransport> logger) : IMessageTransport, IConsumerTransport, IRequestTransport, ICommandTransport, IEventRouteTransport, ITransportStatus, ITransportCapabilities
+    ILogger<AwsSnsSqsTransport> logger,
+    AwsContractNotificationListener? notifications = null) : IMessageTransport, IConsumerTransport, IRequestTransport, ICommandTransport, IEventRouteTransport, ITransportStatus, ITransportCapabilities
 {
     /// <summary>The single message attribute that carries every PolyTransit header (SNS and SQS allow only ten attributes, and the envelope has more headers than that).</summary>
     public const string HeadersAttribute = "polytransit-headers";
@@ -56,7 +58,7 @@ public sealed partial class AwsSnsSqsTransport(
     public string Provider => "aws-sns-sqs";
 
     /// <summary>Events, consuming, commands and route provisioning come from the interfaces. The adapter creates topics, queues and subscriptions when asked and works against pre-created ones.</summary>
-    public TransportCapabilities Capabilities => TransportCapabilities.CreatesResources | TransportCapabilities.PreprovisionedResources | TransportCapabilities.FailedMessageInspect | TransportCapabilities.FailedMessageCount | TransportCapabilities.FailedMessageReplay;
+    public TransportCapabilities Capabilities => TransportCapabilities.CreatesResources | TransportCapabilities.PreprovisionedResources | TransportCapabilities.FailedMessageInspect | TransportCapabilities.FailedMessageCount | TransportCapabilities.FailedMessageReplay | (notifications is not null ? TransportCapabilities.ContractNotifications : TransportCapabilities.None);
 
     private string ApplicationName => messagingOptions.ApplicationName ?? "messaging";
 
@@ -123,6 +125,9 @@ public sealed partial class AwsSnsSqsTransport(
         {
             foreach (var type in messagingOptions.Publishers)
                 await EnsureEventRouteAsync(ContractMetadata.GetIdentity(type).Name, cancellationToken);
+            if (notifications is not null)
+                await notifications.StartAsync(_sqs!, _sns!, _receiver!, options,
+                    await TopicArnAsync(AwsSnsSqsNames.TopicFor(options.NamePrefix, ContractPublished.ExchangeName), cancellationToken), ApplicationName, cancellationToken);
         }
         catch
         {
@@ -146,6 +151,7 @@ public sealed partial class AwsSnsSqsTransport(
     public async Task StopAsync(CancellationToken cancellationToken)
     {
         // Stop receiving; handlers already running get ShutdownTimeout, then they are cancelled and their messages are given back.
+        if (notifications is not null) await notifications.StopAsync();
         _polling.Cancel();
         var loops = Task.WhenAll(_loops);
         if (await Task.WhenAny(loops, Task.Delay(options.ShutdownTimeout + TimeSpan.FromSeconds(1), cancellationToken)) != loops)
@@ -232,7 +238,7 @@ public sealed partial class AwsSnsSqsTransport(
         catch (Exception ex) when (IsUnreachable(ex)) { throw new TransportUnavailableException($"AWS could not be reached while preparing topic '{topic}': {ex.Message}", ex); }
     }
 
-    private static bool IsDenied(AmazonServiceException ex) =>
+    internal static bool IsDenied(AmazonServiceException ex) =>
         ex.ErrorCode is "AuthorizationError" or "AccessDenied" or "AccessDeniedException" or "KMS.AccessDeniedException" or "InvalidClientTokenId" or "SignatureDoesNotMatch" or "UnrecognizedClientException"
         || ex.StatusCode is System.Net.HttpStatusCode.Forbidden or System.Net.HttpStatusCode.Unauthorized;
 

@@ -8,7 +8,7 @@ PolyTransit has three broker adapters. RabbitMQ is built into every SDK. Azure S
 
 - **Same application code:** for events and commands, switching broker changes how `Messaging` is built, not how you publish or consume.
 - **Three adapters:** RabbitMQ is built into every SDK; Azure Service Bus and AWS SNS/SQS are optional packages, so a RabbitMQ-only service pulls in no cloud SDK.
-- **RabbitMQ does the most:** all three carry events and commands; request and response also works on Azure and AWS in all four SDKs, and scheduling reaches all three through the [scheduling gateway](/guide/scheduling), while registry notifications and `polytransit-admin` are RabbitMQ only.
+- **RabbitMQ does the most:** all three carry events and commands; request and response also works on Azure and AWS in all four SDKs, and scheduling reaches all three through the [scheduling gateway](/guide/scheduling), while registry notifications also reach .NET on Azure and AWS (other SDKs: RabbitMQ only) and `polytransit-admin` is RabbitMQ only.
 - **Fail loudly, never emulate:** a missing capability raises an unsupported-capability error; a command is never published as an event.
 - **One provisioning model:** `CreateIfMissing` or `VerifyExisting` on the Azure and AWS adapters, defaulting to `VerifyExisting`; RabbitMQ always declares its topology.
 - **Five publish outcomes:** accepted, not sent, rejected, unroutable and unknown are the same everywhere, except that unroutable is only reported where the broker can tell (RabbitMQ).
@@ -31,7 +31,7 @@ PolyTransit has three broker adapters. RabbitMQ is built into every SDK. Azure S
 A feature the transport lacks fails loudly: at startup when you register a command or request handler, otherwise at the call, with an "unsupported capability" error that names the adapter and the capability. Nothing is emulated. A command is never published as an event, and a scheduled message is never delivered immediately.
 
 ::: warning Support
-Registry notifications and the `polytransit-admin` tool work on RabbitMQ only, in every SDK. Request and response works on RabbitMQ in every SDK and on Azure Service Bus and AWS SNS/SQS in every SDK. See the [feature matrix](/reference/feature-matrix) (`docs/feature-matrix.json`, rows `replies`, `notifications`, `admin`).
+The `polytransit-admin` tool works on RabbitMQ only; registry notifications work on RabbitMQ in every SDK and on Azure and AWS in .NET only. Request and response works on RabbitMQ in every SDK and on Azure Service Bus and AWS SNS/SQS in every SDK. See the [feature matrix](/reference/feature-matrix) (`docs/feature-matrix.json`, rows `replies`, `notifications`, `admin`).
 :::
 
 ## Which adapter exists in which SDK

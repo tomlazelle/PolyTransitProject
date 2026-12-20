@@ -18,7 +18,7 @@
       "tests": [
         "dotnet/tests/PolyTransit.Client.Tests/TransportCapabilityTests.cs"
       ],
-      "note": "Request/reply on the clouds is supported by all four SDKs (net-azure-replies, net-aws-replies, python-azure-replies, python-aws-replies, typescript-azure-replies, typescript-aws-replies, go-azure-replies, go-aws-replies). The cloud adapters implement no registry notification listeners. Failed-message inspection, counting and replay on the clouds are a library API (net-cloud-admin), not a CLI."
+      "note": "Request/reply on the clouds is supported by all four SDKs (net-azure-replies, net-aws-replies, python-azure-replies, python-aws-replies, typescript-azure-replies, typescript-aws-replies, go-azure-replies, go-aws-replies). Registry notification listeners exist for .NET (net-azure-notifications, net-aws-notifications); Python, TypeScript and Go do not have them yet. Failed-message inspection, counting and replay on the clouds are a library API (net-cloud-admin), not a CLI."
     },
     "python-outbox": {
       "sources": [
@@ -720,6 +720,28 @@
         "dotnet/tests/PolyTransit.IntegrationTests/SchedulingGatewayAwsTests.cs"
       ],
       "note": "The .NET scheduling gateway dispatches to AWS SNS/SQS (Gateway:Transport=awssnssqs): the shared conformance scenarios, event delivery through the SNS topic to a subscribed queue and command delivery to the direct SQS command queue with the same message id, cancel and late-cancel races, a missing command queue retried and never created, and the transport record, on the native, Hangfire and Quartz engines against LocalStack. The client checks (expected transport) are unit tests against a mock gateway in each SDK, plus one env-gated check per SDK against a LocalStack-backed gateway. No real-account run yet."
+    },
+    "net-azure-notifications": {
+      "sources": [
+        "dotnet/src/PolyTransit.AzureServiceBus/AzureContractNotificationListener.cs",
+        "dotnet/src/PolyTransit.ContractRegistry.Api/Notifications/CloudContractNotifiers.cs"
+      ],
+      "tests": [
+        "dotnet/tests/PolyTransit.IntegrationTests/AzureContractNotificationTests.cs",
+        "dotnet/tests/PolyTransit.IntegrationTests/RegistryCloudNotifierTests.cs"
+      ],
+      "note": "The registry announces on the topic polytransit.contracts and the listener refreshes the announced version (refresh_on_notification semantics) on the Service Bus emulator. The emulator has no management API, so the per-instance subscription (created with Manage on the topic, deleted at stop) is not exercised there: the tests listen on a named subscription (NotificationSubscription). Not run on a real namespace (#295)."
+    },
+    "net-aws-notifications": {
+      "sources": [
+        "dotnet/src/PolyTransit.AwsSnsSqs/AwsContractNotificationListener.cs",
+        "dotnet/src/PolyTransit.ContractRegistry.Api/Notifications/CloudContractNotifiers.cs"
+      ],
+      "tests": [
+        "dotnet/tests/PolyTransit.IntegrationTests/AwsContractNotificationTests.cs",
+        "dotnet/tests/PolyTransit.IntegrationTests/RegistryCloudNotifierTests.cs"
+      ],
+      "note": "The registry publishes to the SNS topic pt-polytransit_pcontracts and every instance refreshes the announced version through its own queue and subscription (created and removed by the listener, or a named NotificationQueue), tested on LocalStack. LocalStack does not enforce IAM, so the refusal of a missing right is not exercised; not run on a real account (#295)."
     }
   },
   "rows": [
@@ -889,9 +911,9 @@
           ]
         },
         "notifications": {
-          "implementation": "unsupported",
+          "implementation": "native",
           "evidence": [
-            "net-cloud-limits"
+            "net-azure-notifications"
           ]
         },
         "admin": {
@@ -998,9 +1020,9 @@
           ]
         },
         "notifications": {
-          "implementation": "unsupported",
+          "implementation": "native",
           "evidence": [
-            "net-cloud-limits"
+            "net-aws-notifications"
           ]
         },
         "admin": {
