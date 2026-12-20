@@ -26,13 +26,34 @@ public sealed class GatewayInstance : IAsyncDisposable
     public const string Issuer = "https://issuer.test/";
     public const string Key = "a-test-signing-key-of-at-least-32-bytes!!";
 
+    // Hangfire keeps process-wide static state (job storage, log provider, filters), and xUnit runs collections in parallel:
+    // two Hangfire gateways alive at once make each other's jobs vanish or stall. Hangfire gateways therefore run one at a time.
+    private static readonly SemaphoreSlim HangfireGate = new(1, 1);
+
     private readonly WebApplication _app;
+    private readonly bool _holdsGate;
     public HttpClient Client { get; }
 
-    private GatewayInstance(WebApplication app) => (_app, Client) = (app, app.GetTestClient());
+    private GatewayInstance(WebApplication app, bool holdsGate) => (_app, Client, _holdsGate) = (app, app.GetTestClient(), holdsGate);
 
     public static async Task<GatewayInstance> StartAsync(
         string backend, string connection, TestRegistry registry, RabbitMqFixture? rabbit, bool dispatch = true, Dictionary<string, string?>? extra = null)
+    {
+        var hangfire = string.Equals(backend, "hangfire", StringComparison.OrdinalIgnoreCase);
+        if (hangfire && !await HangfireGate.WaitAsync(TimeSpan.FromMinutes(5))) throw new TimeoutException("Another Hangfire gateway never released the test gate (a test leaked its GatewayInstance).");
+        try
+        {
+            return await StartCoreAsync(backend, connection, registry, rabbit, dispatch, extra, hangfire);
+        }
+        catch
+        {
+            if (hangfire) HangfireGate.Release();
+            throw;
+        }
+    }
+
+    private static async Task<GatewayInstance> StartCoreAsync(
+        string backend, string connection, TestRegistry registry, RabbitMqFixture? rabbit, bool dispatch, Dictionary<string, string?>? extra, bool holdsGate)
     {
         await registry.SeedOrderSubmittedAsync();
         await registry.SeedAsync("orders.order-cancelled", "1.0");
@@ -66,7 +87,7 @@ public sealed class GatewayInstance : IAsyncDisposable
         var app = builder.Build();
         GatewayApp.Map(app);
         await app.StartAsync();
-        return new GatewayInstance(app);
+        return new GatewayInstance(app, holdsGate);
     }
 
     public IServiceProvider Services => _app.Services;
@@ -101,14 +122,24 @@ public sealed class GatewayInstance : IAsyncDisposable
         return request;
     }
 
+    private int _disposed;
+
     public async ValueTask DisposeAsync()
     {
-        Client.Dispose();
-        await _app.StopAsync();
-        await _app.DisposeAsync();
-        Npgsql.NpgsqlConnection.ClearAllPools();
-        // AddHangfire points Hangfire's process-wide log provider at the host's logger factory; once that host is disposed, other tests would hit the disposed factory.
-        Hangfire.Logging.LogProvider.SetCurrentLogProvider(null);
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        try
+        {
+            Client.Dispose();
+            await _app.StopAsync();
+            await _app.DisposeAsync();
+            Npgsql.NpgsqlConnection.ClearAllPools();
+            // AddHangfire points Hangfire's process-wide log provider at the host's logger factory; once that host is disposed, other tests would hit the disposed factory.
+            Hangfire.Logging.LogProvider.SetCurrentLogProvider(null);
+        }
+        finally
+        {
+            if (_holdsGate) HangfireGate.Release();
+        }
     }
 }
 
@@ -503,11 +534,13 @@ public abstract class SchedulingGatewayBackendTests(string backend, TestRegistry
     [Fact]
     public async Task A_request_over_the_body_limit_is_refused_and_a_dead_backend_is_a_clear_503()
     {
-        await using var gateway = await GatewayInstance.StartAsync(
-            backend, await IsolatedDatabase.CreateConnectionStringAsync(pg.ConnectionString), registry, rabbit, dispatch: false, extra: new() { ["Gateway:MaxBodyBytes"] = "2048" });
         var token = GatewayInstance.Token();
-        using var big = await gateway.Client.SendAsync(gateway.Request(HttpMethod.Post, "/v1/schedules", token, rawBody: new string('x', 5000)));
-        Assert.Equal(HttpStatusCode.RequestEntityTooLarge, big.StatusCode);
+        await using (var gateway = await GatewayInstance.StartAsync(
+            backend, await IsolatedDatabase.CreateConnectionStringAsync(pg.ConnectionString), registry, rabbit, dispatch: false, extra: new() { ["Gateway:MaxBodyBytes"] = "2048" }))
+        {
+            using var big = await gateway.Client.SendAsync(gateway.Request(HttpMethod.Post, "/v1/schedules", token, rawBody: new string('x', 5000)));
+            Assert.Equal(HttpStatusCode.RequestEntityTooLarge, big.StatusCode);
+        }
 
         await using var broken = await GatewayInstance.StartAsync(
             backend, "Host=127.0.0.1;Port=1;Username=x;Password=x;Database=x;Timeout=2;Command Timeout=2", registry, rabbit, dispatch: false);
@@ -521,10 +554,11 @@ public abstract class SchedulingGatewayBackendTests(string backend, TestRegistry
     {
         await using var consumer = await TestApp.StartAsync(registry, rabbit, "consumer", o => o.AddConsumer<OrderSubmitted, RecordingOrderConsumer>());
         await using var publisher = await TestApp.StartAsync(registry, rabbit, "publisher", o => o.AddPublisher<OrderSubmitted>());
-        var gateway = await StartAsync();
-        using (var spec = await gateway.Client.GetAsync("/v1/openapi.json"))
+        await using (var gateway = await StartAsync())
+        {
+            using var spec = await gateway.Client.GetAsync("/v1/openapi.json");
             Assert.Contains("/v1/schedules", (await spec.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("paths").EnumerateObject().Select(p => p.Name));
-        await gateway.DisposeAsync();                                                              // the gateway is gone
+        }                                                                                          // the gateway is gone
 
         var order = new OrderSubmitted(Guid.NewGuid(), 5m, DateTimeOffset.UtcNow);
         await publisher.Services.GetRequiredService<PolyTransit.Publishing.IMessagePublisher>().PublishAsync(order);
