@@ -209,7 +209,7 @@ func lowered(h map[string]string) map[string]string {
 
 // DescribeFailed maps one parked or redriven message to the normalized record. Nothing is invented: a value the message does not
 // carry is nil. With subscription the message came from the subscription's dead-letter queue: SNS's ERROR_CODE and ERROR_MESSAGE
-// are the reason and description, and the stage is publish-to-subscription.
+// are the reason and description when present (a real SNS sends neither), and the stage is publish-to-subscription.
 func DescribeFailed(m sqstypes.Message, queue, consumer, address string, showPayload, subscription bool) polytransit.FailedMessageRecord {
 	headers := lowered(parsedHeaders(m))
 	var reason, description string

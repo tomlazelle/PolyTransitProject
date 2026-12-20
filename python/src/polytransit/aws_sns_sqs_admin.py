@@ -134,7 +134,7 @@ def read_headers(message: dict[str, Any], keep_case: bool = False) -> dict[str, 
 
 def describe(message: dict[str, Any], queue: str, consumer: str, native_address: str, show_payload: bool, subscription: bool = False) -> FailedMessageRecord:
     """Maps one parked or redriven message to the normalized record. Nothing is invented: a value the message does not carry is ``None``. With ``subscription`` the message came from the
-    subscription's dead-letter queue: SNS's ``ERROR_CODE`` and ``ERROR_MESSAGE`` are the reason and description, and the stage is ``publish-to-subscription``."""
+    subscription's dead-letter queue: SNS's ``ERROR_CODE`` and ``ERROR_MESSAGE`` are the reason and description when present (a real SNS sends neither), and the stage is ``publish-to-subscription``."""
     headers = read_headers(message) or {}
     reason = _attribute(message, "ERROR_CODE") if subscription else _attribute(message, PARKED_REASON_ATTRIBUTE)
     invalid = reason == "invalid"

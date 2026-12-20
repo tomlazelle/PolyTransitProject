@@ -136,7 +136,7 @@ jobs:
         working-directory: python
         run: |
           pip install -e ".[test]"
-          pytest tests/test_azure_servicebus.py tests/test_azure_servicebus_reliability.py -k test_real_namespace -v -rs --junitxml=live-python-azure.xml
+          pytest tests/test_azure_servicebus.py tests/test_azure_servicebus_reliability.py tests/test_failed_messages_live.py tests/test_notifications_live.py -k "test_real_namespace or test_real_azure" -v -rs --junitxml=live-python-azure.xml
           python3 ../packaging/check-live-junit.py live-python-azure.xml test_real
       - name: Record evidence
         id: result
@@ -401,7 +401,7 @@ jobs:
         working-directory: python
         run: |
           pip install -e ".[test]"
-          pytest tests/test_aws_sns_sqs.py tests/test_aws_sns_sqs_reliability.py -k test_real_aws -v -rs --junitxml=live-python-aws.xml
+          pytest tests/test_aws_sns_sqs.py tests/test_aws_sns_sqs_reliability.py tests/test_failed_messages_live.py tests/test_notifications_live.py -k test_real_aws -v -rs --junitxml=live-python-aws.xml
           python3 ../packaging/check-live-junit.py live-python-aws.xml test_real
       - name: Record evidence
         id: result

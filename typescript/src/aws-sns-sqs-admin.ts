@@ -78,7 +78,7 @@ export function readHeaders(m: Message, keepCase = false): Record<string, string
   }
 }
 
-/** Maps one parked or redriven message to the normalized record. Nothing is invented: a value the message does not carry is `null`. With `subscription` the message came from the subscription's dead-letter queue: SNS's `ERROR_CODE` and `ERROR_MESSAGE` are the reason and description, and the stage is `publish-to-subscription`. */
+/** Maps one parked or redriven message to the normalized record. Nothing is invented: a value the message does not carry is `null`. With `subscription` the message came from the subscription's dead-letter queue: SNS's `ERROR_CODE` and `ERROR_MESSAGE` are the reason and description when present (a real SNS sends neither), and the stage is `publish-to-subscription`. */
 export function describe(m: Message, queue: string, consumer: string, nativeAddress: string, showPayload: boolean, subscription = false): FailedMessageRecord {
   const headers = readHeaders(m) ?? {};
   const reason = subscription ? attribute(m, "ERROR_CODE") : attribute(m, PARKED_REASON_ATTRIBUTE);
