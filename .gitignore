@@ -30,3 +30,4 @@ docs/adr/
 
 # Public-feed smoke reports (tools/public-smoke)
 /public-smoke-reports/
+/interop-version-reports/
