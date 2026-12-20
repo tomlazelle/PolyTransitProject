@@ -43,8 +43,10 @@ async def test_real_azure_every_process_gets_its_own_subscription_and_removes_it
 
     from polytransit.azure_servicebus import NOTIFICATION_TOPIC, AzureServiceBusOptions, AzureServiceBusTransport
 
+    app = f"smoke-notify-py-{uuid.uuid4().hex[:8]}"
+
     def transport() -> AzureServiceBusTransport:
-        return AzureServiceBusTransport("smoke-notify", AzureServiceBusOptions(
+        return AzureServiceBusTransport(app, AzureServiceBusOptions(
             connection_string=AZURE, provisioning_mode=TransportProvisioningMode.CREATE_IF_MISSING, use_management_api=True, receive_wait=2.0))
 
     got: dict[str, list[bytes]] = {"a": [], "b": []}
@@ -59,19 +61,27 @@ async def test_real_azure_every_process_gets_its_own_subscription_and_removes_it
 
     first.on_reconnect(resync)
     async with ServiceBusAdministrationClient.from_connection_string(AZURE) as admin:
-        created = False
-        try:
-            await admin.create_topic(NOTIFICATION_TOPIC)   # infrastructure code creates it (the registry announces on it); a listener never does
-            created = True
-        except ResourceExistsError:
-            pass   # somebody else owns it: use it, and leave it alone
+        async def listed() -> list[str]:
+            return [x.name async for x in admin.list_subscriptions(NOTIFICATION_TOPIC)]
+
+        async def mine() -> list[str]:   # jobs of every SDK share the topic: look only at the two subscriptions this test was given
+            return [n for n in await listed() if n in own]
+
+        own: list[str] = []
+
         try:
             await first.start()
             await second.start()
             await first.start_notifications(lambda b: collect("a", b))
             await second.start_notifications(lambda b: collect("b", b))
-            names = [s.name async for s in admin.list_subscriptions(NOTIFICATION_TOPIC)]
-            assert len(names) >= 2 and sum(n.startswith("ntf-") for n in names) >= 2, names
+            own.extend([first._notify_subscription, second._notify_subscription])   # the subscriptions this test was given
+            names = await mine()
+            for _ in range(30):   # a just-created subscription can take a moment to be listed
+                if len(names) == 2:
+                    break
+                await asyncio.sleep(1)
+                names = await mine()
+            assert len(names) == 2, names
             body = _body()
             async with ServiceBusClient.from_connection_string(AZURE) as client, client.get_topic_sender(NOTIFICATION_TOPIC) as sender:
                 await sender.send_messages(ServiceBusMessage(body, message_id=json.loads(body)["eventId"]))
@@ -81,11 +91,8 @@ async def test_real_azure_every_process_gets_its_own_subscription_and_removes_it
             for transport_ in (first, second):
                 with contextlib.suppress(Exception):
                     await transport_.stop()
-        remaining = [s.name async for s in admin.list_subscriptions(NOTIFICATION_TOPIC)]
-        if created:
-            with contextlib.suppress(Exception):
-                await admin.delete_topic(NOTIFICATION_TOPIC)
-        assert not [n for n in remaining if n.startswith("ntf-")], remaining
+        remaining = await mine()
+        assert remaining == [], remaining
 
 
 @aws_real
@@ -95,7 +102,7 @@ async def test_real_aws_every_process_gets_its_own_queue_and_removes_it_at_stop(
 
     from polytransit.aws_sns_sqs import NOTIFICATION_TOPIC_NAME, AwsSnsSqsOptions, AwsSnsSqsTransport, notification_queue_prefix_for, topic_for
 
-    prefix = "ptsmoke-"
+    prefix = f"ptsmoke-py{uuid.uuid4().hex[:6]}-"   # its own topic and queues: jobs of every SDK run side by side, and the sweep prefix still matches
     region = os.environ.get("AWS_REGION") or os.environ.get("AWS_DEFAULT_REGION") or "us-east-2"
 
     def transport() -> AwsSnsSqsTransport:
@@ -124,6 +131,10 @@ async def test_real_aws_every_process_gets_its_own_queue_and_removes_it_at_stop(
             await second.start()
             await first.start_notifications(lambda b: collect("a", b))
             await second.start_notifications(lambda b: collect("b", b))
+            for _ in range(40):   # a just-created queue can take a moment to be listed
+                if len((await sqs.list_queues(QueueNamePrefix=queue_prefix)).get("QueueUrls", [])) == 2:
+                    break
+                await asyncio.sleep(1)
             assert len((await sqs.list_queues(QueueNamePrefix=queue_prefix)).get("QueueUrls", [])) == 2
             assert len((await sns.list_subscriptions_by_topic(TopicArn=arn)).get("Subscriptions", [])) == 2
             body = _body()
