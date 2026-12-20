@@ -65,7 +65,7 @@
     "amqplib": "^2.4.4"
   },
   "devDependencies": {
-    "@aws-sdk/client-sns": "^3.1190.0",
+    "@aws-sdk/client-sns": "^3.1192.0",
     "@aws-sdk/client-sqs": "^3.1190.0",
     "@aws-sdk/client-sts": "^3.1190.0",
     "@azure/identity": "^4.14.1",
@@ -92,7 +92,7 @@
     "polytransit-admin": "./dist/cli.js"
   },
   "peerDependencies": {
-    "@aws-sdk/client-sns": "^3.1190.0",
+    "@aws-sdk/client-sns": "^3.1192.0",
     "@aws-sdk/client-sqs": "^3.1190.0",
     "@aws-sdk/client-sts": "^3.1190.0",
     "@azure/identity": "^4.0.0",
