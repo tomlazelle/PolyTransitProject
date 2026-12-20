@@ -145,7 +145,7 @@ public sealed class RavenDbOutboxStore : IOutboxStore
     private IAsyncDocumentSession OpenChecked()
     {
         var session = Open();
-        if (!_clusterWide) session.Advanced.UseOptimisticConcurrency = true;
+        if (!_clusterWide) session.Advanced.OptimisticConcurrencyMode = OptimisticConcurrencyMode.Writes;
         return session;
     }
 
