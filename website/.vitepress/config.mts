@@ -76,6 +76,7 @@ export default defineConfig({
         { text: "Operations", items: [
           { text: "Running in production", link: "/operations/running" },
           { text: "Topology", link: "/operations/topology" },
+          { text: "Cloud operations", link: "/operations/cloud-operations" },
           { text: "Inspecting and replaying failures", link: "/operations/replay" },
           { text: "Failed messages on Azure and AWS", link: "/operations/failed-messages-cloud" },
           { text: "Contract registry", link: "/operations/registry" },

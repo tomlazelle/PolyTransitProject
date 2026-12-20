@@ -181,6 +181,7 @@ Request and response work in all four SDKs through a short-lived reply queue per
 - [Choosing a transport](/transports/overview)
 - [Commands](/guide/commands)
 - [Running in production](/operations/running)
+- [Cloud operations: permissions, costs and shutdown](/operations/cloud-operations)
 
 ## Going deeper
 
