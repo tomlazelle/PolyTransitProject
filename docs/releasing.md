@@ -31,6 +31,42 @@ The ecosystems publish independently, so a failure in one leaves the others publ
 
 All ecosystems of a release share one version. Only the latest prerelease is supported, and a faulty release is replaced by a higher one (the old one is unlisted on NuGet, yanked on PyPI, deprecated on npm; Go tags are never moved). What may be upgraded independently (SDKs, registry, gateway, outbox functions), the support window and the rollback guidance per component are in [compatibility.md](compatibility.md#upgrade-support-and-rollback-policy-before-10). Run the cross-version interop harness below against the previous release before publishing.
 
+## Release checklist (every prerelease)
+
+Replace `X` with the new version (`0.1.0-alpha.3`); PyPI spells it `0.1.0a3`. Do the steps in order; a step that fails stops the release. The package ecosystems never overwrite a published version; the registry image is the exception, see step 8.
+
+**1. Prepare (before any tag)**
+
+1. Decide the version. Move `## Unreleased` in `CHANGELOG.md` to `## X` with a one-line summary, list breaking changes under `### Changed`, and start a new empty `## Unreleased`.
+2. Bump the version in every file that names it. Find them with `git grep -l -e '<old version>' -e '<old PEP 440 version>'` and expect: `dotnet/Directory.Build.props`, `python/pyproject.toml`, `python/src/polytransit/__init__.py`, `typescript/package.json` and `typescript/package-lock.json` (`npm version X --no-git-tag-version` in `typescript/`), `packaging/consumer/PackageConsumer.csproj`, the pins in `examples/first-use/` (`README.md`, `compose.yaml`, the four `run.sh`, `FirstUse.csproj`, `go.mod`, `requirements.txt`, `ts/package.json`), `tools/public_smoke/core.py` and `run.py` (examples in messages), the two tool tests that spell the version, and the pages that state the current version: `website/getting-started/installation.md`, `website/getting-started/quickstart.md`, `website/introduction/comparison.md`, `website/introduction/what-is-polytransit.md` and `website/reference/changelog.md`. **Leave alone** the places where an older version is a fact about the past: the `bench/baselines/` reports, `docs/benchmarks.md` (the version the baseline was measured on), the audit date in `docs/failed-messages.md`, the examples in this page and the history in `CHANGELOG.md`. `python3 -m unittest discover -s tools/tests` fails when the first-use pins and the repository disagree.
+3. Run what CI does not: `python3 -m interop.versions.run <previous release>` (the previous release against this checkout; a failing cross-version pair is a wire break to list in the changelog, while a failing control cell, current to current or released to released, means the harness or its fixture is broken: fix it and run again), and the `packaging/verify-*.sh` scripts if the change touched packaging.
+4. Open the pull request, wait for the required checks, merge it to `main`. Note the merge commit.
+5. Live-cloud evidence: after the merge, run the `live-cloud` workflow by hand from `main` (Actions > live-cloud > Run workflow; its jobs skip on any other branch) with the cloud secrets set, and keep the run URL with the commit it tested. If it was not run, say so in the release notes; the emulator suites are not evidence for IAM, queue policies or real latency ([live-cloud.md](live-cloud.md)).
+
+**2. Gate (the release workflow checks it again)**
+
+6. Confirm the CI workflow is green **on that exact commit** (`gh run list --workflow ci.yml --commit <sha> --branch main --event push --status success` must print a row; a pull-request run does not count). `release.yml` refuses a commit without that run, and the tag must equal the .NET, npm and Python versions. **The image workflow has no such gate**: its only protection is this step and the approver, so do not approve the image job for a commit without that row.
+
+**3. Publish**
+
+7. Create the GitHub Release: tag `vX` on the merge commit, marked **pre-release**, with the changelog section as notes. Publishing it starts `release.yml` (NuGet, PyPI, npm, Go) and `publish-registry-image.yml`.
+8. Approve the protected `release` environment for each job that waits (Actions shows "Waiting for review"): `nuget`, `pypi`, `npm`, `go` and the image job. Each ecosystem publishes independently; if one fails, fix the cause and re-run the failed job: the NuGet, PyPI, npm and Go jobs are safe to repeat for the same version. **The image job is not**: it rebuilds and pushes `<version>` and `latest` again, so a re-run gives the version tag a new digest. Re-run it only before anything was pulled or signed by digest, otherwise treat the failure as a faulty release (see Rollback) and publish a higher version.
+
+**4. Verify the public feeds**
+
+9. Run `bash tools/public-smoke/run.sh X` (local, many minutes). It writes `public-smoke-reports/X/report.md` and `report.json`; every check must pass.
+10. **Attach the report to the GitHub Release**: `gh release upload vX public-smoke-reports/X/report.md public-smoke-reports/X/report.json`. The release page is where a reader finds the evidence; the directory is git-ignored.
+11. Docker: read the image digest in the publish job's summary (or on Docker Hub) and check it with the commands in [Supply chain](#supply-chain-what-is-attached-how-to-verify-how-it-stays-current): `cosign verify` on the digest, the SLSA provenance and the SBOM attestation. Confirm `latest` and the version tag point at that digest. Put the digest in the release notes.
+12. npm: `npm dist-tag ls polytransit` shows `next` at X (the workflow publishes with `--tag next`). Move `latest` only on purpose.
+13. PyPI and NuGet: the smoke report's `published` check covers all 20 packages and the PyPI file; open the PyPI page and confirm the publisher attestation. Go: the three module tags `go/vX`, `go/azureservicebus/vX` and `go/awssnssqs/vX` exist and `go get` works (the `go` job and the smoke check do both).
+
+**5. Close**
+
+14. Edit the release notes: the smoke report (attached), the image digest, the live-cloud run URL (or "not run"), the interop result against the previous release, and the known limits ([Not verified here](#not-verified-here)).
+15. Record anything the release taught you here or in the workflow comments. Only the latest prerelease is supported ([compatibility.md](compatibility.md#upgrade-support-and-rollback-policy-before-10)).
+
+**Rollback.** A published version is never overwritten, moved or deleted. If a release is faulty: publish a higher version through this checklist, then **unlist** the faulty NuGet packages, **yank** the PyPI release, **deprecate** the npm version (`npm deprecate polytransit@X "use Y"`) and say so in the old release's notes; do not move a Go tag, but add a `retract` directive for the faulty version to `go.mod` of the core and both adapter modules in the replacement release so `go list -m -u` warns Go users. For the registry image, publishing the fixed release moves `latest`; the faulty version tag stays pullable, so tell users to move to the new digest. Deployments that pin the digest are not affected until they change it. If the workflow itself failed halfway, repair the workflow and repeat only the ecosystems that did not publish.
+
 ## Public-feed smoke (local only)
 
 `packaging/verify-*.sh` test locally built artifacts. The public-feed smoke checks what the registries actually serve for one pinned release, from clean directories outside the repository. It is **local only and never part of CI**: it installs published artifacts and can take many minutes.
