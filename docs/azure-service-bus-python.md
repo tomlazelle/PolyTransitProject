@@ -2,7 +2,7 @@
 
 Contract-governed **events** over Azure Service Bus topics and subscriptions, and point-to-point **commands** over queues, for the Python SDK (PT-930, PT-931). It uses the same entity names, message properties and settlement
 behaviour as the .NET adapter ([Azure Service Bus (.NET)](azure-service-bus.md), ADR 016), so a Python producer and a .NET consumer (or the
-reverse, or two Python services) exchange real Service Bus messages. Request/response is supported ([below](#requestresponse)); registry notifications and native scheduling are **not** and fail
+reverse, or two Python services) exchange real Service Bus messages. Request/response is supported ([below](#requestresponse)); native scheduling is **not** and fails
 explicitly.
 
 The adapter is separately optional: `pip install "polytransit[azure]"` (adds `azure-servicebus`, `azure-identity` and `aiohttp`). `import polytransit` never loads the Azure SDK, so a
@@ -218,10 +218,14 @@ async with AzureFailedMessageAdmin(options, audit=print) as admin:
 
 ## Limitations
 
-* Events, commands and requests. Registry notifications (`refresh_on_notification`) and native scheduling are refused (`UnsupportedTransportCapabilityError`).
+* Events, commands, requests and registry notifications. Native scheduling is refused (`UnsupportedTransportCapabilityError`).
 * A topic with no subscription accepts and drops a message (no unroutable detection).
 * At-least-once: a crash between scheduling a retry copy and completing the original delivers the message twice, with the same message id.
 * Subscription names are limited to 50 characters, so the application name must be too.
 * The transport serves one application name and creates no entity at runtime in `VERIFY_EXISTING`; topology changes follow the [.NET migration guidance](azure-service-bus.md#operating-it).
 * Dead-letter diagnostics are in the description, not properties (the SDK cannot set them), and there are no OpenTelemetry meters (see `stats`).
 * No command-line tool for failed messages and no purge: inspect, count and replay are a library ([below](#failed-messages-inspect-count-replay)).
+
+## Registry notifications
+
+`Messaging(..., refresh_on_notification=True)` or `m.on_contract_published(handler)` works on this transport: the process listens on the topic `polytransit.contracts` that a registry with `Notifications:Transport=azureservicebus` announces on (design `docs/contract-notifications-cloud-design.md`, wire `docs/azure-service-bus.md`; the topic is created by your infrastructure code, never by the transport). Each process gets its own subscription `ntf-<32 hex>` (auto-delete after an hour idle, deleted at stop, created again if the broker removed it), which needs `provisioning_mode=CREATE_IF_MISSING` with the management API and Manage on the topic. `AzureServiceBusOptions(notification_subscription="name")` listens on an existing subscription instead (Listen is enough, nothing is created; the only mode on the emulator). Notifications are hints; the runtime reconciles with the registry after the listener starts and after a receive problem (at most once a minute). Tested on a Service Bus emulator of its own (`conformance/servicebus/notifications-emulator-config.json`, port 5674, `python/tests/test_azure_servicebus_notifications.py`); the per-process subscription is not exercised there and nothing ran on a real namespace.

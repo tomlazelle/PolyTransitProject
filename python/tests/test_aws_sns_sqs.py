@@ -162,14 +162,14 @@ def test_capabilities_are_events_commands_and_requests_and_unsupported_ones_fail
     for capability in (TransportCapabilities.EVENTS, TransportCapabilities.CONSUMING, TransportCapabilities.COMMANDS, TransportCapabilities.REQUEST_REPLY,
                        TransportCapabilities.EVENT_ROUTE_PROVISIONING, TransportCapabilities.CREATES_RESOURCES, TransportCapabilities.PREPROVISIONED_RESOURCES):
         assert capability in t.capabilities
-    for capability in (TransportCapabilities.NOTIFICATIONS, TransportCapabilities.DELAYED_DELIVERY):
-        assert capability not in t.capabilities
+    assert TransportCapabilities.NOTIFICATIONS in t.capabilities   # a listener of their own, per process (test_aws_sns_sqs_notifications.py)
+    assert TransportCapabilities.DELAYED_DELIVERY not in t.capabilities
     m = Messaging("app", transport=t)
     m.sends("scratch.do:1.0", validate=False)                                     # commands are supported now
     m.requests("a.ask:1.0", "a.answer:1.0", validate=False)                       # so are requests (docs/request-response-cloud-design.md)
     with pytest.raises(UnsupportedTransportCapabilityError) as ex:
-        t.require(TransportCapabilities.NOTIFICATIONS)
-    assert ex.value.provider == "aws-sns-sqs" and ex.value.capability is TransportCapabilities.NOTIFICATIONS
+        t.require(TransportCapabilities.DELAYED_DELIVERY)
+    assert ex.value.provider == "aws-sns-sqs" and ex.value.capability is TransportCapabilities.DELAYED_DELIVERY
 
 
 def test_reply_queue_names_follow_the_net_adapter():

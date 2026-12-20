@@ -2,7 +2,7 @@
 
 Contract-governed **events** over AWS SNS topics fanned out to SQS **Standard** queues, and point-to-point **commands** over SQS queues, for the Python SDK (PT-940, PT-941, PT-942). It uses the same topic and queue names, message attributes and
 settlement behaviour as the .NET adapter ([AWS SNS/SQS (.NET)](aws-sns-sqs.md), ADR 017), so a Python producer and a .NET consumer (or the reverse, or two
-Python services) exchange real SNS/SQS messages. **Registry notifications, FIFO and native scheduling are not supported** here and fail explicitly
+Python services) exchange real SNS/SQS messages. **FIFO and native scheduling are not supported** here and fail explicitly
 (`UnsupportedTransportCapabilityError`); the transport's settlement, failure and recovery behaviour and the Python outbox through it are described under [Reliability](#reliability-how-settlement-maps-to-sqs).
 
 The adapter is separately optional: `pip install "polytransit[aws]"` (adds `aioboto3`). `import polytransit` never loads the AWS SDK, so a RabbitMQ-only application is unaffected;
@@ -126,7 +126,7 @@ The mapping is the .NET one ([reliability](aws-sns-sqs.md#reliability-how-settle
 * **Replay identity.** Replay a parked message with the recipe in the [.NET guide](aws-sns-sqs.md#operating-it): the parked body and `x-message-id`, minus `x-retry-*`, `x-error-*` and `x-invalid-*`, with `x-replay-count` incremented, sent to the failing application's *queue* (not the topic, which would fan out). Tested: the replay reaches only that application, with the original canonical id and a full set of attempts. The recipe is now a library, `AwsFailedMessageAdmin` ([below](#failed-messages-inspect-count-replay)); the RabbitMQ `polytransit-admin` does not read SQS.
 * **Transient connection failure and unknown outcomes.** A paused broker makes a publish *unknown* and `is_ready` false; the SDK reconnects by itself, the pollers retry every two seconds, and the same publish then succeeds (tested). A row whose outcome was unknown stays pending in the outbox, and its retry reuses the message id.
 * **Counters.** `transport.stats` (`TransportStats`): `published`, `publish_failed` by neutral outcome, `settled` by disposition, `abandoned`, `unrecognized`, `visibility_extended`. The .NET adapter's OpenTelemetry meter and parking-depth gauge have no Python counterpart; export the counters yourself, and watch the parking queue's `ApproximateNumberOfMessages` with CloudWatch.
-* **Unsupported, explicitly.** Notifications, native scheduling and FIFO queues raise `UnsupportedTransportCapabilityError`; retry delays use `DelaySeconds` on a copy, not a scheduler.
+* **Unsupported, explicitly.** Native scheduling and FIFO queues raise `UnsupportedTransportCapabilityError`; retry delays use `DelaySeconds` on a copy, not a scheduler.
 
 ### Request/response
 
@@ -195,6 +195,10 @@ async with AwsFailedMessageAdmin(AwsSnsSqsOptions(region="eu-west-1"), audit=pri
 
 ## Limitations
 
-* Notifications, native scheduling and FIFO are not supported. No command-line tool for failed messages and no purge (the library is [below](#failed-messages-inspect-count-replay)); no OpenTelemetry meters.
+* Native scheduling and FIFO are not supported. No command-line tool for failed messages and no purge (the library is [below](#failed-messages-inspect-count-replay)); no OpenTelemetry meters.
 * LocalStack is an emulator: IAM is not enforced there, so the permission lists above are documented, not exercised.
 * No .NET process is run against the Python adapter here; the wire format is tested in both directions at the message level (a raw SQS read and a message written as .NET writes it).
+
+## Registry notifications
+
+`Messaging(..., refresh_on_notification=True)` or `m.on_contract_published(handler)` works on this transport: the process listens on its own queue `<prefix><application>__contracts__<16 hex>`, subscribed with raw delivery to the SNS topic `pt-polytransit_pcontracts` that a registry with `Notifications:Transport=awssnssqs` publishes to (design `docs/contract-notifications-cloud-design.md`, wire `docs/aws-sns-sqs.md`). The queue is created even under `VERIFY_EXISTING` (needs `sqs:CreateQueue`, `SetQueueAttributes`, `TagQueue`, `GetQueueAttributes`, `DeleteQueue`, `ListQueues` on `<prefix><application>__contracts__*` and `sns:Subscribe`, `Unsubscribe`, `ListSubscriptionsByTopic` on the topic), kept alive every 5 minutes, deleted with its subscription at a graceful stop, recreated if a sibling swept it, and abandoned ones of this application are removed at the next start. `AwsSnsSqsOptions(notification_queue="name")` listens on an existing, already subscribed queue instead and creates nothing. The topic is never created: a missing one fails startup naming it. Notifications are hints; the runtime reconciles with the registry after the listener starts and after a receive problem (at most once a minute). Tested on LocalStack (`python/tests/test_aws_sns_sqs_notifications.py`), which does not enforce IAM; not run on a real account.

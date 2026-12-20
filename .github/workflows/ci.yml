@@ -136,12 +136,32 @@ jobs:
         run: |
           pip install -e ".[test]"
           pytest tests/test_azure_servicebus.py tests/test_azure_servicebus_reliability.py -v
+      # the contract-notification listener needs the topic polytransit.contracts, which the shared emulator (at its 50-entity limit) does not have: an emulator of its own
+      - name: Start the notifications emulator
+        env:
+          POLYTRANSIT_ASB_CONFIG: ./conformance/servicebus/notifications-emulator-config.json
+          POLYTRANSIT_ASB_AMQP_PORT: "5674"
+        run: |
+          docker compose -p ptnotify -f docker-compose.servicebus.yml up -d --wait
+          for _ in $(seq 1 60); do
+            logs="$(docker compose -p ptnotify -f docker-compose.servicebus.yml logs servicebus 2>&1)"
+            if grep -q "Emulator Service is Successfully Up" <<<"$logs"; then exit 0; fi
+            sleep 5
+          done
+          echo "::error title=Service Bus emulator::the notifications emulator did not become ready"; docker compose -p ptnotify -f docker-compose.servicebus.yml logs; exit 1
+      - name: Python Azure contract-notification tests
+        working-directory: python
+        env:
+          POLYTRANSIT_ASB_NOTIFICATIONS_CONNECTION_STRING: Endpoint=sb://localhost:5674;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;
+        run: pytest tests/test_azure_servicebus_notifications.py -v
       - name: Emulator logs on failure
         if: failure()
         run: docker compose -f docker-compose.servicebus.yml logs
       - name: Stop
         if: always()
-        run: docker compose -f docker-compose.servicebus.yml down -v
+        run: |
+          docker compose -f docker-compose.servicebus.yml down -v
+          POLYTRANSIT_ASB_AMQP_PORT=5674 docker compose -p ptnotify -f docker-compose.servicebus.yml down -v
 
   # PT-940: the Python AWS SNS/SQS adapter against LocalStack (the last release that runs without an account token, as the .NET suite pins).
   python-aws-sns-sqs:
@@ -176,7 +196,7 @@ jobs:
           POLYTRANSIT_POSTGRES_URL: postgresql://polytransit:polytransit@localhost:5432/polytransit
         run: |
           pip install -e ".[test]"
-          pytest tests/test_aws_sns_sqs.py tests/test_aws_sns_sqs_reliability.py -v
+          pytest tests/test_aws_sns_sqs.py tests/test_aws_sns_sqs_reliability.py tests/test_aws_sns_sqs_notifications.py -v
       - name: LocalStack logs on failure
         if: failure()
         run: docker logs localstack
