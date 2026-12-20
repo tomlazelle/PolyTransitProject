@@ -351,7 +351,7 @@ jobs:
   # Cross-SDK outbox interop: every writer x every dispatcher (16 pairs) over RabbitMQ and over AWS SNS/SQS (LocalStack); interop/outbox/README.md.
   outbox-interop:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
     env:
       POLYTRANSIT_POSTGRES_URL: postgresql://polytransit:polytransit@localhost:5432/polytransit
     steps:
@@ -390,6 +390,8 @@ jobs:
         env:
           POLYTRANSIT_AMQP_URL: amqp://guest:guest@localhost:5672/
         run: python interop/outbox/run.py --transport rabbitmq
+      - name: Failure windows per dispatcher over RabbitMQ (crash after publish, stale claim fencing, poison key)
+        run: python interop/outbox/failure.py --transport rabbitmq
       - name: Every writer x every dispatcher over AWS SNS/SQS (LocalStack)
         env:
           AWS_ACCESS_KEY_ID: test
@@ -399,6 +401,15 @@ jobs:
           POLYTRANSIT_AWS_ENDPOINT_URL: http://localhost:4566
           AWS_ENDPOINT_URL: http://localhost:4566
         run: python interop/outbox/run.py --transport aws
+      - name: Failure windows per dispatcher over AWS SNS/SQS (LocalStack)
+        env:
+          AWS_ACCESS_KEY_ID: test
+          AWS_SECRET_ACCESS_KEY: test
+          AWS_REGION: us-east-1
+          POLYTRANSIT_AWS_NAME_PREFIX: pt-
+          POLYTRANSIT_AWS_ENDPOINT_URL: http://localhost:4566
+          AWS_ENDPOINT_URL: http://localhost:4566
+        run: python interop/outbox/failure.py --transport aws
 
   # PT-953: the registry image runs from documented parameters alone (fails fast without storage, healthy with it, OCI labels, non-root).
   registry-image:
