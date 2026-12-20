@@ -124,6 +124,10 @@ To add an optional `currency` property to `orders.order-submitted` with backward
 
 In Python and TypeScript an application publishes one version of a contract at a time: declaring a second version of the same contract with `publishes` is refused.
 
+## SDK, registry and protocol versions
+
+Contract versions are only one of the versions in play. The wire protocol (`1`), the SDK release, the registry image and the scheduling gateway are versioned separately: services on different SDK releases and languages exchange events (checked for one release pair; commands, requests and scheduling are not covered by that check), the registry is meant to be upgraded on its own and first (with no automated check of a new registry against older SDKs), and the changelog lists the breaking changes of each release, which a rollback has to undo. Only the latest prerelease is supported before 1.0. The full policy is in [Upgrade, support and rollback policy](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/compatibility.md#upgrade-support-and-rollback-policy-before-10).
+
 ## Next
 
 - [Publishing events](/guide/publishing)
