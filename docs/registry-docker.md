@@ -83,7 +83,11 @@ Everything the registry needs at run time is an environment variable (or any ASP
 | `Registry__Storage__Provider` | **yes** outside Development | none | The data store; the providers are listed in [Storage is a parameter](#storage-is-a-parameter). |
 | `Registry__Storage__ConnectionString` | **yes** for every file or server store outside Development | none | The store's connection string (see [Storage is a parameter](#storage-is-a-parameter)). `ConnectionStrings__Registry` alone still selects `sqlite`. |
 | `Auth__Mode` | **yes** | none | `Jwt`, or `Disabled` (Development only). With `Jwt`: `Auth__Jwt__Audience` plus `Auth__Jwt__Authority` or `Auth__Jwt__SymmetricKey` (and `Auth__Jwt__Issuer`); see [registry security](registry-security.md). |
-| `Notifications__AmqpUrl` | no | unset (off) | Announce published contracts on the broker's control exchange; best effort, the registry starts without the broker. |
+| `Notifications__Transport` | no | unset | Where to announce published contracts: `rabbitmq`, `azureservicebus` or `awssnssqs`. Unset means `rabbitmq` when `Notifications__AmqpUrl` is set, otherwise no announcements. A wrong value stops startup. |
+| `Notifications__AmqpUrl` | no | unset (off) | RabbitMQ: announce on the broker's control exchange `polytransit.contracts`; best effort, the registry starts without the broker. |
+| `Notifications__AzureServiceBus__ConnectionString` or `__FullyQualifiedNamespace` | with `azureservicebus` | none | Exactly one: a connection string, or a namespace host name (a managed identity through `DefaultAzureCredential`). The registry needs **Send** on the topic only and never creates it. |
+| `Notifications__AzureServiceBus__Topic` | no | `polytransit.contracts` | The topic every application subscribes to. |
+| `Notifications__AwsSnsSqs__Region`, `__ServiceUrl`, `__AccountId`, `__TopicArn`, `__NamePrefix` | with `awssnssqs` | prefix `pt-` | A region (or `AWS_REGION`), a `ServiceUrl` for an emulator, or a `TopicArn`. The topic is `pt-polytransit_pcontracts` (the adapters' naming); the registry needs `sns:Publish` on it (and `sts:GetCallerIdentity`, which needs no permission, unless `AccountId` or `TopicArn` is set) and never creates it. Credentials come from the default AWS chain. |
 | `Seeding__Directory` | no | unset (off) | Folder of canonical schemas published at startup (idempotent; a changed existing version fails loudly). A local convenience, not for production. |
 | `Catalog__Enabled` | no | `false` | Serve the contract catalog UI under `/catalog/`. |
 | `Compatibility__Mode` | no | `none` | Compatibility enforced when a version is registered (`none`, `backward`, ...; per-contract `Compatibility__Contracts__<name>`). |
@@ -94,7 +98,7 @@ Everything the registry needs at run time is an environment variable (or any ASP
 
 The image deliberately does not embed development credentials, JWT secrets, or repository contracts. It runs as the unprivileged .NET `app` user, exposes port 8080, and keeps its data wherever `Registry__Storage__ConnectionString` points. Mount durable storage; ensure permissions match the runtime UID when using a bind mount.
 
-Schema seeding is a local bootstrap convenience. For production, publish versioned contracts through the governed contract CI lifecycle instead. RabbitMQ notifications are optional and disabled unless `Notifications__AmqpUrl` is set.
+Schema seeding is a local bootstrap convenience. For production, publish versioned contracts through the governed contract CI lifecycle instead. Notifications are optional and off unless a transport is configured (`Notifications__AmqpUrl`, or `Notifications__Transport` with its settings). The Azure and AWS announcers use their SDKs only when selected; their listeners in the SDKs are described in [contract-notifications-cloud-design.md](contract-notifications-cloud-design.md).
 
 A production-shaped run (Jwt, durable storage; `Auth__Jwt__*` as in [registry security](registry-security.md)):
 
