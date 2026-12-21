@@ -77,14 +77,14 @@ class ConsumerPipeline:
 
     def __init__(self, contract: Contract, handler: Handler, max_attempts: int = 5, discard_on_failure: bool = False,
                  inbox: InboxGuard | None = None, consumer_key: str = "",
-                 accepted: AcceptedVersions | None = None, tracing: bool = True):
+                 accepted: AcceptedVersions | None = None, tracing: bool = True, messaging_system: str = "rabbitmq"):
         self.contract, self.handler, self.accepted = contract, handler, accepted
-        self.tracing = tracing
+        self.tracing, self.messaging_system = tracing, messaging_system
         self.inbox, self.consumer_key = inbox, consumer_key
         self.max_attempts, self.discard_on_failure = max_attempts, discard_on_failure
 
     async def handle(self, body: bytes, headers: dict[str, str]) -> InboundResult:
-        with telemetry.process_span(self.tracing, headers) as span:
+        with telemetry.process_span(self.tracing, headers, self.messaging_system) as span:
             result = await self._handle(body, headers, span)
             telemetry.set_outcome(span, result.disposition.value)
             return result

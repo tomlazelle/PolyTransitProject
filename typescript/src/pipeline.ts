@@ -58,6 +58,7 @@ export class ConsumerPipeline {
     private readonly consumerKey = "",
     private readonly accepted?: AcceptedVersions,
     private readonly tracing = true,
+    private readonly messagingSystem = "rabbitmq",
   ) {}
 
   async handle(body: Uint8Array, headers: Record<string, string>): Promise<InboundResult> {
@@ -65,7 +66,7 @@ export class ConsumerPipeline {
       const result = await this.process(body, headers, span);
       telemetry.setOutcome(span, result.disposition);
       return result;
-    });
+    }, this.messagingSystem);
   }
 
   private async process(body: Uint8Array, headers: Record<string, string>, span: Parameters<typeof telemetry.describeProcess>[0]): Promise<InboundResult> {

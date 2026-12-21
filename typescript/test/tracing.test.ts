@@ -84,6 +84,23 @@ describe("conformance: correlation", () => {
   });
 });
 
+describe("messaging.system", () => {
+  it.each([
+    ["rabbitmq", "rabbitmq", "rabbitmq"], ["azure-service-bus", "servicebus", "servicebus"], ["aws-sns-sqs", "aws_sqs", "aws_sns"],
+    ["memory", "memory", "memory"], ["unknown", "_OTHER", "_OTHER"], [undefined, "_OTHER", "_OTHER"],
+  ])("comes from the transport provider %s", async (provider, system, eventSystem) => {
+    expect(telemetry.messagingSystem(provider)).toBe(system);
+    const c = { name: "orders.order-submitted", version: "1.0" };
+    const systems = async (): Promise<string[]> => {
+      await telemetry.withPublishSpan(true, c, "d", async () => {}, false, system);
+      await telemetry.withPublishSpan(true, c, "d", async () => {}, true, system);
+      await telemetry.withProcessSpan(true, {}, async () => {}, system);
+      return exporter.getFinishedSpans().map((s) => String(s.attributes["messaging.system"]));
+    };
+    expect(await systems()).toEqual([eventSystem, system, system]);
+  });
+});
+
 describe("consuming", () => {
   it("receive and handler spans continue the trace and describe the delivery", async () => {
     const seen: { span: string; current: ReturnType<typeof currentMessage> }[] = [];

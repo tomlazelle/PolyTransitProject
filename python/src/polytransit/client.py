@@ -130,6 +130,7 @@ class Messaging:
             if adapter_name != application_name:
                 raise ValueError(f"The transport serves application {adapter_name!r} but Messaging is {application_name!r}.")
         self._transport = transport
+        self._system = telemetry.messaging_system(getattr(transport, "provider", None))
         self._max_attempts, self._discard = max_consumer_attempts, discard_on_failure
         self._startup_retry, self._shutdown_timeout = startup_retry_timeout, shutdown_timeout
         # Delay before each retry, waited out inside the broker (ADR 001): initial * factor^(n-1), capped, optional jitter.
@@ -506,7 +507,7 @@ class Messaging:
         consumer = self._transport.consumer_name(identity, command)
         pipeline = ConsumerPipeline(self._store.items[identity], handler, self._max_attempts, self._discard, self._inbox, consumer,
                                     accepted=_Accepted(self._store, self._accepts.get(identity.name, []), self._nudge) if self._accepts.get(identity.name) else None,
-                                    tracing=self._tracing)
+                                    tracing=self._tracing, messaging_system=self._system)
         return _PipelineHandler(pipeline, self)
 
     async def _close_transport(self) -> None:
@@ -572,7 +573,7 @@ class Messaging:
             queue = topology.command_queue_name(endpoint, identity.name)
             expires = datetime.now(timezone.utc).timestamp() + timeout
             expires_at = datetime.fromtimestamp(expires, timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
-            with telemetry.publish_span(self._tracing, identity.name, identity.version, queue, command=True) as span:
+            with telemetry.publish_span(self._tracing, identity.name, identity.version, queue, command=True, system=self._system) as span:
                 await self._publish(identity, payload, correlation_id, causation_id, span, endpoint, message_id=message_id,
                                     extra_headers={H_MESSAGE_KIND: "request", H_REPLY_TO: self._reply_queue, H_EXPIRES_AT: expires_at},
                                     ttl_seconds=timeout)
@@ -676,7 +677,7 @@ class Messaging:
         identity = self._publishes.get(contract_name)
         if identity is None:
             raise ValueError(f"{contract_name} is not declared for publishing. Call publishes('{contract_name}:<version>').")
-        with telemetry.publish_span(self._tracing, identity.name, identity.version, topology.exchange_name(identity.name)) as span:
+        with telemetry.publish_span(self._tracing, identity.name, identity.version, topology.exchange_name(identity.name), system=self._system) as span:
             return await self._publish(identity, payload, correlation_id, causation_id, span)
 
     async def send(self, contract_name: str, endpoint: str, payload: Any, *, correlation_id: str | None = None,
@@ -693,7 +694,7 @@ class Messaging:
         if identity is None:
             raise ValueError(f"{contract_name} is not declared for sending. Call sends('{contract_name}:<version>').")
         queue = topology.command_queue_name(endpoint, identity.name)
-        with telemetry.publish_span(self._tracing, identity.name, identity.version, queue, command=True) as span:
+        with telemetry.publish_span(self._tracing, identity.name, identity.version, queue, command=True, system=self._system) as span:
             return await self._publish(identity, payload, correlation_id, causation_id, span, endpoint)
 
     async def _publish(self, identity: ContractIdentity, payload: Any, correlation_id: str | None, causation_id: str | None,
@@ -758,7 +759,7 @@ class Messaging:
         identity = self._publishes.get(contract_name)
         if identity is None:
             raise ValueError(f"{contract_name} is not declared for publishing. Call publishes('{contract_name}:<version>').")
-        with telemetry.publish_span(self._tracing, identity.name, identity.version, topology.exchange_name(identity.name)) as span:
+        with telemetry.publish_span(self._tracing, identity.name, identity.version, topology.exchange_name(identity.name), system=self._system) as span:
             return self._prepare(identity, payload, correlation_id, causation_id, span)
 
     def prepare_command(self, contract_name: str, endpoint: str, payload: Any, *, correlation_id: str | None = None,
@@ -771,7 +772,7 @@ class Messaging:
         if identity is None:
             raise ValueError(f"{contract_name} is not declared for sending. Call sends('{contract_name}:<version>').")
         queue = topology.command_queue_name(endpoint, identity.name)
-        with telemetry.publish_span(self._tracing, identity.name, identity.version, queue, command=True) as span:
+        with telemetry.publish_span(self._tracing, identity.name, identity.version, queue, command=True, system=self._system) as span:
             return self._prepare(identity, payload, correlation_id, causation_id, span, endpoint)
 
 

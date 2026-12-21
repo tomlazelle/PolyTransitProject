@@ -341,3 +341,20 @@ async def test_publish_with_no_trace_adds_exactly_the_protocol_headers(registere
         await conn.close()
     assert set(m.headers) == {"x-message-id", "x-message-type", "x-contract-version", "x-messaging-protocol-version", "x-source"}
     assert json.loads(m.body)["correlationId"] is None
+
+
+@pytest.mark.parametrize("provider, process, publish_event", [
+    ("rabbitmq", "rabbitmq", "rabbitmq"), ("azure-service-bus", "servicebus", "servicebus"), ("aws-sns-sqs", "aws_sqs", "aws_sns"),
+    ("memory", "memory", "memory"), ("unknown", "_OTHER", "_OTHER"), (None, "_OTHER", "_OTHER"),
+])
+def test_messaging_system_comes_from_the_transport_provider(spans, provider, process, publish_event):
+    system = telemetry.messaging_system(provider)
+    assert system == process
+    with telemetry.publish_span(True, "orders.order-submitted", "1.0", "dest", system=system):
+        pass
+    with telemetry.publish_span(True, "orders.cancel-order", "1.0", "dest", command=True, system=system):
+        pass
+    with telemetry.process_span(True, {}, system):
+        pass
+    by_name = {s.name: s.attributes["messaging.system"] for s in spans.get_finished_spans()}
+    assert by_name == {"orders.order-submitted publish": publish_event, "orders.cancel-order send": process, "process": process}

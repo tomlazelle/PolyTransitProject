@@ -140,16 +140,27 @@ def _span(name: str, kind: Any, context: Any = None) -> Iterator[Any]:
         _safe(cm.__exit__, None, None, None)
 
 
-def publish_span(enabled: bool, name: str, version: str, destination: str, command: bool = False) -> contextlib.AbstractContextManager[Any]:
+_SYSTEMS = {"rabbitmq": "rabbitmq", "azure-service-bus": "servicebus", "aws-sns-sqs": "aws_sqs"}
+
+
+def messaging_system(provider: str | None) -> str:
+    """The OpenTelemetry ``messaging.system`` value for a transport's ``provider``: ``rabbitmq``, ``servicebus`` or ``aws_sqs``.
+    Another provider reports its own name; one that has none, ``_OTHER``."""
+    return _SYSTEMS.get(provider or "", provider if provider and provider != "unknown" else "_OTHER")
+
+
+def publish_span(enabled: bool, name: str, version: str, destination: str, command: bool = False,
+                 system: str = "rabbitmq") -> contextlib.AbstractContextManager[Any]:
     if not enabled or _trace is None:
         return contextlib.nullcontext(None)
-    return _publish(name, version, destination, command)
+    return _publish(name, version, destination, command, system)
 
 
 @contextlib.contextmanager
-def _publish(name: str, version: str, destination: str, command: bool) -> Iterator[Any]:
+def _publish(name: str, version: str, destination: str, command: bool, system: str) -> Iterator[Any]:
     with _span(f"{name} {'send' if command else 'publish'}", _SpanKind.PRODUCER) as span:
-        _attr(span, SYSTEM, "rabbitmq")
+        # On AWS an event goes to an SNS topic and a command straight to an SQS queue.
+        _attr(span, SYSTEM, "aws_sns" if system == "aws_sqs" and not command else system)
         _attr(span, OPERATION_TYPE, "send")
         _attr(span, DESTINATION_NAME, destination)
         _attr(span, CONTRACT_NAME, name)
@@ -177,14 +188,14 @@ def inject(enabled: bool, headers: MutableMapping[str, str]) -> None:
         pass
 
 
-def process_span(enabled: bool, headers: Mapping[str, str]) -> contextlib.AbstractContextManager[Any]:
+def process_span(enabled: bool, headers: Mapping[str, str], system: str = "rabbitmq") -> contextlib.AbstractContextManager[Any]:
     if not enabled or _trace is None:
         return contextlib.nullcontext(None)
-    return _process(headers)
+    return _process(headers, system)
 
 
 @contextlib.contextmanager
-def _process(headers: Mapping[str, str]) -> Iterator[Any]:
+def _process(headers: Mapping[str, str], system: str) -> Iterator[Any]:
     parent: Any = _Context()   # an absent or unreadable header starts a new trace, never inherits what is ambient
     try:
         if valid_traceparent(headers.get(H_TRACEPARENT)):
@@ -195,7 +206,7 @@ def _process(headers: Mapping[str, str]) -> Iterator[Any]:
     except Exception:  # noqa: BLE001
         parent = _Context()
     with _span("process", _SpanKind.CONSUMER, parent) as span:
-        _attr(span, SYSTEM, "rabbitmq")
+        _attr(span, SYSTEM, system)
         _attr(span, OPERATION_TYPE, "process")
         yield span
 
