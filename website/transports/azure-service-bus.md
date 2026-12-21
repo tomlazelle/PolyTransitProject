@@ -9,18 +9,18 @@ You can run events and commands over Azure Service Bus from .NET, Python, TypeSc
 - **Least privilege:** give each application only Send and Listen on its own entities, preferably through a managed identity.
 - **Same wire everywhere:** the same entity names and headers (as application properties) in .NET, Python, TypeScript and Go.
 - **Lock renewal built in:** the transport renews the message lock while a handler runs, up to a limit you set.
-- **Honest limits:** registry notifications in all four SDKs (not yet verified on a real namespace), no broker-native scheduling (scheduled messages go through the [scheduling gateway](/guide/scheduling), which can dispatch to Azure Service Bus), and delivery is at-least-once.
+- **Honest limits:** no broker-native scheduling (scheduled messages go through the [scheduling gateway](/guide/scheduling), which can dispatch to Azure Service Bus), and delivery is at-least-once.
 
 ## Install
 
 ::: code-group
 
 ```bash [.NET]
-dotnet add package PolyTransit.AzureServiceBus
+dotnet add package PolyTransit.AzureServiceBus --prerelease
 ```
 
 ```bash [Python]
-pip install "polytransit[azure]"
+pip install --pre "polytransit[azure]"
 ```
 
 ```bash [TypeScript]
@@ -35,7 +35,7 @@ go get github.com/tomlazelle/PolyTransitProject/go/azureservicebus
 :::
 
 ::: warning Support
-The Go adapter is its own module, released with the core under the same version. No release has been cut yet, so `go get` resolves only from the first release on; see [Installation](/getting-started/installation). Until then, depend on a checkout of the repository.
+The Go adapter is its own module, tagged with the core at each release (`go/azureservicebus/v0.1.0-alpha.3` is the current one): `go get github.com/tomlazelle/PolyTransitProject/go/azureservicebus@v0.1.0-alpha.3`. See [Installation](/getting-started/installation).
 :::
 
 Importing the adapter without its SDK fails with an error that names the missing package. `import polytransit`, or the core package in any SDK, never loads the Azure SDK.

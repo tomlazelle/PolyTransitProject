@@ -203,7 +203,7 @@ Stopping lets in-flight handlers finish, bounded by a shutdown timeout (default 
 | --- | --- | --- | --- | --- |
 | Start | host start (`RunAsync`) | `async with m:` | `await m.start()` | `m.Start(ctx)` |
 | Stop | host shutdown | leaving the `async with` | `await m.stop()` | `m.Stop(ctx)` |
-| Timeout | `RabbitMq:ShutdownTimeout` | `shutdown_timeout` | `shutdownTimeoutMs` | `ShutdownTimeout` |
+| Timeout | `UseRabbitMq(r => r.ShutdownTimeout = ...)` | `shutdown_timeout` | `shutdownTimeoutMs` | `ShutdownTimeout` |
 
 While the broker connection is down the application reports not ready (`is_ready` in Python, `isReady` in TypeScript, `IsReady()` in Go, the messaging health check in .NET), and the SDK reconnects by itself, restoring topology and consumers. Wire that to a readiness probe; see [Health checks](/guide/health).
 

@@ -8,7 +8,7 @@ After this page you can change a contract without breaking running services: add
 - **Registry compatibility checks:** four modes (`backward`, `forward`, `full`, `none`), with `none` as the default.
 - **Three verdicts:** `compatible`, `incompatible` or `indeterminate`, with stable finding codes and JSON Pointer paths.
 - **Several versions in one handler:** a consumer can list extra accepted versions while a new one rolls out.
-- **Refresh without a restart:** all four SDKs have accepted versions, a manual refresh and a periodic reconcile timer; none of it depends on the broker, so it works the same on RabbitMQ, Azure Service Bus and AWS SNS/SQS.
+- **Refresh without a restart:** all four SDKs have accepted versions, a manual refresh, a periodic reconcile timer and notification-driven refresh; none of it depends on the broker, so it works the same on RabbitMQ, Azure Service Bus and AWS SNS/SQS.
 
 ## Versions are immutable
 
@@ -107,7 +107,46 @@ _ = m.Consumes("orders.order-submitted:1.0", onOrder, polytransit.AcceptVersions
 
 An accepted version that exists is loaded at startup. One that does not exist yet does not stop startup: it is picked up when it appears, through the refresh options below. A message for an accepted version that is configured but not loaded yet is retried rather than dropped as invalid, and ends in the error queue only if the contract never arrives. A version that is neither declared nor accepted is rejected as invalid.
 
-You can also have a running service pick up new versions without a restart: a periodic reconcile timer (`contractRefreshIntervalMs`, `contract_refresh_interval`, Go `ContractRefreshInterval`), a forced refresh, or, on RabbitMQ, a registry notification (`refreshOnNotification`, `refresh_on_notification`, `RefreshOnNotification`, `RefreshContractsOnNotification()`). The cloud adapters have no notification capability, so use the timer or a forced refresh there. See [Contract registry](/operations/registry).
+You can also have a running service pick up new versions without a restart: a periodic reconcile timer (`ContractRefreshInterval`, `contract_refresh_interval`, `contractRefreshIntervalMs`, Go `ContractRefreshInterval`), a forced refresh ([below](#refresh-contracts-at-runtime)), or a registry notification (`RefreshContractsOnNotification()`, `refresh_on_notification`, `refreshOnNotification`, `RefreshOnNotification`). Notifications work on RabbitMQ, Azure Service Bus and AWS SNS/SQS in all four SDKs; on the clouds the registry must publish them there and each adapter listens through its own per-process subscription or queue (see the [Azure Service Bus](/transports/azure-service-bus) and [AWS SNS/SQS](/transports/aws-sns-sqs) pages). A notification is only a hint: the SDK fetches the contract from the registry. See [Contract registry](/operations/registry).
+
+## Refresh contracts at runtime
+
+A refresh fetches one contract from the registry, checks it and adds it to the loaded set. A loaded version is never changed, and a registry problem is an outcome, never an exception: on anything other than `loaded` the set is exactly as it was. Only a contract this application is configured for (published, consumed or accepted) can be refreshed.
+
+::: code-group
+
+```csharp [.NET]
+// MessagingRuntime is registered by AddMessaging; resolve it from the service provider.
+var runtime = services.GetRequiredService<MessagingRuntime>();
+RefreshResult one = await runtime.RefreshContractAsync(new ContractIdentity("orders.order-submitted", "1.1"));
+IReadOnlyList<RefreshResult> all = await runtime.ReconcileContractsAsync();   // every configured contract
+if (!one.Ok) logger.LogWarning("Refresh {Outcome}: {Reason}", one.OutcomeName, one.Reason);
+```
+
+```python [Python]
+result = await m.refresh_contract("orders.order-submitted:1.1")   # a RefreshResult
+results = await m.reconcile_contracts()                           # every configured contract
+print(result.outcome.value, result.reason, m.refresh_stats)       # refresh_stats counts outcomes
+```
+
+```ts [TypeScript]
+const result = await m.refreshContract("orders.order-submitted:1.1");
+const results = await m.reconcileContracts();                     // every configured contract
+console.log(result.outcome, result.reason, m.refreshStats);       // refreshStats counts outcomes
+```
+
+```go [Go]
+id, _ := polytransit.ParseContract("orders.order-submitted:1.1")
+res, err := m.RefreshContract(ctx, id)
+all, err := m.ReconcileContracts(ctx)                              // every configured contract
+fmt.Println(res.Outcome, res.Reason, m.RefreshStats())            // RefreshStats counts outcomes
+```
+
+:::
+
+The outcome is one of `loaded`, `unchanged`, `conflict` (the registry has different content for a version that is already loaded), `rejected` (wrong identity, schema type or hash), `invalidSchema`, `notFound` or `unavailable`. .NET has no stats counter.
+
+To react to a notification yourself instead of (or as well as) refreshing automatically, register a handler before you start: `m.on_contract_published(handler, on_resync)` in Python, `m.onContractPublished(handler, onResync)` in TypeScript, `m.OnContractPublished(handler, onResync)` in Go, and in .NET `UseContractNotifications(handler, onResync)` on RabbitMQ (`UseAzureContractNotifications`, `UseAwsContractNotifications` on the clouds). `on_resync` runs after every broker reconnect so you can reconcile anything you missed.
 
 ::: tip Support
 See the [feature matrix](/reference/feature-matrix) for the per-SDK, per-transport evidence.
@@ -122,7 +161,7 @@ To add an optional `currency` property to `orders.order-submitted` with backward
 3. Deploy producers that publish `1.1`. In .NET that is a new message type with `[MessageContract("orders.order-submitted", Version = "1.1")]`; in the other SDKs it is `m.publishes("orders.order-submitted:1.1")`.
 4. Retire `1.0` producers. Keep `1.0` registered: published versions stay.
 
-In Python and TypeScript an application publishes one version of a contract at a time: declaring a second version of the same contract with `publishes` is refused.
+In Python, TypeScript and Go an application publishes one version of a contract at a time: declaring a second version of the same contract with `publishes` (Go: `Publishes`; commands with `sends` / `Sends` likewise) is refused.
 
 ## SDK, registry and protocol versions
 

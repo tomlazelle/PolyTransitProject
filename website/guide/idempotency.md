@@ -17,7 +17,7 @@ Delivery is at-least-once. A message can arrive twice: a consumer crashed after 
 ::: code-group
 
 ```csharp [.NET]
-// dotnet add package PolyTransit.Inbox.Postgres
+// dotnet add package PolyTransit.Inbox.Postgres --prerelease
 using PolyTransit.Inbox.Postgres;
 
 builder.Services.AddMessaging(builder.Configuration.GetSection("Messaging"), options =>
@@ -29,7 +29,7 @@ builder.Services.AddMessaging(builder.Configuration.GetSection("Messaging"), opt
 ```
 
 ```python [Python]
-# pip install "polytransit[postgres]"
+# pip install --pre "polytransit[postgres]"
 from datetime import timedelta
 from polytransit import InboxOptions, Messaging, PostgresInboxStore
 

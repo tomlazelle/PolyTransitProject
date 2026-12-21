@@ -113,7 +113,7 @@ builder.Services.AddOpenTelemetry()
 ```
 
 ```python [Python]
-# pip install "polytransit[otel]"   (adds opentelemetry-api; the SDK and exporter are yours to choose)
+# pip install --pre "polytransit[otel]"   (adds opentelemetry-api; the SDK and exporter are yours to choose)
 from opentelemetry import trace
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor
@@ -124,7 +124,8 @@ trace.set_tracer_provider(provider)   # PolyTransit uses the global provider
 ```
 
 ```ts [TypeScript]
-// npm install @opentelemetry/api   (optional peer dependency)
+// npm install @opentelemetry/api   (the SDK's optional peer dependency)
+// npm install @opentelemetry/context-async-hooks @opentelemetry/sdk-trace-base   (your tracing setup), plus the exporter you choose
 import { context, trace } from "@opentelemetry/api";
 import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
 import { BasicTracerProvider, BatchSpanProcessor } from "@opentelemetry/sdk-trace-base";
@@ -159,7 +160,7 @@ Only .NET exposes metrics. Python, TypeScript and Go emit traces and correlation
 | `PolyTransit.Outbox` | `polytransit.outbox.published`, `.retried`, `.poisoned`, `.claims_lost`, `.round_errors` (tag `scope`) |
 | `PolyTransit.Scheduling` | `polytransit.scheduling.body_store.operations`, `.duration`, `.bytes`, `.swept` |
 | `PolyTransit.AzureServiceBus` | `polytransit.asb.published`, `.publish_failed`, `.settled`, `.abandoned`, `.lock_lost` |
-| `PolyTransit.AwsSnsSqs` | `polytransit.aws.published`, `.publish_failed`, `.settled`, `.abandoned` |
+| `PolyTransit.AwsSnsSqs` | counters `polytransit.aws.published`, `.publish_failed`, `.settled`, `.abandoned`, `.visibility_extended` (a handler outlived its visibility timeout and it was extended) and `.unrecognized` (a message without PolyTransit headers was parked: the one to alert on); and the gauge `polytransit.aws.parking_depth` (tag `queue`: messages waiting in each consumed queue's parking queue, polled every `AwsSnsSqsOptions.ParkingDepthInterval`) |
 
 Alert on a growing outbox backlog (a query, not a metric), a rising `polytransit.outbox.poisoned`, and `polytransit.outbox.round_errors`. Python, TypeScript and Go outbox dispatchers expose counters on `dispatcher.stats` / `d.Stats()` instead.
 

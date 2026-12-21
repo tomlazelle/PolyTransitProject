@@ -2,7 +2,9 @@
 
 TypeScript SDK for [PolyTransit](https://github.com/tomlazelle/PolyTransitProject): contract-governed, language-neutral messaging over
 RabbitMQ, with optional Azure Service Bus and AWS SNS/SQS transports. It speaks protocol v1 ([`docs/protocol.md`](../docs/protocol.md)) and passes the shared
-[`conformance/`](../conformance/README.md) suite, so it interoperates with the .NET and Python SDKs.
+[`conformance/`](../conformance/README.md) suite, so it interoperates with the .NET, Python and Go SDKs.
+
+Install: `npm install polytransit@next` (every published version is a pre-release, so the `latest` tag still points at `0.1.0-alpha.2`).
 
 > **Needs a running Contract Registry.** The SDK is one half of the setup: contracts are fetched from the Contract Registry, a separate service you run (a Docker image, `tomlazellegmail/polytransit-registry`; it is not a package), once at startup, and a service whose contract cannot be fetched does not start. Start it with the `docker run` command in the [installation guide](https://tomlazelle.github.io/PolyTransitProject/getting-started/installation#what-you-also-need-to-run), or from a clone with `docker compose up -d rabbitmq contract-registry`. A contract can opt out explicitly for prototypes (below).
 
@@ -69,19 +71,18 @@ Status: alpha. Node 20+, ESM only.
 | Transport | Import | Optional peers | Supports |
 | --- | --- | --- | --- |
 | RabbitMQ (the default) | `polytransit` | none | Events, commands, request/reply, notifications, scheduling through the gateway, admin and replay |
-| Azure Service Bus | `polytransit/azure-servicebus` | `@azure/service-bus` | Events, commands and request/reply; notifications and scheduling throw `UnsupportedTransportCapabilityError` (schedule through the gateway, which can dispatch to Azure Service Bus) ([guide](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/azure-service-bus-typescript.md)) |
-| AWS SNS/SQS | `polytransit/aws-sns-sqs` | `@aws-sdk/client-sns`, `client-sqs`, `client-sts` | Events, commands and request/response; notifications and scheduling are refused by the adapter (schedule through the gateway, which can dispatch to AWS SNS/SQS) ([guide](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/aws-sns-sqs-typescript.md)) |
+| Azure Service Bus | `polytransit/azure-servicebus` | `@azure/service-bus` | Events, commands, request/reply, registry notifications and the failed-message admin; native scheduling throws `UnsupportedTransportCapabilityError` (schedule through the gateway, which can dispatch to Azure Service Bus) ([guide](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/azure-service-bus-typescript.md)) |
+| AWS SNS/SQS | `polytransit/aws-sns-sqs` | `@aws-sdk/client-sns`, `client-sqs`, `client-sts` | Events, commands, request/response, registry notifications and the failed-message admin; native scheduling and FIFO are refused by the adapter (schedule through the gateway, which can dispatch to AWS SNS/SQS) ([guide](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/aws-sns-sqs-typescript.md)) |
 
 A core install requires no Azure or AWS package. The transactional outbox and inbox use PostgreSQL (`polytransit/outbox`, `polytransit/inbox`, peer `pg`). Requires Node.js 20 or newer. The exact capability per transport is in the [feature matrix](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/feature-matrix.md).
 
-## Azure Service Bus (optional, events and commands)
+## Azure Service Bus (optional)
 
-`npm install @azure/service-bus`, then ``new Messaging({ applicationName, transport: new AzureServiceBusTransport(app, { connectionString }) })` from `polytransit/azure-servicebus`: events over Service Bus topics and
-subscriptions and point-to-point commands over queues (`<endpoint>/<contract>._command`) with the .NET adapter's entity names and wire format, `verify-existing` or `create-if-missing` provisioning, and the neutral publish outcomes. Request/response and notifications are not supported
-and fail explicitly. See [`docs/azure-service-bus-typescript.md`](../docs/azure-service-bus-typescript.md).
+`npm install @azure/service-bus @azure/identity`, then `new Messaging({ applicationName, transport: new AzureServiceBusTransport(app, { connectionString }) })` from `polytransit/azure-servicebus`: events over Service Bus topics and
+subscriptions and point-to-point commands over queues (`<endpoint>/<contract>._command`) with the .NET adapter's entity names and wire format, `verify-existing` or `create-if-missing` provisioning, and the neutral publish outcomes. Request/response, registry notifications (`notificationSubscription`) and `AzureFailedMessageAdmin` (inspect, count, replay) are supported; native scheduling is not and fails explicitly. See [`docs/azure-service-bus-typescript.md`](../docs/azure-service-bus-typescript.md).
 
-## AWS SNS/SQS (optional, events and commands)
+## AWS SNS/SQS (optional)
 
 `npm install @aws-sdk/client-sns @aws-sdk/client-sqs @aws-sdk/client-sts`, then `new Messaging({ applicationName, transport: new AwsSnsSqsTransport(app, { region }) })` from `polytransit/aws-sns-sqs`: events over SNS topics fanned out to SQS
-queues and point-to-point commands over direct SQS queues, with the .NET adapter's names and wire format, `verify-existing` or `create-if-missing` provisioning, and the neutral publish outcomes. Settlement maps to SQS with parking-queue redrive, and the PostgreSQL outbox dispatches through it. Request/response and notifications are not supported and fail
+queues and point-to-point commands over direct SQS queues, with the .NET adapter's names and wire format, `verify-existing` or `create-if-missing` provisioning, and the neutral publish outcomes. Settlement maps to SQS with parking-queue redrive, and the PostgreSQL outbox dispatches through it. Request/response, registry notifications (`notificationQueue`) and `AwsFailedMessageAdmin` (inspect, count, replay) are supported; native scheduling and FIFO are not and fail
 explicitly. See [`docs/aws-sns-sqs-typescript.md`](../docs/aws-sns-sqs-typescript.md).

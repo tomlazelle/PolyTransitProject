@@ -15,7 +15,7 @@ The prose below uses one name for each operation; this is how each SDK spells it
 | Replay | `ReplayEventsAsync`, `ReplayCommandsAsync` | `replay_events`, `replay_commands` | `replayEvents`, `replayCommands` | `ReplayEvents`, `ReplayCommands` |
 | AWS subscription failures | `InspectSubscriptionFailuresAsync`, `CountSubscriptionFailuresAsync` | `inspect_subscription_failures`, `count_subscription_failures` | `inspectSubscriptionFailures`, `countSubscriptionFailures` | `InspectSubscriptionFailures`, `CountSubscriptionFailures` |
 
-The examples below use Python for Azure and TypeScript for AWS; the other languages differ only in spelling and in passing a `context` (Go) or a `CancellationToken` (.NET). Samples for each language are in [Inspecting and replaying failures](/operations/replay).
+The examples below use Python for Azure and TypeScript for AWS; the other languages differ only in spelling and in passing a `context` (Go) or a `CancellationToken` (.NET). Inspect, count and a dry-run replay for each language and each cloud are in [Inspecting and replaying failures](/operations/replay#azure-service-bus-and-aws-sns-sqs).
 
 ## The failure stages and where each lands
 

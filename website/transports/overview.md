@@ -26,12 +26,12 @@ PolyTransit has three broker adapters. RabbitMQ is built into every SDK. Azure S
 | Report a publish nobody received (`FailOnUnroutable`) | yes, opt-in | no | no |
 | Creates what it needs (`CreateIfMissing`) | yes | yes | yes |
 | Works over pre-created resources (`VerifyExisting`) | the topology is always declared | yes, the default | yes, the default |
-| Failed-message tooling in the SDKs (`polytransit-admin`) | yes | no, an operator recipe | no, an operator recipe |
+| Failed-message tooling in the SDKs | yes, the `polytransit-admin` command and a library | a library in all four SDKs (inspect, count, replay; no command) | a library in all four SDKs (inspect, count, replay; no command) |
 
 A feature the transport lacks fails loudly: at startup when you register a command or request handler, otherwise at the call, with an "unsupported capability" error that names the adapter and the capability. Nothing is emulated. A command is never published as an event, and a scheduled message is never delivered immediately.
 
 ::: warning Support
-The `polytransit-admin` tool works on RabbitMQ only; registry notifications work on RabbitMQ in every SDK and on Azure and AWS in every SDK. Request and response works on RabbitMQ in every SDK and on Azure Service Bus and AWS SNS/SQS in every SDK. See the [feature matrix](/reference/feature-matrix) (`docs/feature-matrix.json`, rows `replies`, `notifications`, `admin`).
+The `polytransit-admin` command works on RabbitMQ only (on Azure and AWS the same operations are a library); registry notifications work on RabbitMQ in every SDK and on Azure and AWS in every SDK. Request and response works on RabbitMQ in every SDK and on Azure Service Bus and AWS SNS/SQS in every SDK. See the [feature matrix](/reference/feature-matrix) (`docs/feature-matrix.json`, rows `replies`, `notifications`, `admin`).
 :::
 
 ## Which adapter exists in which SDK
@@ -39,12 +39,12 @@ The `polytransit-admin` tool works on RabbitMQ only; registry notifications work
 | SDK | RabbitMQ | Azure Service Bus | AWS SNS/SQS |
 | --- | --- | --- | --- |
 | .NET | `PolyTransit.RabbitMQ` | `PolyTransit.AzureServiceBus` | `PolyTransit.AwsSnsSqs` |
-| Python | built in | `pip install "polytransit[azure]"` | `pip install "polytransit[aws]"` |
+| Python | built in | `pip install --pre "polytransit[azure]"` | `pip install --pre "polytransit[aws]"` |
 | TypeScript | built in | `polytransit/azure-servicebus` (peer `@azure/service-bus`) | `polytransit/aws-sns-sqs` (peers `@aws-sdk/client-sns`, `client-sqs`, `client-sts`) |
 | Go | built in | own module `go/azureservicebus` | own module `go/awssnssqs` |
 
 ::: warning Support
-The Go cloud adapters live in their own modules and the release workflow does not yet create their tags, so `go get` of them is not available yet (`docs/azure-service-bus-go.md`, `docs/aws-sns-sqs-go.md`). No real-cloud runs are recorded for any cloud adapter; the cloud adapters are tested against the Service Bus emulator and LocalStack (`docs/feature-matrix.json`, `real_cloud: not-recorded`).
+The Go cloud adapters live in their own modules, tagged with the core at each release, so `go get` resolves them at the same version as the core ([Installation](/getting-started/installation#go)). Recorded runs against real Azure Service Bus and AWS SNS/SQS accounts exist for every SDK (`docs/feature-matrix.json`, `real_cloud: passed`); the scenarios each run covered, and the ones that still have only emulator or LocalStack coverage, are in [live-cloud evidence](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/live-cloud.md).
 :::
 
 The three adapters speak the same wire format across SDKs. A Python producer and a .NET consumer on the same Service Bus namespace exchange real messages.
@@ -52,7 +52,7 @@ The three adapters speak the same wire format across SDKs. A Python producer and
 ## Choosing
 
 - Pick **RabbitMQ** when you run the broker yourself, need request and response, registry notifications or the admin tooling, or want the simplest local setup.
-- Pick **Azure Service Bus** or **AWS SNS/SQS** when the platform team already runs the broker for you and your services only need events and commands.
+- Pick **Azure Service Bus** or **AWS SNS/SQS** when the platform team already runs the broker for you. Events, commands, request and response, registry notifications and failed-message inspection and replay all work there; only broker-native scheduling does not (schedule through the gateway).
 - A service uses one transport. Two services on different brokers do not exchange messages; bridge them yourself.
 
 ## Provisioning modes

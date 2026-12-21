@@ -49,7 +49,8 @@ this site calls out gaps where they matter.
 | AWS SNS/SQS (events and commands) | yes | optional extra | optional peers | optional module |
 
 Each broker lives in its own package so you only install what you use. The cloud adapters are verified against the Azure Service Bus
-emulator and LocalStack; the opt-in live-cloud tests exist but have not been run against real accounts. See [Transports](/transports/overview).
+emulator and LocalStack, and the opt-in live-cloud tests have run against real Azure and AWS accounts for every SDK; the
+[feature matrix](/reference/feature-matrix) and `docs/live-cloud.md` record which features each run covered. See [Transports](/transports/overview).
 
 ## Status
 

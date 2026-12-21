@@ -5,7 +5,7 @@ behaviour as the .NET adapter ([Azure Service Bus (.NET)](azure-service-bus.md),
 reverse, or two Python services) exchange real Service Bus messages. Request/response is supported ([below](#requestresponse)); native scheduling is **not** and fails
 explicitly.
 
-The adapter is separately optional: `pip install "polytransit[azure]"` (adds `azure-servicebus`, `azure-identity` and `aiohttp`). `import polytransit` never loads the Azure SDK, so a
+The adapter is separately optional: `pip install --pre "polytransit[azure]"` (adds `azure-servicebus`, `azure-identity` and `aiohttp`). `import polytransit` never loads the Azure SDK, so a
 RabbitMQ-only application is unaffected; `import polytransit.azure_servicebus` without the extra raises an `ImportError` that names it.
 
 ```python

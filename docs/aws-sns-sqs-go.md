@@ -31,7 +31,7 @@ id, err := m.Publish(ctx, "billing.invoice-issued", map[string]string{"orderId":
 Config fields that configure the RabbitMQ adapter are refused with a custom transport; set AWS settings on `awssnssqs.Options`.
 
 The module's `go.mod` carries a `replace` directive to the checkout (`../`) while the adapter is developed in this repository. A release tags the adapter as `go/awssnssqs/v<version>`, the same version as the
-core, from a commit whose `go.mod` requires that published core and has no `replace` ([releasing](releasing.md#go-modules)). So from the first release, `go get github.com/tomlazelle/PolyTransitProject/go/awssnssqs@<version>` works; no release has been cut yet, so until then depend on a checkout of the repository.
+core, from a commit whose `go.mod` requires that published core and has no `replace` ([releasing](releasing.md#go-modules)). So `go get github.com/tomlazelle/PolyTransitProject/go/awssnssqs@v0.1.0-alpha.3` (or any later tag) works; depend on a checkout of the repository only to build the unreleased code.
 
 ## Credentials
 

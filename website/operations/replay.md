@@ -21,11 +21,11 @@ dotnet tool install --global PolyTransit.Admin     # command: polytransit-admin
 ```
 
 ```bash [Python]
-pip install polytransit                             # installs polytransit-admin
+pip install --pre polytransit                             # installs polytransit-admin
 ```
 
 ```bash [TypeScript]
-npm install polytransit                             # installs the polytransit-admin bin
+npm install polytransit@next                             # installs the polytransit-admin bin
 ```
 
 ```bash [Go]
@@ -138,17 +138,108 @@ Where failures sit:
 
 The library does what the tool does, with the cloud's own limits. Inspect and count never remove anything: Azure peeks the dead-letter queue, but SQS has no peek, so inspecting the parking queue receives the messages and gives them back at once and its counts are approximate. Replay sends each message back to the entity it came from (the queue, never the SNS topic, on AWS; the topic addressed to the failing application, on Azure events), keeps `x-message-id`, adds `x-replay-count`, `x-replayed-at` and `x-replayed-from`, removes the parked copy only after the broker accepted the copy, supports a dry run and a limit, and writes one audit line per message. The full operator recipe (rights, alerts, retention) is in [Failed messages on Azure and AWS](/operations/failed-messages-cloud); the API is in the implementation docs linked below.
 
-```python
+**Azure Service Bus.** Inspect, count and a dry-run replay of the events `orders.placed` that the application `billing` failed on:
+
+::: code-group
+
+```csharp [.NET]
+using PolyTransit.AzureServiceBus;
+using PolyTransit.AzureServiceBus.Admin;
+
+await using var admin = new AzureFailedMessageAdmin(new AzureServiceBusOptions { ConnectionString = conn }, Console.WriteLine);
+foreach (var record in await admin.InspectEventsAsync("orders.placed", "billing"))
+    Console.WriteLine($"{record.MessageId} {record.FailureStage} {record.NativeReason}");
+var count = await admin.CountEventsAsync("orders.placed", "billing");           // count.Count, count.Exact, count.Method
+var report = await admin.ReplayEventsAsync("orders.placed", "billing", new ReplayOptions(Limit: 5, DryRun: true));
+```
+
+```python [Python]
 from polytransit.azure_servicebus import AzureServiceBusOptions
 from polytransit.azure_servicebus_admin import AzureFailedMessageAdmin, ReplayOptions
 
 async with AzureFailedMessageAdmin(AzureServiceBusOptions(connection_string=conn), audit=print) as admin:
     for record in await admin.inspect_events("orders.placed", "billing"):
         print(record.message_id, record.failure_stage, record.native_reason)
+    count = await admin.count_events("orders.placed", "billing")             # count.count, count.exact, count.method
     await admin.replay_events("orders.placed", "billing", ReplayOptions(limit=5, dry_run=True))
 ```
 
-Without the library (Go), the recipe is the same idea: send the parked body and headers again to the same entity (the queue, not the SNS topic, on AWS) with the same `x-message-id`, minus the retry and failure properties, and remove the parked copy only after the send succeeded. Do not replay in bulk before the cause is fixed: the messages park again. The full steps and a .NET sample are in the implementation docs linked below. The permissions a replay identity needs are *Listen* on the dead-letter queue and *Send* on the entity (Azure), or `sqs:ReceiveMessage` and `DeleteMessage` on the parking queue plus `sqs:SendMessage` on the queue (AWS).
+```ts [TypeScript]
+import { AzureFailedMessageAdmin } from "polytransit/azure-servicebus";
+
+const admin = new AzureFailedMessageAdmin({ connectionString: conn }, console.log);
+for (const record of await admin.inspectEvents("orders.placed", "billing"))
+  console.log(record.messageId, record.failureStage, record.nativeReason);
+const count = await admin.countEvents("orders.placed", "billing");           // count.count, count.exact, count.method
+await admin.replayEvents("orders.placed", "billing", { limit: 5, dryRun: true });
+await admin.close();
+```
+
+```go [Go]
+import "github.com/tomlazelle/PolyTransitProject/go/azureservicebus"
+
+admin, err := azureservicebus.NewFailedMessageAdmin(azureservicebus.Options{ConnectionString: conn}, func(line string) { log.Println(line) })
+if err != nil { return err }
+records, err := admin.InspectEvents(ctx, "orders.placed", "billing", azureservicebus.InspectOptions{})
+for _, r := range records {
+    fmt.Println(r.OriginalDestination, r.FailureStage, r.NativeReason)       // pointers: nil means the broker did not say
+}
+count, err := admin.CountEvents(ctx, "orders.placed", "billing", azureservicebus.DeadLetter)   // count.Count, count.Exact, count.Method
+report, err := admin.ReplayEvents(ctx, "orders.placed", "billing", azureservicebus.ReplayOptions{Limit: 5, DryRun: true})
+```
+
+:::
+
+**AWS SNS/SQS.** The same for the parking queue of the application `billing`:
+
+::: code-group
+
+```csharp [.NET]
+using PolyTransit.AwsSnsSqs;
+using PolyTransit.AwsSnsSqs.Admin;
+
+using var admin = new AwsFailedMessageAdmin(new AwsSnsSqsOptions { Region = "eu-west-1" }, Console.WriteLine);
+foreach (var record in await admin.InspectEventsAsync("orders.placed", "billing"))
+    Console.WriteLine($"{record.MessageId} {record.FailureStage} {record.NativeReason}");
+var count = await admin.CountEventsAsync("orders.placed", "billing");           // approximate: count.Exact is false
+var report = await admin.ReplayEventsAsync("orders.placed", "billing", new ReplayOptions(Limit: 5, DryRun: true));
+```
+
+```python [Python]
+from polytransit.aws_sns_sqs import AwsSnsSqsOptions
+from polytransit.aws_sns_sqs_admin import AwsFailedMessageAdmin, ReplayOptions
+
+async with AwsFailedMessageAdmin(AwsSnsSqsOptions(region="eu-west-1"), audit=print) as admin:
+    for record in await admin.inspect_events("orders.placed", "billing"):
+        print(record.message_id, record.failure_stage, record.native_reason)
+    count = await admin.count_events("orders.placed", "billing")             # approximate: count.exact is False
+    await admin.replay_events("orders.placed", "billing", ReplayOptions(limit=5, dry_run=True))
+```
+
+```ts [TypeScript]
+import { AwsFailedMessageAdmin } from "polytransit/aws-sns-sqs";
+
+const admin = new AwsFailedMessageAdmin({ region: "eu-west-1" }, console.log);
+for (const record of await admin.inspectEvents("orders.placed", "billing"))
+  console.log(record.messageId, record.failureStage, record.nativeReason);
+const count = await admin.countEvents("orders.placed", "billing");           // approximate: count.exact is false
+await admin.replayEvents("orders.placed", "billing", { limit: 5, dryRun: true });
+await admin.close();
+```
+
+```go [Go]
+import "github.com/tomlazelle/PolyTransitProject/go/awssnssqs"
+
+admin, err := awssnssqs.NewFailedMessageAdmin(ctx, awssnssqs.Options{Region: "eu-west-1"}, func(line string) { log.Println(line) })
+if err != nil { return err }
+records, err := admin.InspectEvents(ctx, "orders.placed", "billing", awssnssqs.InspectOptions{})
+count, err := admin.CountEvents(ctx, "orders.placed", "billing")             // approximate: count.Exact is false
+report, err := admin.ReplayEvents(ctx, "orders.placed", "billing", awssnssqs.ReplayOptions{Limit: 5, DryRun: true})
+```
+
+:::
+
+The recipe behind the library is the same idea in any language: send the parked body and headers again to the same entity (the queue, not the SNS topic, on AWS) with the same `x-message-id`, minus the retry and failure properties, and remove the parked copy only after the send succeeded. Do not replay in bulk before the cause is fixed: the messages park again. The full steps and a .NET sample are in the implementation docs linked below. The permissions a replay identity needs are *Listen* on the dead-letter queue and *Send* on the entity (Azure), or `sqs:ReceiveMessage` and `DeleteMessage` on the parking queue plus `sqs:SendMessage` on the queue (AWS).
 
 ## Next
 

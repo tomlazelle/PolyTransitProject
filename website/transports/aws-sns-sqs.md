@@ -9,18 +9,18 @@ You can run events and commands over AWS SNS topics and SQS Standard queues from
 - **Same wire everywhere:** the same names and the single `polytransit-headers` attribute in .NET, Python, TypeScript and Go.
 - **Built-in parking queue:** failed messages land in a `__dlq` queue with a `polytransit-parked-reason` attribute.
 - **Long handlers are covered:** the transport extends the SQS visibility timeout while a handler runs, up to a maximum you set.
-- **Honest limits:** registry notifications in all four SDKs (not yet verified on a real account), no broker-native scheduling or FIFO (scheduled messages go through the [scheduling gateway](/guide/scheduling), which can dispatch to AWS SNS/SQS), and delivery is at-least-once.
+- **Honest limits:** no broker-native scheduling or FIFO (scheduled messages go through the [scheduling gateway](/guide/scheduling), which can dispatch to AWS SNS/SQS), and delivery is at-least-once.
 
 ## Install
 
 ::: code-group
 
 ```bash [.NET]
-dotnet add package PolyTransit.AwsSnsSqs
+dotnet add package PolyTransit.AwsSnsSqs --prerelease
 ```
 
 ```bash [Python]
-pip install "polytransit[aws]"
+pip install --pre "polytransit[aws]"
 ```
 
 ```bash [TypeScript]
@@ -35,7 +35,7 @@ go get github.com/tomlazelle/PolyTransitProject/go/awssnssqs
 :::
 
 ::: warning Support
-The Go adapter is its own module, released with the core under the same version. No release has been cut yet, so `go get` resolves only from the first release on; see [Installation](/getting-started/installation). Until then, depend on a checkout of the repository.
+The Go adapter is its own module, tagged with the core at each release (`go/awssnssqs/v0.1.0-alpha.3` is the current one): `go get github.com/tomlazelle/PolyTransitProject/go/awssnssqs@v0.1.0-alpha.3`. See [Installation](/getting-started/installation).
 :::
 
 ## Configure

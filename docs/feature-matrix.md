@@ -288,7 +288,7 @@ Tests: [dotnet/tests/PolyTransit.IntegrationTests/ContractNotificationTests.cs](
 
 ### Evidence net-admin
 
-RabbitMQ failed-message inspection/replay; cloud replay remains an operator recipe.
+RabbitMQ failed-message inspection/replay (the polytransit-admin command and FailedMessageAdmin); the cloud admins are the separate net-cloud-admin evidence.
 
 Sources: [dotnet/src/PolyTransit.RabbitMQ/Admin/FailedMessageAdmin.cs](../dotnet/src/PolyTransit.RabbitMQ/Admin/FailedMessageAdmin.cs).
 

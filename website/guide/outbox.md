@@ -18,7 +18,7 @@ What is atomic: your business rows and the outbox row, because they share one da
 
 ## Write inside your transaction
 
-Declare the contract exactly as you would for direct publishing, then enqueue on the connection or transaction that holds your business writes. This example writes an `orders.order-submitted:1.0` event and a `billing.charge-card:1.0` command; the Python, TypeScript and Go tabs enqueue both, the .NET tab enqueues the event.
+Declare the contract exactly as you would for direct publishing, then enqueue on the connection or transaction that holds your business writes. This example writes an `orders.order-submitted:1.0` event and a `billing.charge-card:1.0` command; every tab enqueues both (in .NET `OrderSubmitted` and `ChargeCard` are message types declared with `[MessageContract("orders.order-submitted", Version = "1.0")]` and `[MessageContract("billing.charge-card", Version = "1.0")]`).
 
 ::: code-group
 
@@ -34,6 +34,7 @@ builder.Services.AddMessaging(builder.Configuration.GetSection("Messaging"), opt
 {
     options.UseRabbitMq();
     options.AddPublisher<OrderSubmitted>();   // the same registration as publishing directly
+    options.AddCommandSender<ChargeCard>();   // a command is registered as for SendAsync
     options.UseOutbox(b => b.UsePostgres(connection, scope: "orders"));
 });
 
@@ -43,6 +44,7 @@ await using var tx = await conn.BeginTransactionAsync();
 await using (var cmd = new NpgsqlCommand("INSERT INTO orders ...", conn, tx))
     await cmd.ExecuteNonQueryAsync();
 await outbox.EnqueueAsync(tx, new OrderSubmitted(orderId, total, DateTimeOffset.UtcNow));
+await outbox.EnqueueSendAsync(tx, "billing", new ChargeCard(orderId, total));   // a command to the endpoint "billing"
 await tx.CommitAsync();                       // both exist, or neither does
 ```
 
@@ -111,6 +113,7 @@ Enqueue runs the normal publish pipeline up to the transport. The contract must 
 Things the writer refuses, in every SDK:
 
 - **No active transaction.** The enqueue would commit on its own, which is a dual write. Python and TypeScript raise `OutboxTransactionRequiredError`.
+- **A transaction the provider cannot join** (.NET). Passing, say, a `SqlTransaction` to the PostgreSQL provider throws `OutboxTransactionMismatchException` before anything is written.
 - **A pool instead of a connection** (Python, TypeScript). Check out one connection and run your whole unit of work on it.
 - **A contract that is not validated.** `validate=False`, or a contract you did not declare, raises `OutboxContractNotValidatedError`, because the worker republishes stored bytes and does not validate them again.
 - **A different message with an id already stored.** `OutboxMessageConflictError`. Enqueuing the identical message again is a no-op, so a retried unit of work does not duplicate.

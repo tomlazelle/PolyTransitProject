@@ -10,7 +10,7 @@ retries until the broker confirms. This is the Python counterpart of the [.NET o
 > same `messageId`. Use the consumer [inbox](idempotency.md) for effectively-once processing. There is deliberately **no HTTP enqueue**: a remote write
 > to another database would break atomicity.
 
-Needs `pip install polytransit[postgres]` (asyncpg). Supported database: PostgreSQL. Supported transport: any `MessageTransport` with `EVENTS` (and `COMMANDS`
+Needs `pip install --pre polytransit[postgres]` (asyncpg). Supported database: PostgreSQL. Supported transport: any `MessageTransport` with `EVENTS` (and `COMMANDS`
 for commands); tested with RabbitMQ.
 
 ## Use

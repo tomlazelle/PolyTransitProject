@@ -52,9 +52,15 @@ The image holds no storage choice, no credentials and no contracts. It runs as a
 | `Auth__Mode` | yes | `Jwt`, or `Disabled` in Development only |
 | `ASPNETCORE_HTTP_PORTS` | no | Port inside the container, default `8080` |
 | `ASPNETCORE_ENVIRONMENT` | no | `Production` by default. `Development` allows disabled auth and memory storage |
-| `Notifications__AmqpUrl` | no | Announce new contracts on the broker (best effort, off when unset) |
+| `Notifications__Transport` | no | Where new contracts are announced: `rabbitmq`, `azureservicebus` or `awssnssqs` (best effort, off when unset). `rabbitmq` needs `Notifications__AmqpUrl` |
+| `Notifications__AmqpUrl` | with `rabbitmq` | The RabbitMQ connection the announcements use |
+| `Notifications__AzureServiceBus__ConnectionString` or `__FullyQualifiedNamespace` | with `azureservicebus` | Exactly one of the two (a namespace uses a managed identity); optional `__Topic` (default `polytransit.contracts`). The registry only needs Send on the topic and never creates it |
+| `Notifications__AwsSnsSqs__Region` | with `awssnssqs` | The region (or set `AWS_REGION`); optional `__ServiceUrl`, `__NamePrefix`, `__AccountId` and `__TopicArn`. The registry needs only `sns:Publish` on the topic and never creates it |
 | `Catalog__Enabled` | no | `true` serves the catalog UI under `/catalog/` |
 | `Compatibility__Mode` | no | Compatibility enforced when a version is registered: `none`, `backward`, and so on |
+| `Compatibility__Contracts__<name>` | no | The mode for one contract, overriding `Compatibility__Mode` (for example `Compatibility__Contracts__orders.order-submitted=full`) |
+| `Registry__Limits__MaxBodyBytes` | no | The largest request body in bytes, default 1 MiB; a larger one gets a `413` that names this setting |
+| `Registry__Limits__MaxSchemaNodes` | no | The most JSON values one schema may contain, default 20,000; a larger one is refused with a message that names this setting |
 | `Seeding__Directory` | no | Folder of schemas published at startup. A local convenience; leave it off in production |
 
 Outside Development the registry refuses to start until the provider, connection string and authentication mode are set, and the failure names the setting.
@@ -75,7 +81,7 @@ The registry security guide still says the registry stores contracts in SQLite a
 
 ## Security
 
-Callers send `Authorization: Bearer <JWT>`. Tokens are checked for signature, audience and lifetime. Use your identity provider through `Auth__Jwt__Authority`, or for a small deployment a shared key through `Auth__Jwt__SymmetricKey` (at least 32 bytes, with `Auth__Jwt__Issuer`).
+Callers send `Authorization: Bearer <JWT>`. Tokens are checked for signature, audience and lifetime. Use your identity provider through `Auth__Jwt__Authority`, or for a small deployment a shared key through `Auth__Jwt__SymmetricKey` (at least 32 bytes, with `Auth__Jwt__Issuer`). `Auth__Jwt__Audience` is always required, so a token issued for another service is not accepted. `Auth__Jwt__RequireHttpsMetadata` (default `true`) makes the registry insist on an HTTPS authority; set it to `false` only for a development identity provider.
 
 | Scope | Allows |
 | --- | --- |

@@ -62,7 +62,7 @@ retention longer than the longest delay a duplicate can have (publisher retry wi
 | | .NET | Python | TypeScript | Go |
 | --- | --- | --- | --- | --- |
 | In memory (development, tests; one process only) | `UseInbox<InMemoryInboxStore>()` | `InMemoryInboxStore()` | `new InMemoryInboxStore()` | `NewInMemoryInboxStore()` |
-| PostgreSQL (durable) | `UseInboxPostgres(connectionString)` in `PolyTransit.Inbox.Postgres` | `PostgresInboxStore(dsn)`, `pip install polytransit[postgres]` | `new PostgresInboxStore(url)`, `npm install pg` | `NewPostgresInboxStore(db, true)` on a `*sql.DB` you open with pgx or lib/pq |
+| PostgreSQL (durable) | `UseInboxPostgres(connectionString)` in `PolyTransit.Inbox.Postgres` | `PostgresInboxStore(dsn)`, `pip install --pre polytransit[postgres]` | `new PostgresInboxStore(url)`, `npm install pg` | `NewPostgresInboxStore(db, true)` on a `*sql.DB` you open with pgx or lib/pq |
 
 ```csharp
 services.AddMessaging(config, o => { o.AddConsumer<OrderSubmitted, Handler>(); o.UseInboxPostgres(cs, i => i.Retention = TimeSpan.FromDays(14)); });

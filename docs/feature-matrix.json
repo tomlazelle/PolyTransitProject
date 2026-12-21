@@ -166,7 +166,7 @@
       "tests": [
         "dotnet/tests/PolyTransit.IntegrationTests/FailedMessageAdminTests.cs"
       ],
-      "note": "RabbitMQ failed-message inspection/replay; cloud replay remains an operator recipe."
+      "note": "RabbitMQ failed-message inspection/replay (the polytransit-admin command and FailedMessageAdmin); the cloud admins are the separate net-cloud-admin evidence."
     },
     "dotnet-generation": {
       "sources": [
