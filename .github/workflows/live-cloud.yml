@@ -775,17 +775,19 @@ jobs:
         if: steps.gate.outputs.configured == 'true'
         run: |
           dotnet build dotnet/src/PolyTransit.ContractRegistry.Api -c Release && dotnet build dotnet/src/PolyTransit.SchedulingGateway -c Release   # once, so the two processes do not build the shared projects at the same time
+          wait_for() {   # the gateway reads its contracts from the registry once at start and exits if it is not there yet: start it only when the registry answers
+            for _ in $(seq 1 120); do curl -s -o /dev/null "$1" && return 0; sleep 2; done
+            echo "::error::$1 did not come up"; tail -40 "$RUNNER_TEMP/registry.log" "$RUNNER_TEMP/gateway.log"; exit 1
+          }
           ASPNETCORE_ENVIRONMENT=Development Auth__Mode=Disabled ASPNETCORE_URLS=http://localhost:5050 Registry__Storage__Provider=sqlite Registry__Storage__ConnectionString="Data Source=$RUNNER_TEMP/contracts.db" \
             Seeding__Directory="$PWD/contracts" nohup dotnet run --no-build --project dotnet/src/PolyTransit.ContractRegistry.Api -c Release > "$RUNNER_TEMP/registry.log" 2>&1 &
+          wait_for http://localhost:5050/health
           Gateway__Backend=postgres Gateway__Transport=azureservicebus Gateway__ConnectionString="Host=localhost;Username=polytransit;Password=polytransit;Database=polytransit" \
             Gateway__Contracts__0=orders.order-cancelled:1.0 Gateway__Dispatch=true Auth__Mode=Disabled ASPNETCORE_ENVIRONMENT=Development ASPNETCORE_URLS=http://localhost:5052 \
             Messaging__ApplicationName=scheduling-gateway Messaging__ContractRegistry__BaseUrl=http://localhost:5050 \
             Messaging__AzureServiceBus__ConnectionString="$POLYTRANSIT_ASB_CONNECTION_STRING" Messaging__AzureServiceBus__ProvisioningMode=CreateIfMissing \
             nohup dotnet run --no-build --project dotnet/src/PolyTransit.SchedulingGateway -c Release > "$RUNNER_TEMP/gateway.log" 2>&1 &
-          for url in http://localhost:5050/health http://localhost:5052/; do
-            for _ in $(seq 1 120); do curl -s -o /dev/null "$url" && break; sleep 2; done
-            curl -s -o /dev/null "$url" || { echo "::error::$url did not come up"; tail -40 "$RUNNER_TEMP/registry.log" "$RUNNER_TEMP/gateway.log"; exit 1; }
-          done
+          wait_for http://localhost:5052/
       - name: Live scheduling gateway tests (Azure Service Bus)
         id: test
         if: steps.gate.outputs.configured == 'true'
@@ -917,18 +919,20 @@ jobs:
         if: steps.gate.outputs.configured == 'true'
         run: |
           dotnet build dotnet/src/PolyTransit.ContractRegistry.Api -c Release && dotnet build dotnet/src/PolyTransit.SchedulingGateway -c Release   # once, so the two processes do not build the shared projects at the same time
+          wait_for() {   # the gateway reads its contracts from the registry once at start and exits if it is not there yet: start it only when the registry answers
+            for _ in $(seq 1 120); do curl -s -o /dev/null "$1" && return 0; sleep 2; done
+            echo "::error::$1 did not come up"; tail -40 "$RUNNER_TEMP/registry.log" "$RUNNER_TEMP/gateway.log"; exit 1
+          }
           aws sns create-topic --name ptsmoke-orders_porder-cancelled
           ASPNETCORE_ENVIRONMENT=Development Auth__Mode=Disabled ASPNETCORE_URLS=http://localhost:5050 Registry__Storage__Provider=sqlite Registry__Storage__ConnectionString="Data Source=$RUNNER_TEMP/contracts.db" \
             Seeding__Directory="$PWD/contracts" nohup dotnet run --no-build --project dotnet/src/PolyTransit.ContractRegistry.Api -c Release > "$RUNNER_TEMP/registry.log" 2>&1 &
+          wait_for http://localhost:5050/health
           Gateway__Backend=postgres Gateway__Transport=awssnssqs Gateway__ConnectionString="Host=localhost;Username=polytransit;Password=polytransit;Database=polytransit" \
             Gateway__Contracts__0=orders.order-cancelled:1.0 Gateway__Dispatch=true Auth__Mode=Disabled ASPNETCORE_ENVIRONMENT=Development ASPNETCORE_URLS=http://localhost:5052 \
             Messaging__ApplicationName=scheduling-gateway Messaging__ContractRegistry__BaseUrl=http://localhost:5050 \
             Messaging__AwsSnsSqs__Region="$AWS_REGION" Messaging__AwsSnsSqs__NamePrefix=ptsmoke- Messaging__AwsSnsSqs__ProvisioningMode=VerifyExisting \
             nohup dotnet run --no-build --project dotnet/src/PolyTransit.SchedulingGateway -c Release > "$RUNNER_TEMP/gateway.log" 2>&1 &
-          for url in http://localhost:5050/health http://localhost:5052/; do
-            for _ in $(seq 1 120); do curl -s -o /dev/null "$url" && break; sleep 2; done
-            curl -s -o /dev/null "$url" || { echo "::error::$url did not come up"; tail -40 "$RUNNER_TEMP/registry.log" "$RUNNER_TEMP/gateway.log"; exit 1; }
-          done
+          wait_for http://localhost:5052/
       - name: Live scheduling gateway tests (AWS SNS/SQS)
         id: test
         if: steps.gate.outputs.configured == 'true'

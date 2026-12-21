@@ -209,7 +209,8 @@ func TestRealAWSSNSDeliversAnUndeliverableMessageToTheSubscriptionDeadLetterQueu
 	if rec.FailureStage == nil || *rec.FailureStage != polytransit.StagePublishToSubscription || rec.MessageID == nil || *rec.MessageID != mid || rec.NativeAddress != sdl || rec.NativeReason != nil || rec.NativeDescription != nil {
 		t.Fatalf("record %+v", rec)
 	}
-	if c, err := a.CountSubscriptionFailures(ctx, contract, app); err != nil || c.Count != 1 {
-		t.Fatalf("count %+v %v", c, err)
-	}
+	until(t, "the approximate count to show the message", 120*time.Second, func() bool { // SQS counts lag behind what a receive finds
+		c, err := a.CountSubscriptionFailures(ctx, contract, app)
+		return err == nil && c.Count == 1
+	})
 }
