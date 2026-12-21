@@ -16,15 +16,15 @@ Source and test links show implementation and coverage, **not execution results*
 
 | Feature | RabbitMQ | Azure Service Bus | AWS SNS/SQS Standard |
 | --- | --- | --- | --- |
-| pubsub | native ([net-rabbitmq](#evidence-net-rabbitmq)) | native ([net-azure-service-bus](#evidence-net-azure-service-bus)) · **live 2026-12-16** | native ([net-aws-sns-sqs](#evidence-net-aws-sns-sqs)) · **live 2026-12-16** |
-| commands | native ([net-rabbitmq](#evidence-net-rabbitmq)) | native ([net-azure-service-bus](#evidence-net-azure-service-bus)) · **live 2026-12-16** | native ([net-aws-sns-sqs](#evidence-net-aws-sns-sqs)) · **live 2026-12-16** |
+| pubsub | native ([net-rabbitmq](#evidence-net-rabbitmq)) | native ([net-azure-service-bus](#evidence-net-azure-service-bus)) · **live 2026-12-20** | native ([net-aws-sns-sqs](#evidence-net-aws-sns-sqs)) · **live 2026-12-20** |
+| commands | native ([net-rabbitmq](#evidence-net-rabbitmq)) | native ([net-azure-service-bus](#evidence-net-azure-service-bus)) · **live 2026-12-20** | native ([net-aws-sns-sqs](#evidence-net-aws-sns-sqs)) · **live 2026-12-20** |
 | replies | native ([net-replies](#evidence-net-replies)) | native ([net-azure-replies](#evidence-net-azure-replies)) | native ([net-aws-replies](#evidence-net-aws-replies)) |
 | validation | native ([net-validation](#evidence-net-validation)) | native ([net-validation](#evidence-net-validation)) | native ([net-validation](#evidence-net-validation)) |
-| inbox | native ([net-inbox](#evidence-net-inbox)) | native ([net-inbox](#evidence-net-inbox)) · **live 2026-12-16** | native ([net-inbox](#evidence-net-inbox)) · **live 2026-12-16** |
-| outbox | native ([net-outbox](#evidence-net-outbox)) | native ([net-outbox](#evidence-net-outbox)) · **live 2026-12-16** | native ([net-outbox](#evidence-net-outbox)) · **live 2026-12-16** |
+| inbox | native ([net-inbox](#evidence-net-inbox)) | native ([net-inbox](#evidence-net-inbox)) · **live 2026-12-20** | native ([net-inbox](#evidence-net-inbox)) · **live 2026-12-20** |
+| outbox | native ([net-outbox](#evidence-net-outbox)) | native ([net-outbox](#evidence-net-outbox)) · **live 2026-12-20** | native ([net-outbox](#evidence-net-outbox)) · **live 2026-12-20** |
 | scheduling | native ([net-scheduling](#evidence-net-scheduling)) | native ([net-scheduling](#evidence-net-scheduling)) | native ([net-scheduling](#evidence-net-scheduling)) |
 | refresh | native ([net-refresh](#evidence-net-refresh)) | native ([net-refresh](#evidence-net-refresh)) | native ([net-refresh](#evidence-net-refresh)) |
-| notifications | native ([net-notifications](#evidence-net-notifications)) | native ([net-azure-notifications](#evidence-net-azure-notifications)) | native ([net-aws-notifications](#evidence-net-aws-notifications)) |
+| notifications | native ([net-notifications](#evidence-net-notifications)) | native ([net-azure-notifications](#evidence-net-azure-notifications)) · **live 2026-12-20** | native ([net-aws-notifications](#evidence-net-aws-notifications)) · **live 2026-12-20** |
 | admin | native ([net-admin](#evidence-net-admin)) | native ([net-cloud-admin](#evidence-net-cloud-admin)) | native ([net-cloud-admin](#evidence-net-cloud-admin)) |
 | generation | shared-tooling ([dotnet-generation](#evidence-dotnet-generation)) | shared-tooling ([dotnet-generation](#evidence-dotnet-generation)) | shared-tooling ([dotnet-generation](#evidence-dotnet-generation)) |
 
@@ -36,26 +36,30 @@ Real-cloud evidence: rabbitmq: **not-applicable**; azure-service-bus: **passed**
 
 - azure-service-bus: [2026-12-16](https://github.com/tomlazelle/PolyTransitProject/actions/runs/49928091889), commit `8a8777742b02113b1e1f23b5ebf11155f13fa88c`, exercised: outbox; cleanup: swept.
 
+- azure-service-bus: [2026-12-20](https://github.com/tomlazelle/PolyTransitProject/actions/runs/50692734452), commit `2624cdaa58afcef830ad7231ba78ed2de6b9fc24`, exercised: pubsub, commands, inbox, outbox, notifications; cleanup: swept.
+
 - aws-sns-sqs: [2026-12-16](https://github.com/tomlazelle/PolyTransitProject/actions/runs/49904207601), commit `ce6558393ed2e0b714ca13b1e81528378b4870a8`, exercised: pubsub, commands, outbox; cleanup: swept.
 
 - aws-sns-sqs: [2026-12-16](https://github.com/tomlazelle/PolyTransitProject/actions/runs/49916154018), commit `ede557e7606dfe60905393f392f1a4401fc89da5`, exercised: pubsub, commands, inbox, outbox; cleanup: swept.
 
 - aws-sns-sqs: [2026-12-16](https://github.com/tomlazelle/PolyTransitProject/actions/runs/49928091889), commit `8a8777742b02113b1e1f23b5ebf11155f13fa88c`, exercised: outbox; cleanup: swept.
 
+- aws-sns-sqs: [2026-12-20](https://github.com/tomlazelle/PolyTransitProject/actions/runs/50692734452), commit `2624cdaa58afcef830ad7231ba78ed2de6b9fc24`, exercised: pubsub, commands, inbox, outbox, notifications; cleanup: swept.
+
 ## python
 
 | Feature | RabbitMQ | Azure Service Bus | AWS SNS/SQS Standard |
 | --- | --- | --- | --- |
-| pubsub | native ([python-pubsub](#evidence-python-pubsub)) | native ([python-azure-events](#evidence-python-azure-events)) · **live 2026-12-16** | native ([python-aws-events](#evidence-python-aws-events)) · **live 2026-12-16** |
-| commands | native ([python-commands](#evidence-python-commands)) | native ([python-azure-events](#evidence-python-azure-events)) · **live 2026-12-16** | native ([python-aws-events](#evidence-python-aws-events)) · **live 2026-12-16** |
+| pubsub | native ([python-pubsub](#evidence-python-pubsub)) | native ([python-azure-events](#evidence-python-azure-events)) · **live 2026-12-20** | native ([python-aws-events](#evidence-python-aws-events)) · **live 2026-12-20** |
+| commands | native ([python-commands](#evidence-python-commands)) | native ([python-azure-events](#evidence-python-azure-events)) · **live 2026-12-20** | native ([python-aws-events](#evidence-python-aws-events)) · **live 2026-12-20** |
 | replies | native ([python-replies](#evidence-python-replies)) | native ([python-azure-replies](#evidence-python-azure-replies)) | native ([python-aws-replies](#evidence-python-aws-replies)) |
 | validation | native ([python-validation](#evidence-python-validation)) | native ([python-azure-events](#evidence-python-azure-events)) | native ([python-aws-events](#evidence-python-aws-events)) |
-| inbox | native ([python-inbox](#evidence-python-inbox)) | native ([python-azure-events](#evidence-python-azure-events)) · **live 2026-12-16** | native ([python-aws-events](#evidence-python-aws-events)) · **live 2026-12-16** |
-| outbox | native ([python-outbox](#evidence-python-outbox)) | native ([python-azure-events](#evidence-python-azure-events), [python-outbox](#evidence-python-outbox)) · **live 2026-12-16** | native ([python-aws-events](#evidence-python-aws-events), [python-outbox](#evidence-python-outbox)) · **live 2026-12-16** |
+| inbox | native ([python-inbox](#evidence-python-inbox)) | native ([python-azure-events](#evidence-python-azure-events)) · **live 2026-12-20** | native ([python-aws-events](#evidence-python-aws-events)) · **live 2026-12-20** |
+| outbox | native ([python-outbox](#evidence-python-outbox)) | native ([python-azure-events](#evidence-python-azure-events), [python-outbox](#evidence-python-outbox)) · **live 2026-12-20** | native ([python-aws-events](#evidence-python-aws-events), [python-outbox](#evidence-python-outbox)) · **live 2026-12-20** |
 | scheduling | gateway ([python-scheduling](#evidence-python-scheduling)) | gateway ([python-scheduling](#evidence-python-scheduling), [gateway-azure-scheduling](#evidence-gateway-azure-scheduling)) | gateway ([python-scheduling](#evidence-python-scheduling), [gateway-aws-scheduling](#evidence-gateway-aws-scheduling)) |
 | refresh | native ([python-refresh](#evidence-python-refresh)) | native ([python-refresh](#evidence-python-refresh)) | native ([python-refresh](#evidence-python-refresh)) |
-| notifications | native ([python-notifications](#evidence-python-notifications)) | native ([python-azure-notifications](#evidence-python-azure-notifications)) | native ([python-aws-notifications](#evidence-python-aws-notifications)) |
-| admin | native ([python-admin](#evidence-python-admin)) | native ([python-cloud-admin](#evidence-python-cloud-admin)) | native ([python-cloud-admin](#evidence-python-cloud-admin)) |
+| notifications | native ([python-notifications](#evidence-python-notifications)) | native ([python-azure-notifications](#evidence-python-azure-notifications)) · **live 2026-12-20** | native ([python-aws-notifications](#evidence-python-aws-notifications)) · **live 2026-12-20** |
+| admin | native ([python-admin](#evidence-python-admin)) | native ([python-cloud-admin](#evidence-python-cloud-admin)) · **live 2026-12-20** | native ([python-cloud-admin](#evidence-python-cloud-admin)) · **live 2026-12-20** |
 | generation | shared-tooling ([python-generation](#evidence-python-generation)) | shared-tooling ([python-generation](#evidence-python-generation)) | shared-tooling ([python-generation](#evidence-python-generation)) |
 
 Real-cloud evidence: rabbitmq: **not-applicable**; azure-service-bus: **passed**; aws-sns-sqs: **passed**.
@@ -66,25 +70,29 @@ Real-cloud evidence: rabbitmq: **not-applicable**; azure-service-bus: **passed**
 
 - azure-service-bus: [2026-12-16](https://github.com/tomlazelle/PolyTransitProject/actions/runs/49928091889), commit `8a8777742b02113b1e1f23b5ebf11155f13fa88c`, exercised: outbox; cleanup: swept.
 
+- azure-service-bus: [2026-12-20](https://github.com/tomlazelle/PolyTransitProject/actions/runs/50692734452), commit `2624cdaa58afcef830ad7231ba78ed2de6b9fc24`, exercised: pubsub, commands, inbox, outbox, notifications, admin; cleanup: swept.
+
 - aws-sns-sqs: [2026-12-16](https://github.com/tomlazelle/PolyTransitProject/actions/runs/49904207601), commit `ce6558393ed2e0b714ca13b1e81528378b4870a8`, exercised: pubsub, commands; cleanup: swept.
 
 - aws-sns-sqs: [2026-12-16](https://github.com/tomlazelle/PolyTransitProject/actions/runs/49916154018), commit `ede557e7606dfe60905393f392f1a4401fc89da5`, exercised: pubsub, commands, inbox, outbox; cleanup: swept.
 
 - aws-sns-sqs: [2026-12-16](https://github.com/tomlazelle/PolyTransitProject/actions/runs/49928091889), commit `8a8777742b02113b1e1f23b5ebf11155f13fa88c`, exercised: outbox; cleanup: swept.
 
+- aws-sns-sqs: [2026-12-20](https://github.com/tomlazelle/PolyTransitProject/actions/runs/50692734452), commit `2624cdaa58afcef830ad7231ba78ed2de6b9fc24`, exercised: pubsub, commands, inbox, outbox, notifications, admin; cleanup: swept.
+
 ## typescript
 
 | Feature | RabbitMQ | Azure Service Bus | AWS SNS/SQS Standard |
 | --- | --- | --- | --- |
-| pubsub | native ([typescript-pubsub](#evidence-typescript-pubsub)) | native ([typescript-azure-servicebus](#evidence-typescript-azure-servicebus)) · **live 2026-12-16** | native ([typescript-aws-events](#evidence-typescript-aws-events)) · **live 2026-12-16** |
-| commands | native ([typescript-commands](#evidence-typescript-commands)) | native ([typescript-azure-servicebus](#evidence-typescript-azure-servicebus)) · **live 2026-12-16** | native ([typescript-aws-events](#evidence-typescript-aws-events)) · **live 2026-12-16** |
+| pubsub | native ([typescript-pubsub](#evidence-typescript-pubsub)) | native ([typescript-azure-servicebus](#evidence-typescript-azure-servicebus)) · **live 2026-12-20** | native ([typescript-aws-events](#evidence-typescript-aws-events)) · **live 2026-12-20** |
+| commands | native ([typescript-commands](#evidence-typescript-commands)) | native ([typescript-azure-servicebus](#evidence-typescript-azure-servicebus)) · **live 2026-12-20** | native ([typescript-aws-events](#evidence-typescript-aws-events)) · **live 2026-12-20** |
 | replies | native ([typescript-replies](#evidence-typescript-replies)) | native ([typescript-azure-replies](#evidence-typescript-azure-replies)) | native ([typescript-aws-replies](#evidence-typescript-aws-replies)) |
 | validation | native ([typescript-validation](#evidence-typescript-validation)) | native ([typescript-azure-servicebus](#evidence-typescript-azure-servicebus)) | native ([typescript-aws-events](#evidence-typescript-aws-events)) |
-| inbox | native ([typescript-inbox](#evidence-typescript-inbox)) | native ([typescript-azure-servicebus](#evidence-typescript-azure-servicebus)) · **live 2026-12-16** | native ([typescript-aws-events](#evidence-typescript-aws-events)) · **live 2026-12-16** |
-| outbox | native ([typescript-outbox](#evidence-typescript-outbox)) | native ([typescript-azure-servicebus](#evidence-typescript-azure-servicebus), [typescript-outbox](#evidence-typescript-outbox)) · **live 2026-12-16** | native ([typescript-aws-events](#evidence-typescript-aws-events), [typescript-outbox](#evidence-typescript-outbox)) · **live 2026-12-16** |
+| inbox | native ([typescript-inbox](#evidence-typescript-inbox)) | native ([typescript-azure-servicebus](#evidence-typescript-azure-servicebus)) · **live 2026-12-20** | native ([typescript-aws-events](#evidence-typescript-aws-events)) · **live 2026-12-20** |
+| outbox | native ([typescript-outbox](#evidence-typescript-outbox)) | native ([typescript-azure-servicebus](#evidence-typescript-azure-servicebus), [typescript-outbox](#evidence-typescript-outbox)) · **live 2026-12-20** | native ([typescript-aws-events](#evidence-typescript-aws-events), [typescript-outbox](#evidence-typescript-outbox)) · **live 2026-12-20** |
 | scheduling | gateway ([typescript-scheduling](#evidence-typescript-scheduling)) | gateway ([typescript-scheduling](#evidence-typescript-scheduling), [gateway-azure-scheduling](#evidence-gateway-azure-scheduling)) | gateway ([typescript-scheduling](#evidence-typescript-scheduling), [gateway-aws-scheduling](#evidence-gateway-aws-scheduling)) |
 | refresh | native ([typescript-refresh](#evidence-typescript-refresh)) | native ([typescript-refresh](#evidence-typescript-refresh)) | native ([typescript-refresh](#evidence-typescript-refresh)) |
-| notifications | native ([typescript-notifications](#evidence-typescript-notifications)) | native ([typescript-azure-notifications](#evidence-typescript-azure-notifications)) | native ([typescript-aws-notifications](#evidence-typescript-aws-notifications)) |
+| notifications | native ([typescript-notifications](#evidence-typescript-notifications)) | native ([typescript-azure-notifications](#evidence-typescript-azure-notifications)) · **live 2026-12-20** | native ([typescript-aws-notifications](#evidence-typescript-aws-notifications)) · **live 2026-12-20** |
 | admin | native ([typescript-admin](#evidence-typescript-admin)) | native ([typescript-cloud-admin](#evidence-typescript-cloud-admin)) | native ([typescript-cloud-admin](#evidence-typescript-cloud-admin)) |
 | generation | shared-tooling ([typescript-generation](#evidence-typescript-generation)) | shared-tooling ([typescript-generation](#evidence-typescript-generation)) | shared-tooling ([typescript-generation](#evidence-typescript-generation)) |
 
@@ -96,25 +104,29 @@ Real-cloud evidence: rabbitmq: **not-applicable**; azure-service-bus: **passed**
 
 - azure-service-bus: [2026-12-16](https://github.com/tomlazelle/PolyTransitProject/actions/runs/49928091889), commit `8a8777742b02113b1e1f23b5ebf11155f13fa88c`, exercised: outbox; cleanup: swept.
 
+- azure-service-bus: [2026-12-20](https://github.com/tomlazelle/PolyTransitProject/actions/runs/50692734452), commit `2624cdaa58afcef830ad7231ba78ed2de6b9fc24`, exercised: pubsub, commands, inbox, outbox, notifications; cleanup: swept.
+
 - aws-sns-sqs: [2026-12-16](https://github.com/tomlazelle/PolyTransitProject/actions/runs/49904207601), commit `ce6558393ed2e0b714ca13b1e81528378b4870a8`, exercised: pubsub, commands; cleanup: swept.
 
 - aws-sns-sqs: [2026-12-16](https://github.com/tomlazelle/PolyTransitProject/actions/runs/49916154018), commit `ede557e7606dfe60905393f392f1a4401fc89da5`, exercised: pubsub, commands, inbox, outbox; cleanup: swept.
 
 - aws-sns-sqs: [2026-12-16](https://github.com/tomlazelle/PolyTransitProject/actions/runs/49928091889), commit `8a8777742b02113b1e1f23b5ebf11155f13fa88c`, exercised: outbox; cleanup: swept.
 
+- aws-sns-sqs: [2026-12-20](https://github.com/tomlazelle/PolyTransitProject/actions/runs/50692734452), commit `2624cdaa58afcef830ad7231ba78ed2de6b9fc24`, exercised: pubsub, commands, inbox, outbox, notifications; cleanup: swept.
+
 ## go
 
 | Feature | RabbitMQ | Azure Service Bus | AWS SNS/SQS Standard |
 | --- | --- | --- | --- |
-| pubsub | native ([go-pubsub](#evidence-go-pubsub)) | native ([go-azure-events](#evidence-go-azure-events)) · **live 2026-12-16** | native ([go-aws-events](#evidence-go-aws-events)) · **live 2026-12-16** |
-| commands | native ([go-commands](#evidence-go-commands)) | native ([go-azure-events](#evidence-go-azure-events)) · **live 2026-12-16** | native ([go-aws-events](#evidence-go-aws-events)) · **live 2026-12-16** |
+| pubsub | native ([go-pubsub](#evidence-go-pubsub)) | native ([go-azure-events](#evidence-go-azure-events)) · **live 2026-12-20** | native ([go-aws-events](#evidence-go-aws-events)) · **live 2026-12-20** |
+| commands | native ([go-commands](#evidence-go-commands)) | native ([go-azure-events](#evidence-go-azure-events)) · **live 2026-12-20** | native ([go-aws-events](#evidence-go-aws-events)) · **live 2026-12-20** |
 | replies | native ([go-replies](#evidence-go-replies)) | native ([go-azure-replies](#evidence-go-azure-replies)) | native ([go-aws-replies](#evidence-go-aws-replies)) |
 | validation | native ([go-validation](#evidence-go-validation)) | native ([go-azure-validation](#evidence-go-azure-validation)) | native ([go-aws-validation](#evidence-go-aws-validation)) |
-| inbox | native ([go-inbox](#evidence-go-inbox)) | native ([go-azure-events](#evidence-go-azure-events)) · **live 2026-12-16** | native ([go-aws-events](#evidence-go-aws-events)) · **live 2026-12-16** |
-| outbox | native ([go-outbox](#evidence-go-outbox)) | native ([go-azure-events](#evidence-go-azure-events), [go-outbox](#evidence-go-outbox)) · **live 2026-12-16** | native ([go-aws-events](#evidence-go-aws-events), [go-outbox](#evidence-go-outbox)) · **live 2026-12-16** |
+| inbox | native ([go-inbox](#evidence-go-inbox)) | native ([go-azure-events](#evidence-go-azure-events)) · **live 2026-12-20** | native ([go-aws-events](#evidence-go-aws-events)) · **live 2026-12-20** |
+| outbox | native ([go-outbox](#evidence-go-outbox)) | native ([go-azure-events](#evidence-go-azure-events), [go-outbox](#evidence-go-outbox)) · **live 2026-12-20** | native ([go-aws-events](#evidence-go-aws-events), [go-outbox](#evidence-go-outbox)) · **live 2026-12-20** |
 | scheduling | gateway ([go-scheduling](#evidence-go-scheduling)) | gateway ([go-scheduling](#evidence-go-scheduling), [gateway-azure-scheduling](#evidence-gateway-azure-scheduling)) | gateway ([go-scheduling](#evidence-go-scheduling), [gateway-aws-scheduling](#evidence-gateway-aws-scheduling)) |
 | refresh | native ([go-refresh](#evidence-go-refresh)) | native ([go-refresh](#evidence-go-refresh)) | native ([go-refresh](#evidence-go-refresh)) |
-| notifications | native ([go-notifications](#evidence-go-notifications)) | native ([go-azure-notifications](#evidence-go-azure-notifications)) | native ([go-aws-notifications](#evidence-go-aws-notifications)) |
+| notifications | native ([go-notifications](#evidence-go-notifications)) | native ([go-azure-notifications](#evidence-go-azure-notifications)) · **live 2026-12-20** | native ([go-aws-notifications](#evidence-go-aws-notifications)) · **live 2026-12-20** |
 | admin | native ([go-admin](#evidence-go-admin)) | native ([go-cloud-admin](#evidence-go-cloud-admin)) | native ([go-cloud-admin](#evidence-go-cloud-admin)) |
 | generation | shared-tooling ([go-generation](#evidence-go-generation)) | shared-tooling ([go-generation](#evidence-go-generation)) | shared-tooling ([go-generation](#evidence-go-generation)) |
 
@@ -126,11 +138,15 @@ Real-cloud evidence: rabbitmq: **not-applicable**; azure-service-bus: **passed**
 
 - azure-service-bus: [2026-12-16](https://github.com/tomlazelle/PolyTransitProject/actions/runs/49928091889), commit `8a8777742b02113b1e1f23b5ebf11155f13fa88c`, exercised: outbox; cleanup: swept.
 
+- azure-service-bus: [2026-12-20](https://github.com/tomlazelle/PolyTransitProject/actions/runs/50692734452), commit `2624cdaa58afcef830ad7231ba78ed2de6b9fc24`, exercised: pubsub, commands, inbox, outbox, notifications; cleanup: swept.
+
 - aws-sns-sqs: [2026-12-16](https://github.com/tomlazelle/PolyTransitProject/actions/runs/49904207601), commit `ce6558393ed2e0b714ca13b1e81528378b4870a8`, exercised: pubsub, commands; cleanup: swept.
 
 - aws-sns-sqs: [2026-12-16](https://github.com/tomlazelle/PolyTransitProject/actions/runs/49916154018), commit `ede557e7606dfe60905393f392f1a4401fc89da5`, exercised: pubsub, commands, inbox, outbox; cleanup: swept.
 
 - aws-sns-sqs: [2026-12-16](https://github.com/tomlazelle/PolyTransitProject/actions/runs/49928091889), commit `8a8777742b02113b1e1f23b5ebf11155f13fa88c`, exercised: outbox; cleanup: swept.
+
+- aws-sns-sqs: [2026-12-20](https://github.com/tomlazelle/PolyTransitProject/actions/runs/50692734452), commit `2624cdaa58afcef830ad7231ba78ed2de6b9fc24`, exercised: pubsub, commands, inbox, outbox, notifications; cleanup: swept.
 
 ## Evidence and limitations
 

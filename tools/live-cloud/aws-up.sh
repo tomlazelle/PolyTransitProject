@@ -41,7 +41,7 @@ else
 fi
 policy="$(cat <<JSON
 {"Version":"2012-10-17","Statement":[
- {"Effect":"Allow","Action":["sqs:CreateQueue","sqs:DeleteQueue","sqs:GetQueueUrl","sqs:GetQueueAttributes","sqs:SetQueueAttributes","sqs:SendMessage","sqs:ReceiveMessage","sqs:DeleteMessage","sqs:ChangeMessageVisibility","sqs:ListQueues"],"Resource":"arn:aws:sqs:$region:$account:ptsmoke-*"},
+ {"Effect":"Allow","Action":["sqs:CreateQueue","sqs:TagQueue","sqs:DeleteQueue","sqs:GetQueueUrl","sqs:GetQueueAttributes","sqs:SetQueueAttributes","sqs:SendMessage","sqs:ReceiveMessage","sqs:DeleteMessage","sqs:ChangeMessageVisibility","sqs:ListQueues"],"Resource":"arn:aws:sqs:$region:$account:ptsmoke-*"},
  {"Effect":"Allow","Action":["sns:CreateTopic","sns:DeleteTopic","sns:GetTopicAttributes","sns:Subscribe","sns:Unsubscribe","sns:ListSubscriptionsByTopic","sns:Publish"],"Resource":"arn:aws:sns:$region:$account:ptsmoke-*"},
  {"Effect":"Allow","Action":["sns:ListTopics","sqs:ListQueues"],"Resource":"*"}]}
 JSON
