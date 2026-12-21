@@ -5,7 +5,7 @@ settlement behaviour as the .NET adapter ([AWS SNS/SQS (.NET)](aws-sns-sqs.md), 
 Python services) exchange real SNS/SQS messages. **FIFO and native scheduling are not supported** here and fail explicitly
 (`UnsupportedTransportCapabilityError`); the transport's settlement, failure and recovery behaviour and the Python outbox through it are described under [Reliability](#reliability-how-settlement-maps-to-sqs).
 
-The adapter is separately optional: `pip install "polytransit[aws]"` (adds `aioboto3`). `import polytransit` never loads the AWS SDK, so a RabbitMQ-only application is unaffected;
+The adapter is separately optional: `pip install --pre "polytransit[aws]"` (adds `aioboto3`). `import polytransit` never loads the AWS SDK, so a RabbitMQ-only application is unaffected;
 `import polytransit.aws_sns_sqs` without the extra raises an `ImportError` that names it.
 
 ```python

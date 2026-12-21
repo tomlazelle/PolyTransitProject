@@ -41,7 +41,7 @@ raising is retried after a delay (`retry_initial_delay`, `retry_max_delay`, `ret
 Publishing is at-least-once: a returned `publish()` means the broker confirmed it. Failures are typed (`TransportUnavailableError` = not sent, `PublishRejectedError`, `UnroutableMessageError` with `fail_on_unroutable=True`, `PublishOutcomeUnknownError` = sent but unconfirmed, retrying may duplicate). See [`docs/delivery-semantics.md`](../docs/delivery-semantics.md).
 
 Inside a handler, `publish()` fills `correlation_id` / `causation_id` from the message being handled (override them explicitly if you like), and
-`current_message()` returns it. With `opentelemetry-api` installed (`pip install polytransit[otel]`) publish, receive and handler spans are
+`current_message()` returns it. With `opentelemetry-api` installed (`pip install --pre "polytransit[otel]"`) publish, receive and handler spans are
 emitted and the W3C `traceparent` header continues the trace across services and SDKs; without it nothing changes. `tracing=False` turns spans
 and trace headers off. See [Observability (wiki)](https://github.com/tomlazelle/PolyTransitProject/wiki/Observability).
 
@@ -60,28 +60,27 @@ Request/response: `m.requests("req:1.0", "resp:1.0")` then `await m.request("req
 
 | Transport | Install | Supports |
 | --- | --- | --- |
-| RabbitMQ (the default, in the core install) | `pip install polytransit` | Events, commands, request/reply, notifications, scheduling through the gateway, admin and replay |
-| Azure Service Bus | `pip install "polytransit[azure]"` | Events, commands and request/reply; notifications and scheduling raise `UnsupportedTransportCapabilityError` (schedule through the gateway, which can dispatch to Azure Service Bus) ([guide](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/azure-service-bus-python.md)) |
-| AWS SNS/SQS | `pip install "polytransit[aws]"` | Events, commands and request/response; notifications and scheduling are refused by the adapter (schedule through the gateway, which can dispatch to AWS SNS/SQS) ([guide](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/aws-sns-sqs-python.md)) |
+| RabbitMQ (the default, in the core install) | `pip install --pre polytransit` | Events, commands, request/reply, notifications, scheduling through the gateway, admin and replay |
+| Azure Service Bus | `pip install --pre "polytransit[azure]"` | Events, commands, request/reply, registry notifications and the failed-message admin; native scheduling raises `UnsupportedTransportCapabilityError` (schedule through the gateway, which can dispatch to Azure Service Bus) ([guide](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/azure-service-bus-python.md)) |
+| AWS SNS/SQS | `pip install --pre "polytransit[aws]"` | Events, commands, request/response, registry notifications and the failed-message admin; native scheduling and FIFO are refused by the adapter (schedule through the gateway, which can dispatch to AWS SNS/SQS) ([guide](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/aws-sns-sqs-python.md)) |
 
-Core installs pull no cloud SDK. The transactional outbox and the inbox use PostgreSQL: `pip install "polytransit[postgres]"`. Requires Python 3.11 or newer. The exact capability per transport is in the [feature matrix](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/feature-matrix.md).
+Core installs pull no cloud SDK. The transactional outbox and the inbox use PostgreSQL: `pip install --pre "polytransit[postgres]"`. Requires Python 3.11 or newer. The exact capability per transport is in the [feature matrix](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/feature-matrix.md).
 
 ## Transactional outbox (optional)
 
-`pip install polytransit[postgres]`. Enqueue messages in your own `asyncpg` transaction with `PostgresOutboxWriter` and publish them reliably with
+`pip install --pre "polytransit[postgres]"`. Enqueue messages in your own `asyncpg` transaction with `PostgresOutboxWriter` and publish them reliably with
 `OutboxDispatcher`: at-least-once, scoped, with leases, retries and poison handling. It uses the same table as the .NET outbox, separated by scope. See
 [`docs/outbox-python.md`](../docs/outbox-python.md).
 
-## Azure Service Bus (optional, events and commands)
+## Azure Service Bus (optional)
 
-`pip install "polytransit[azure]"`, then `Messaging(app, transport=AzureServiceBusTransport(app, AzureServiceBusOptions(...)))` from `polytransit.azure_servicebus`: events over Service Bus topics and
-subscriptions with the .NET adapter's entity names and wire format, `VERIFY_EXISTING` or `CREATE_IF_MISSING` provisioning, and the neutral publish outcomes. Commands (point-to-point queues) are supported; request/response and
-notifications are not and fail explicitly. See [`docs/azure-service-bus-python.md`](../docs/azure-service-bus-python.md).
+`pip install --pre "polytransit[azure]"`, then `Messaging(app, transport=AzureServiceBusTransport(app, AzureServiceBusOptions(...)))` from `polytransit.azure_servicebus`: events over Service Bus topics and
+subscriptions with the .NET adapter's entity names and wire format, `VERIFY_EXISTING` or `CREATE_IF_MISSING` provisioning, and the neutral publish outcomes. Commands (point-to-point queues), request/response, registry notifications (`notification_subscription`) and `polytransit.azure_servicebus_admin.AzureFailedMessageAdmin` (inspect, count, replay) are supported; native scheduling is not and fails explicitly. See [`docs/azure-service-bus-python.md`](../docs/azure-service-bus-python.md).
 
-## AWS SNS/SQS (optional, events and commands)
+## AWS SNS/SQS (optional)
 
-`pip install "polytransit[aws]"`, then `Messaging(app, transport=AwsSnsSqsTransport(app, AwsSnsSqsOptions(region=...)))` from `polytransit.aws_sns_sqs`: events over SNS topics fanned out to SQS queues with the .NET adapter's
-names and wire format, credentials from the usual AWS chain, `VERIFY_EXISTING` or `CREATE_IF_MISSING` provisioning, and the neutral publish outcomes. Commands (point-to-point SQS queues), reliability and the Python outbox are supported; request/response and notifications are not and fail
+`pip install --pre "polytransit[aws]"`, then `Messaging(app, transport=AwsSnsSqsTransport(app, AwsSnsSqsOptions(region=...)))` from `polytransit.aws_sns_sqs`: events over SNS topics fanned out to SQS queues with the .NET adapter's
+names and wire format, credentials from the usual AWS chain, `VERIFY_EXISTING` or `CREATE_IF_MISSING` provisioning, and the neutral publish outcomes. Commands (point-to-point SQS queues), request/response, registry notifications (`notification_queue`), `polytransit.aws_sns_sqs_admin.AwsFailedMessageAdmin` (inspect, count, replay), reliability and the Python outbox are supported; native scheduling and FIFO are not and fail
 explicitly. See [`docs/aws-sns-sqs-python.md`](../docs/aws-sns-sqs-python.md).
 
 Status: alpha. Python 3.11+.

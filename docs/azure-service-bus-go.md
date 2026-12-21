@@ -33,7 +33,7 @@ id, err := m.Publish(ctx, "billing.invoice-issued", map[string]string{"orderId":
 `polytransit.Messaging` is unchanged: contract loading and validation, the canonical envelope, correlation and trace headers, retry policy, the inbox and handler dispatch are the same as on RabbitMQ.
 Config fields that configure the RabbitMQ adapter (`Prefetch`, `QueueType`, `ConfirmTimeout`, ...) are refused with a custom transport; set Service Bus settings on `azureservicebus.Options`.
 
-The module's `go.mod` carries a `replace` directive to the checkout (`../`) while the adapter is developed in this repository; a release tags the adapter as `go/azureservicebus/v<version>`, the same version as the core, from a commit whose `go.mod` requires that published core and has no `replace` ([releasing](releasing.md#go-modules)). So from the first release, `go get github.com/tomlazelle/PolyTransitProject/go/azureservicebus@<version>` works; no release has been cut yet, so until then depend on the repository checkout the same way.
+The module's `go.mod` carries a `replace` directive to the checkout (`../`) while the adapter is developed in this repository; a release tags the adapter as `go/azureservicebus/v<version>`, the same version as the core, from a commit whose `go.mod` requires that published core and has no `replace` ([releasing](releasing.md#go-modules)). So `go get github.com/tomlazelle/PolyTransitProject/go/azureservicebus@v0.1.0-alpha.3` (or any later tag) works; depend on the repository checkout only to build the unreleased code.
 
 ## Mapping
 

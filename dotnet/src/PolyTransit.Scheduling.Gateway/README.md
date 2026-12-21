@@ -46,4 +46,4 @@ Host start-up reads `GET /v1/capabilities` and stops on an unsupported API versi
 
 ## Status
 
-Pre-release (0.1 alpha). Tested against the in-process gateway on RabbitMQ; not yet verified against a real cloud account.
+Pre-release (0.1 alpha). This client is tested against the in-process gateway on RabbitMQ and against gateways dispatching to the Service Bus emulator and LocalStack. The gateway itself has also been run against a real Azure Service Bus namespace and a real AWS account (`docs/live-cloud.md`, #403), but with the Python scheduling client, not this one.

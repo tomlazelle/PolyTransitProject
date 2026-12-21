@@ -18,8 +18,8 @@ Request/response is native in all four SDKs on RabbitMQ, on Azure Service Bus (a
 - **Typed answers:** a request is a command whose handler returns a value, validated against a second contract on both sides.
 - **Reject on purpose:** a handler can fail a request with your own code and message, without retries.
 - **Defined outcomes:** timeout, endpoint not found, cancelled, handler-failed and invalid responses each have their own result.
-- **Default timeout of 30 s:** it can be set above zero up to one hour and also limits the request's life on the broker.
-- **Gap:** native on RabbitMQ in all four SDKs, but unsupported on Azure Service Bus and AWS SNS/SQS.
+- **Timeout:** 30 s by default in .NET, Python and TypeScript, and an explicit argument in Go; always above zero and at most one hour, and it also limits the request's life on the broker.
+- **Support:** native on RabbitMQ, Azure Service Bus and AWS SNS/SQS in all four SDKs.
 
 ## The contracts
 
@@ -247,7 +247,7 @@ A code is lower-case letters, digits and `-`, starting with a letter, up to 64 c
 
 ## Timeouts
 
-The default timeout is 30 seconds. It must be above zero and at most one hour. It also limits the request's life on the broker, so a request nobody is waiting for is not processed later. A timeout does not mean the handler did not run: only retry a request that is safe to repeat.
+The default timeout is 30 seconds in .NET (`RequestOptions.Timeout`), Python (`timeout=`) and TypeScript (`timeoutMs`). Go has no default: `Request` takes a mandatory `timeout` and returns an error for zero, a negative value or more than one hour. In every SDK it must be above zero and at most one hour. It also limits the request's life on the broker, so a request nobody is waiting for is not processed later. A timeout does not mean the handler did not run: only retry a request that is safe to repeat.
 
 A response that matches no waiting caller (late, duplicate, or for another process) is dropped. Responses are not persistent: a reply sent while the caller is disconnected is lost and the caller times out. If the caller's broker connection drops, its pending requests either fail at once as transport unavailable or time out, depending on the SDK; handle both.
 

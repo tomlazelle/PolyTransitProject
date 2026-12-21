@@ -124,7 +124,8 @@ m.consumes("scratch.note:1.0", handler, { validate: false });
 ```
 
 ```go [Go]
-m.Publishes("scratch.note:1.0", polytransit.Unvalidated())
+_ = m.Publishes("scratch.note:1.0", polytransit.Unvalidated())
+_ = m.Consumes("scratch.note:1.0", handler, polytransit.Unvalidated())
 ```
 
 :::

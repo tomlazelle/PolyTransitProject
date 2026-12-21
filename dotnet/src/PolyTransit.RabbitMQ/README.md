@@ -10,7 +10,7 @@ The RabbitMQ transport for PolyTransit .NET: topology, confirmed publishing, con
 
 ## What this package is for
 
-This is the default and most complete transport. It supports events, commands, request/reply, notifications and scheduling, which the Azure Service Bus and AWS SNS/SQS adapters do not yet all cover.
+This is the default and most complete transport. It supports events, commands, request/reply, notifications and scheduling, of which the Azure Service Bus and AWS SNS/SQS adapters lack only native scheduling (they schedule through the gateway) and the `polytransit-admin` command (they have a failed-message admin library instead).
 
 ## Requirements
 
