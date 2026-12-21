@@ -28,12 +28,13 @@ public sealed class ConsumerEndpointHandler<TMessage, TConsumer>(
     InboxGuard? inbox = null,
     string consumerKey = "",
     PolyTransit.Client.Contracts.IAcceptedContractVersions? accepted = null,
-    bool tracing = true) : IInboundMessageHandler
+    bool tracing = true,
+    string messagingSystem = "rabbitmq") : IInboundMessageHandler
     where TConsumer : class, IMessageConsumer<TMessage>
 {
     public async Task<InboundResult> HandleAsync(InboundTransportMessage message, CancellationToken cancellationToken)
     {
-        using var span = MessagingTelemetry.StartProcess(tracing, message.Headers);
+        using var span = MessagingTelemetry.StartProcess(tracing, messagingSystem, message.Headers);
         try
         {
             var result = await ProcessAsync(message, span, cancellationToken);

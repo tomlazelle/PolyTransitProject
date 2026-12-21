@@ -187,7 +187,7 @@ func New(cfg Config) (*Messaging, error) {
 	return &Messaging{
 		inbox: inbox,
 		cfg:   cfg, transport: transport, log: logger, schedule: schedule,
-		tel:       telemetry{enabled: !cfg.DisableTracing, provider: cfg.TracerProvider},
+		tel:       telemetry{enabled: !cfg.DisableTracing, provider: cfg.TracerProvider, system: messagingSystem(transport.Provider())},
 		publishes: map[string]ContractIdentity{}, sends: map[string]ContractIdentity{},
 		requests: map[string][2]ContractIdentity{}, responders: map[string]ContractIdentity{},
 		contracts: newContractStore(logger), strict: map[ContractIdentity]bool{}, acceptedSet: map[ContractIdentity]bool{}, nudged: map[ContractIdentity]time.Time{}, pending: map[string]*pendingRequest{}, deduper: newNotificationDeduper(1024),

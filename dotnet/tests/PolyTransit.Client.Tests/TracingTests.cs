@@ -132,6 +132,42 @@ public class TracingTests
 
     // ---- publishing --------------------------------------------------------------------------------------------------------
 
+    private sealed class Named(string provider) : ITransportCapabilities
+    {
+        public string Provider { get; } = provider;
+        public TransportCapabilities Capabilities => TransportCapabilities.None;
+    }
+
+    [Theory]
+    [InlineData("rabbitmq", "rabbitmq", "rabbitmq")]
+    [InlineData("azure-service-bus", "servicebus", "servicebus")]
+    [InlineData("aws-sns-sqs", "aws_sqs", "aws_sns")]
+    [InlineData("my-broker", "my-broker", "my-broker")]
+    [InlineData("unknown", "_OTHER", "_OTHER")]
+    public void Messaging_system_comes_from_the_transport(string provider, string process, string publishEvent)
+    {
+        var system = Diagnostics.MessagingTelemetry.SystemFor(new Named(provider));
+        Assert.Equal(process, system);
+        Assert.Equal(publishEvent, Diagnostics.MessagingTelemetry.PublishSystem(system, command: false));
+        Assert.Equal(process, Diagnostics.MessagingTelemetry.PublishSystem(system, command: true));
+    }
+
+    [Fact]
+    public void A_transport_that_does_not_name_itself_is_other()
+    {
+        Assert.Equal("_OTHER", Diagnostics.MessagingTelemetry.SystemFor(new object()));
+        Assert.Equal("_OTHER", Diagnostics.MessagingTelemetry.SystemFor(null));
+    }
+
+    [Fact]
+    public async Task Process_span_carries_the_system_it_was_given()
+    {
+        using var spans = new Spans();
+        var handler = new Harness().Handler(messagingSystem: "servicebus");
+        await handler.HandleAsync(Harness.Delivery(), default);
+        Assert.Equal("servicebus", spans.One(ActivityKind.Consumer).GetTagItem("messaging.system"));
+    }
+
     [Fact]
     public async Task Publish_inside_a_trace_writes_traceparent_of_the_publish_span_and_describes_it()
     {
@@ -145,7 +181,7 @@ public class TracingTests
         Assert.Equal(publish.Id, sent.Headers["traceparent"]);
         Assert.Equal(Assert.Single(spans.Stopped, a => a.Source == Spans.Caller).TraceId, publish.TraceId);
         Assert.Equal("orders.order-submitted publish", publish.DisplayName);
-        Assert.Equal("rabbitmq", publish.GetTagItem("messaging.system"));
+        Assert.Equal("_OTHER", publish.GetTagItem("messaging.system"));   // the fake transport does not name itself
         Assert.Equal("send", publish.GetTagItem("messaging.operation.type"));
         Assert.Equal("message.orders.order-submitted", publish.GetTagItem("messaging.destination.name"));
         Assert.Equal("order-42", publish.GetTagItem("messaging.message.conversation_id"));
@@ -445,7 +481,7 @@ public class TracingTests
         public Exception? Throw { get; init; }
         public IMessagePublisher? Relay { get; init; }
 
-        public ConsumerEndpointHandler<OrderSubmitted, RelayConsumer> Handler(bool tracing = true, string queue = "")
+        public ConsumerEndpointHandler<OrderSubmitted, RelayConsumer> Handler(bool tracing = true, string queue = "", string messagingSystem = "rabbitmq")
         {
             var services = new ServiceCollection();
             services.AddSingleton(this);
@@ -455,7 +491,7 @@ public class TracingTests
                 JsonSchemaMessageValidator.Create(Schemas.Parse(Schemas.OrderSubmitted)));
             return new ConsumerEndpointHandler<OrderSubmitted, RelayConsumer>(
                 descriptor, ConsumerFailureBehavior.Retry, 5, new SystemTextJsonMessageSerializer(),
-                sp.GetRequiredService<IServiceScopeFactory>(), NullLogger.Instance, consumerKey: queue, tracing: tracing);
+                sp.GetRequiredService<IServiceScopeFactory>(), NullLogger.Instance, consumerKey: queue, tracing: tracing, messagingSystem: messagingSystem);
         }
 
         public static InboundTransportMessage Delivery(Guid? messageId = null, Dictionary<string, string>? headers = null)

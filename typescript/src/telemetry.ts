@@ -144,12 +144,22 @@ async function inSpan<T>(
   }
 }
 
+const SYSTEMS: Record<string, string> = { rabbitmq: "rabbitmq", "azure-service-bus": "servicebus", "aws-sns-sqs": "aws_sqs" };
+
+/** The OpenTelemetry `messaging.system` value for a transport's `provider`: `rabbitmq`, `servicebus` or `aws_sqs`. Another provider reports its own name; none, `_OTHER`. */
+export function messagingSystem(provider: string | undefined): string {
+  if (!provider || provider === "unknown") return "_OTHER";
+  return SYSTEMS[provider] ?? provider;
+}
+
 export function withPublishSpan<T>(
   enabled: boolean, contract: { name: string; version: string }, destination: string, fn: (span: Span | undefined) => Promise<T>, command = false,
+  system = "rabbitmq",
 ): Promise<T> {
   if (!enabled || !api) return fn(undefined);
   return inSpan(`${contract.name} ${command ? "send" : "publish"}`, api.SpanKind.PRODUCER, undefined, fn, (span) => {
-    attr(span, A.system, "rabbitmq");
+    // On AWS an event goes to an SNS topic and a command straight to an SQS queue.
+    attr(span, A.system, system === "aws_sqs" && !command ? "aws_sns" : system);
     attr(span, A.operationType, "send");
     attr(span, A.destination, destination);
     attr(span, A.contractName, contract.name);
@@ -176,7 +186,7 @@ export function inject(enabled: boolean, headers: Record<string, string>): void 
 }
 
 export function withProcessSpan<T>(
-  enabled: boolean, headers: Record<string, string>, fn: (span: Span | undefined) => Promise<T>,
+  enabled: boolean, headers: Record<string, string>, fn: (span: Span | undefined) => Promise<T>, system = "rabbitmq",
 ): Promise<T> {
   if (!enabled || !api) return fn(undefined);
   // An absent or unreadable header starts a new trace; it never inherits whatever is ambient on the consumer's stack.
@@ -192,7 +202,7 @@ export function withProcessSpan<T>(
     }
   } catch { parent = api.ROOT_CONTEXT; }
   return inSpan("process", api.SpanKind.CONSUMER, parent, fn, (span) => {
-    attr(span, A.system, "rabbitmq");
+    attr(span, A.system, system);
     attr(span, A.operationType, "process");
   });
 }

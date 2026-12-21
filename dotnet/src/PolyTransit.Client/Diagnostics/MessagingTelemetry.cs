@@ -27,14 +27,31 @@ internal static class MessagingTelemetry
     public const string Outcome = "polytransit.outcome";
     public const string ErrorType = "error.type";
 
-    public static Activity? StartPublish(bool enabled, ContractIdentity contract, string destination, bool command = false)
+    /// <summary>
+    /// The OpenTelemetry <c>messaging.system</c> value for a transport, from its <see cref="ITransportCapabilities.Provider"/>: "rabbitmq",
+    /// "servicebus" or "aws_sqs". A transport that does not name itself, or an adapter written elsewhere, reports its provider name unchanged,
+    /// and "_OTHER" when it has none or reports "unknown" (the same rule in every SDK).
+    /// </summary>
+    public static string SystemFor(object? transport) => transport is ITransportCapabilities { Provider: var provider } ? provider switch
+    {
+        "rabbitmq" => "rabbitmq",
+        "azure-service-bus" => "servicebus",
+        "aws-sns-sqs" => "aws_sqs",
+        { Length: > 0 } other when other != "unknown" => other,
+        _ => "_OTHER",
+    } : "_OTHER";
+
+    /// <summary>On AWS an event is published to an SNS topic and a command straight to an SQS queue; the other systems have one value.</summary>
+    public static string PublishSystem(string system, bool command) => system == "aws_sqs" && !command ? "aws_sns" : system;
+
+    public static Activity? StartPublish(bool enabled, string system, ContractIdentity contract, string destination, bool command = false)
     {
         if (!enabled) return null;
         try
         {
             var activity = Source.StartActivity($"{contract.Name} {(command ? "send" : "publish")}", ActivityKind.Producer);
             if (activity is null) return null;
-            activity.SetTag(System, "rabbitmq");
+            activity.SetTag(System, PublishSystem(system, command));
             activity.SetTag(OperationType, "send");
             activity.SetTag(DestinationName, destination);
             activity.SetTag(ContractName, contract.Name);
@@ -70,7 +87,7 @@ internal static class MessagingTelemetry
         catch { /* tracing must not break publishing */ }
     }
 
-    public static Activity? StartProcess(bool enabled, IReadOnlyDictionary<string, string> headers)
+    public static Activity? StartProcess(bool enabled, string system, IReadOnlyDictionary<string, string> headers)
     {
         if (!enabled) return null;
         try
@@ -83,7 +100,7 @@ internal static class MessagingTelemetry
             if (!hasParent) Activity.Current = null;
             var activity = Source.StartActivity("process", ActivityKind.Consumer, hasParent ? parent : default);
             if (activity is null) return null;
-            activity.SetTag(System, "rabbitmq");
+            activity.SetTag(System, system);
             activity.SetTag(OperationType, "process");
             return activity;
         }

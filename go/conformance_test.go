@@ -431,3 +431,37 @@ func TestTraceCrossesPublishAndConsume(t *testing.T) {
 		t.Fatalf("consumer trace %s, producer trace %s", seen.TraceID(), span.SpanContext().TraceID())
 	}
 }
+
+func TestMessagingSystemComesFromTheTransportProvider(t *testing.T) {
+	cases := []struct{ provider, system, event string }{
+		{"rabbitmq", "rabbitmq", "rabbitmq"}, {"azure-service-bus", "servicebus", "servicebus"}, {"aws-sns-sqs", "aws_sqs", "aws_sns"},
+		{"memory", "memory", "memory"}, {"unknown", "_OTHER", "_OTHER"}, {"", "_OTHER", "_OTHER"},
+	}
+	id, _ := ParseContract("orders.order-submitted:1.0")
+	for _, c := range cases {
+		exporter := tracetest.NewInMemoryExporter()
+		tp := trace.NewTracerProvider(trace.WithSyncer(exporter))
+		tel := telemetry{enabled: true, provider: tp, system: messagingSystem(c.provider)}
+		if tel.system != c.system {
+			t.Fatalf("%q: system = %q, want %q", c.provider, tel.system, c.system)
+		}
+		_, s1 := tel.startPublish(context.Background(), id, "d", false)
+		s1.End()
+		_, s2 := tel.startPublish(context.Background(), id, "d", true)
+		s2.End()
+		_, s3 := tel.startProcess(context.Background(), map[string]string{})
+		s3.End()
+		var got []string
+		for _, s := range exporter.GetSpans() {
+			for _, a := range s.Attributes {
+				if string(a.Key) == "messaging.system" {
+					got = append(got, a.Value.AsString())
+				}
+			}
+		}
+		want := []string{c.event, c.system, c.system}
+		if len(got) != 3 || got[0] != want[0] || got[1] != want[1] || got[2] != want[2] {
+			t.Fatalf("%q: systems = %v, want %v", c.provider, got, want)
+		}
+	}
+}

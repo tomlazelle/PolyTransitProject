@@ -80,6 +80,40 @@ func validTraceparent(value string) bool {
 type telemetry struct {
 	enabled  bool
 	provider trace.TracerProvider
+	// system is the OpenTelemetry messaging.system value (see messagingSystem); empty means "rabbitmq".
+	system string
+}
+
+// messagingSystem is the OpenTelemetry messaging.system value for a transport's Provider(): "rabbitmq", "servicebus" or "aws_sqs".
+// Another provider reports its own name; one that has none, "_OTHER".
+func messagingSystem(provider string) string {
+	switch provider {
+	case "rabbitmq":
+		return "rabbitmq"
+	case "azure-service-bus":
+		return "servicebus"
+	case "aws-sns-sqs":
+		return "aws_sqs"
+	case "", "unknown":
+		return "_OTHER"
+	}
+	return provider
+}
+
+func (t telemetry) systemName() string {
+	if t.system == "" {
+		return "rabbitmq"
+	}
+	return t.system
+}
+
+// publishSystem: on AWS an event goes to an SNS topic and a command straight to an SQS queue.
+func (t telemetry) publishSystem(command bool) string {
+	if s := t.systemName(); s == "aws_sqs" && !command {
+		return "aws_sns"
+	} else {
+		return s
+	}
 }
 
 func (t telemetry) tracer() trace.Tracer {
@@ -111,7 +145,7 @@ func (t telemetry) startPublish(ctx context.Context, id ContractIdentity, destin
 		verb = "send"
 	}
 	ctx, span := t.tracer().Start(ctx, id.Name+" "+verb, trace.WithSpanKind(trace.SpanKindProducer), trace.WithAttributes(
-		attribute.String(attrSystem, "rabbitmq"), attribute.String(attrOperation, "send"), attribute.String(attrDestination, destination),
+		attribute.String(attrSystem, t.publishSystem(command)), attribute.String(attrOperation, "send"), attribute.String(attrDestination, destination),
 		attribute.String(attrContractName, id.Name), attribute.String(attrContractVer, id.Version)))
 	return ctx, span
 }
@@ -151,7 +185,7 @@ func (t telemetry) startProcess(base context.Context, headers map[string]string)
 		}
 	}
 	return t.tracer().Start(base, "process", trace.WithSpanKind(trace.SpanKindConsumer), trace.WithAttributes(
-		attribute.String(attrSystem, "rabbitmq"), attribute.String(attrOperation, "process")))
+		attribute.String(attrSystem, t.systemName()), attribute.String(attrOperation, "process")))
 }
 
 func describeProcess(span trace.Span, id ContractIdentity, queue, messageID, correlation, causation string, attempt int) {

@@ -24,6 +24,7 @@ public sealed class MessagePublisher(
     TimeProvider? timeProvider = null) : IMessagePublisher, ICommandSender
 {
     private readonly TimeProvider _time = timeProvider ?? TimeProvider.System;
+    private readonly string _system = MessagingTelemetry.SystemFor(transport);
 
     public Task PublishAsync<T>(T message, CancellationToken cancellationToken = default) =>
         PublishAsync(message, new PublishOptions(), cancellationToken);
@@ -91,7 +92,7 @@ public sealed class MessagePublisher(
                 throw new InvalidOperationException($"{type.FullName} is not registered as a command that can be sent. Call AddCommandSender<{type.Name}>() in AddMessaging.");
         }
         var isCommand = endpoint is not null;
-        using var span = MessagingTelemetry.StartPublish(options.Tracing, contract, isCommand ? CommandEndpoints.QueueName(endpoint!, contract.Name) : RabbitExchange(contract.Name), isCommand);
+        using var span = MessagingTelemetry.StartPublish(options.Tracing, _system, contract, isCommand ? CommandEndpoints.QueueName(endpoint!, contract.Name) : RabbitExchange(contract.Name), isCommand);
         try { return Build(message, contract, endpoint, publishOptions ?? new PublishOptions(), null, null, span); }
         catch (Exception ex) { MessagingTelemetry.Fail(span, ex); throw; }
     }
@@ -108,7 +109,7 @@ public sealed class MessagePublisher(
         if (!options.DynamicContracts.Contains(contract) || !runtime.Contracts.TryGet(contract, out _))
             throw new InvalidOperationException($"{contract} is not a configured dynamic contract. Call AddDynamicContract(\"{contract.Name}\", \"{contract.Version}\") in AddMessaging.");
         if (endpoint is not null) CommandEndpoints.Validate(endpoint);
-        using var span = MessagingTelemetry.StartPublish(options.Tracing, contract, endpoint is not null ? CommandEndpoints.QueueName(endpoint, contract.Name) : RabbitExchange(contract.Name), endpoint is not null);
+        using var span = MessagingTelemetry.StartPublish(options.Tracing, _system, contract, endpoint is not null ? CommandEndpoints.QueueName(endpoint, contract.Name) : RabbitExchange(contract.Name), endpoint is not null);
         try { return BuildCore(payload, null, contract, endpoint, publishOptions ?? new PublishOptions(), null, null, span); }
         catch (Exception ex) { MessagingTelemetry.Fail(span, ex); throw; }
     }
@@ -120,7 +121,7 @@ public sealed class MessagePublisher(
     {
         var isCommand = endpoint is not null;
         var tracing = options.Tracing;
-        using var span = MessagingTelemetry.StartPublish(tracing, contract, isCommand ? PolyTransit.Publishing.CommandEndpoints.QueueName(endpoint!, contract.Name) : RabbitExchange(contract.Name), isCommand);
+        using var span = MessagingTelemetry.StartPublish(tracing, _system, contract, isCommand ? PolyTransit.Publishing.CommandEndpoints.QueueName(endpoint!, contract.Name) : RabbitExchange(contract.Name), isCommand);
         try
         {
             var prepared = Build(message, contract, endpoint, publishOptions, messageId, extraHeaders, span);
