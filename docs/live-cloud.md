@@ -124,6 +124,10 @@ Run by hand from a developer machine against a disposable Standard Service Bus n
 
 Each SDK has a live request/response test per cloud (`python/tests/test_requests_live.py`, `typescript/test/requests-live.test.ts`, `go/azureservicebus/requests_live_test.go`, `go/awssnssqs/requests_live_test.go`, `RequestResponseLiveTests`), run locally on a real namespace and a real account and wired into the workflow; no workflow run is recorded yet. On Service Bus the caller creates its session-enabled `<app>._reply` queue and gets typed answers, a rejection (`code`/`reason`) and five concurrent answers. On AWS the requesting process creates its own reply queue, a request to an unknown endpoint is `EndpointNotFound` (nothing created), and the reply queue is deleted at a graceful stop. A just-created command queue is not sendable at once on a real account, so the tests retry the first request for up to 90 s.
 
+### Scheduling gateway (2026-12-20, #403)
+
+The gateway was run locally from `dotnet run` against a real Service Bus namespace (`Gateway__Transport=azureservicebus`, `CreateIfMissing`) and a real AWS account (`awssnssqs`, `VerifyExisting` with the topic made first, prefix `ptsmoke-`), with the registry and PostgreSQL local, and the Python scheduling client tests (`python/tests/test_scheduling_azure_live.py`, `test_scheduling_aws_live.py`) passed against both: the gateway reports its transport, a scheduled event arrives on the real topic with the scheduled message id and the correlation id, a cancel before the due time publishes nothing, and a client expecting another transport refuses to start. On a real account the test makes the subscribed queue with the queue policy SNS needs (LocalStack does not check it) and removes its entities. The jobs `gateway-azure` and `gateway-aws` of the workflow repeat this on the runner (registry, gateway and PostgreSQL started there); no workflow run is recorded yet. The TypeScript and Go scheduling clients are only tested against the emulators: the gateway's HTTP contract is the same, so the Python client stands for them.
+
 ## Running manually
 
 ```bash

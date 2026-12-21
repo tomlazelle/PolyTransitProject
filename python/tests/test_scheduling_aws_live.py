@@ -20,13 +20,15 @@ from polytransit import CancelOutcome, CreateOutcome, ScheduleStatus, Scheduler,
 GATEWAY = os.environ.get("POLYTRANSIT_SCHEDULING_GATEWAY_URL")
 REGISTRY = os.environ.get("POLYTRANSIT_REGISTRY_URL")
 ENDPOINT = os.environ.get("POLYTRANSIT_AWS_ENDPOINT_URL")
+REAL = os.environ.get("POLYTRANSIT_AWS_REAL") == "1"   # a real account: default credential chain, AWS_REGION, the gateway's name prefix, cleanup
+PREFIX = os.environ.get("POLYTRANSIT_AWS_PREFIX", "pt-")
 TOKEN = os.environ.get("POLYTRANSIT_SCHEDULING_TOKEN")
 PROVIDER = os.environ.get("POLYTRANSIT_SCHEDULING_PROVIDER", "native")
-pytestmark = pytest.mark.skipif(not (GATEWAY and REGISTRY and ENDPOINT), reason="no AWS-backed scheduling gateway / registry / LocalStack configured")
+pytestmark = pytest.mark.skipif(not (GATEWAY and REGISTRY and (ENDPOINT or REAL)), reason="no AWS-backed scheduling gateway / registry / LocalStack or real account configured")
 
 CONTRACT = "orders.order-cancelled"
-TOPIC = "pt-orders_porder-cancelled"
-QUEUE = "pt-gwapp1__orders_porder-cancelled"
+TOPIC = PREFIX + "orders_porder-cancelled"
+QUEUE = PREFIX + "gwapp1__orders_porder-cancelled"
 
 
 def _scheduler(expected: str = "awssnssqs") -> Scheduler:
@@ -41,6 +43,8 @@ def _order() -> dict:
 
 def _client(service: str):
     import boto3
+    if REAL:
+        return boto3.client(service)
     return boto3.client(service, endpoint_url=ENDPOINT, region_name="us-east-1", aws_access_key_id="test", aws_secret_access_key="test")
 
 
@@ -49,8 +53,32 @@ def _provision() -> str:
     topic = sns.create_topic(Name=TOPIC)["TopicArn"]
     url = sqs.create_queue(QueueName=QUEUE)["QueueUrl"]
     arn = sqs.get_queue_attributes(QueueUrl=url, AttributeNames=["QueueArn"])["Attributes"]["QueueArn"]
+    if REAL:   # a real SNS may deliver to the queue only when its policy says so (LocalStack does not check)
+        policy = {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"Service": "sns.amazonaws.com"}, "Action": "sqs:SendMessage", "Resource": arn,
+                                                            "Condition": {"ArnEquals": {"aws:SourceArn": topic}}}]}
+        sqs.set_queue_attributes(QueueUrl=url, Attributes={"Policy": json.dumps(policy)})
     sns.subscribe(TopicArn=topic, Protocol="sqs", Endpoint=arn, Attributes={"RawMessageDelivery": "true"})
     return url
+
+
+def _cleanup() -> None:
+    if not REAL:
+        return
+    sns, sqs = _client("sns"), _client("sqs")
+    try:
+        sqs.delete_queue(QueueUrl=sqs.get_queue_url(QueueName=QUEUE)["QueueUrl"])
+    except Exception:   # already gone
+        pass
+    try:   # the topic's subscriptions go with it; the ARN is derived, create_topic would make a missing topic
+        sns.delete_topic(TopicArn=f"arn:aws:sns:{os.environ['AWS_REGION']}:{_client('sts').get_caller_identity()['Account']}:{TOPIC}")
+    except Exception:
+        pass
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _remove_the_entities_at_the_end():
+    yield
+    _cleanup()
 
 
 def _receive(url: str, order_id: str, timeout: float):
