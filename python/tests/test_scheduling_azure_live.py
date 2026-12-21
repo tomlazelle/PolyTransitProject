@@ -15,6 +15,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 import pytest
+import pytest_asyncio
 
 from polytransit import CancelOutcome, CreateOutcome, ScheduleStatus, Scheduler, SchedulerTransportMismatchError, create_provider
 
@@ -23,10 +24,37 @@ REGISTRY = os.environ.get("POLYTRANSIT_REGISTRY_URL")
 CONNECTION = os.environ.get("POLYTRANSIT_ASB_CONNECTION_STRING")
 TOKEN = os.environ.get("POLYTRANSIT_SCHEDULING_TOKEN")
 PROVIDER = os.environ.get("POLYTRANSIT_SCHEDULING_PROVIDER", "native")
-pytestmark = pytest.mark.skipif(not (GATEWAY and REGISTRY and CONNECTION), reason="no Azure-backed scheduling gateway / registry / emulator configured")
+pytestmark = [pytest.mark.asyncio(loop_scope="module"), pytest.mark.skipif(not (GATEWAY and REGISTRY and CONNECTION), reason="no Azure-backed scheduling gateway / registry / emulator configured")]
 
 TOPIC = "orders.order-cancelled"
 SUBSCRIPTION = "gwapp1"
+REAL = os.environ.get("POLYTRANSIT_ASB_REAL") == "1"   # a real, disposable namespace: this test makes and removes the topic orders.order-cancelled
+
+
+@pytest_asyncio.fixture(scope="module", loop_scope="module", autouse=True)
+async def _entities():
+    """On a real namespace there are no pre-made entities (the emulator config makes them): create the subscription with its target rule (and the topic when the gateway has not yet) and remove what this test created. The gateway runs with Manage rights in CreateIfMissing mode, so it normally creates the topic."""
+    if not REAL:
+        yield
+        return
+    from azure.core.exceptions import ResourceNotFoundError
+    from azure.servicebus.management import SqlRuleFilter
+    from azure.servicebus.aio.management import ServiceBusAdministrationClient
+    async with ServiceBusAdministrationClient.from_connection_string(CONNECTION) as admin:
+        async def remove() -> None:
+            try:
+                await admin.delete_topic(TOPIC)
+            except ResourceNotFoundError:
+                pass
+        try:
+            await remove()   # a clean slate: a cancelled run may have left the topic and its subscription behind
+            await admin.create_topic(TOPIC)
+            await admin.create_subscription(TOPIC, SUBSCRIPTION)
+            await admin.delete_rule(TOPIC, SUBSCRIPTION, "$Default")
+            await admin.create_rule(TOPIC, SUBSCRIPTION, "polytransit-target", filter=SqlRuleFilter(f"[x-target-application] IS NULL OR [x-target-application] = '{SUBSCRIPTION}'"))
+            yield
+        finally:   # the namespace is disposable (docs/live-cloud.md): the topic is this test's, whoever created it
+            await remove()
 
 
 def _scheduler(expected: str = "azureservicebus") -> Scheduler:

@@ -732,10 +732,110 @@ jobs:
           if-no-files-found: ignore
           retention-days: 90
 
+  gateway-azure:
+    # The scheduling gateway dispatching to a real Service Bus namespace (Gateway__Transport=azureservicebus, #403, docs/scheduling-gateway.md): the registry, the gateway and a
+    # PostgreSQL engine run on the runner; a Python scheduling client schedules, cancels and receives from the real topic.
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' && inputs.azure && contains(inputs.sdks, 'python') || github.event_name == 'schedule' && vars.POLYTRANSIT_LIVE_CLOUD_SCHEDULED == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    environment: live-cloud
+    outputs:
+      ran: ${{ steps.result.outputs.ran }}
+    env:
+      POLYTRANSIT_ASB_CONNECTION_STRING: ${{ secrets.POLYTRANSIT_ASB_CONNECTION_STRING }}
+      POLYTRANSIT_ASB_REAL: "1"
+    steps:
+      - name: Check the connection string
+        id: gate
+        run: |
+          if [ -z "$POLYTRANSIT_ASB_CONNECTION_STRING" ]; then
+            echo "::warning title=Azure not configured::Add the secret POLYTRANSIT_ASB_CONNECTION_STRING to the live-cloud environment (docs/live-cloud.md). Nothing ran."
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v7
+        if: steps.gate.outputs.configured == 'true'
+      - uses: ./.github/actions/docker-login
+        if: steps.gate.outputs.configured == 'true'
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          token: ${{ secrets.DOCKERHUB_TOKEN }}
+      - uses: ./.github/actions/start-postgres
+        if: steps.gate.outputs.configured == 'true'
+      - uses: actions/setup-dotnet@v6
+        if: steps.gate.outputs.configured == 'true'
+        with:
+          dotnet-version: 10.0.x
+      - uses: actions/setup-python@v7
+        if: steps.gate.outputs.configured == 'true'
+        with:
+          python-version: "3.12"
+      - name: Start the registry and the gateway
+        if: steps.gate.outputs.configured == 'true'
+        run: |
+          dotnet build dotnet/src/PolyTransit.ContractRegistry.Api -c Release && dotnet build dotnet/src/PolyTransit.SchedulingGateway -c Release   # once, so the two processes do not build the shared projects at the same time
+          ASPNETCORE_ENVIRONMENT=Development Auth__Mode=Disabled ASPNETCORE_URLS=http://localhost:5050 Registry__Storage__Provider=sqlite Registry__Storage__ConnectionString="Data Source=$RUNNER_TEMP/contracts.db" \
+            Seeding__Directory="$PWD/contracts" nohup dotnet run --no-build --project dotnet/src/PolyTransit.ContractRegistry.Api -c Release > "$RUNNER_TEMP/registry.log" 2>&1 &
+          Gateway__Backend=postgres Gateway__Transport=azureservicebus Gateway__ConnectionString="Host=localhost;Username=polytransit;Password=polytransit;Database=polytransit" \
+            Gateway__Contracts__0=orders.order-cancelled:1.0 Gateway__Dispatch=true Auth__Mode=Disabled ASPNETCORE_ENVIRONMENT=Development ASPNETCORE_URLS=http://localhost:5052 \
+            Messaging__ApplicationName=scheduling-gateway Messaging__ContractRegistry__BaseUrl=http://localhost:5050 \
+            Messaging__AzureServiceBus__ConnectionString="$POLYTRANSIT_ASB_CONNECTION_STRING" Messaging__AzureServiceBus__ProvisioningMode=CreateIfMissing \
+            nohup dotnet run --no-build --project dotnet/src/PolyTransit.SchedulingGateway -c Release > "$RUNNER_TEMP/gateway.log" 2>&1 &
+          for url in http://localhost:5050/health http://localhost:5052/; do
+            for _ in $(seq 1 120); do curl -s -o /dev/null "$url" && break; sleep 2; done
+            curl -s -o /dev/null "$url" || { echo "::error::$url did not come up"; tail -40 "$RUNNER_TEMP/registry.log" "$RUNNER_TEMP/gateway.log"; exit 1; }
+          done
+      - name: Live scheduling gateway tests (Azure Service Bus)
+        id: test
+        if: steps.gate.outputs.configured == 'true'
+        working-directory: python
+        env:
+          POLYTRANSIT_SCHEDULING_GATEWAY_URL: http://localhost:5052
+          POLYTRANSIT_REGISTRY_URL: http://localhost:5050
+        run: |
+          pip install -e ".[test,azure]"
+          pytest tests/test_scheduling_azure_live.py -v -rs --junitxml=live-gateway-azure.xml
+          python3 ../packaging/check-live-junit.py live-gateway-azure.xml scheduled_event
+      - name: Gateway logs
+        if: always() && steps.gate.outputs.configured == 'true'
+        run: tail -60 "$RUNNER_TEMP/gateway.log" || true
+      - name: Remove the topic (also after a cancelled or timed-out test; the sweep only knows smoke.* names)
+        if: always() && steps.gate.outputs.configured == 'true'
+        run: |
+          python3 - <<'PY'
+          import asyncio, os
+          from azure.core.exceptions import ResourceNotFoundError
+          from azure.servicebus.aio.management import ServiceBusAdministrationClient
+          async def main():
+              async with ServiceBusAdministrationClient.from_connection_string(os.environ["POLYTRANSIT_ASB_CONNECTION_STRING"]) as admin:
+                  try: await admin.delete_topic("orders.order-cancelled")
+                  except ResourceNotFoundError: pass
+          asyncio.run(main())
+          PY
+      - name: Record evidence
+        id: result
+        if: always()
+        run: |
+          if [ "${{ steps.test.outcome }}" = "success" ]; then echo "ran=true" >> "$GITHUB_OUTPUT"; else echo "ran=false" >> "$GITHUB_OUTPUT"; fi
+          {
+            echo "### Live scheduling gateway run (Azure Service Bus)"
+            echo "- Tests: ${{ steps.test.outcome || 'not run' }} (configured: ${{ steps.gate.outputs.configured }})"
+            echo "- Finished (UTC): $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo "- Commit: ${{ github.sha }}"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: always() && steps.gate.outputs.configured == 'true'
+        with:
+          name: live-azure-gateway-results
+          path: python/live-gateway-azure.xml
+          if-no-files-found: ignore
+          retention-days: 90
+
   # Runs once, after every Azure job: jobs share the namespace, so a sweep inside one of them would delete another job's entities.
   sweep-azure:
-    needs: [dotnet-azure, python-azure, typescript-azure, go-azure, outbox-azure]
-    if: always() && (needs.dotnet-azure.result != 'skipped' || needs.python-azure.result != 'skipped' || needs.typescript-azure.result != 'skipped' || needs.go-azure.result != 'skipped' || needs.outbox-azure.result != 'skipped')
+    needs: [dotnet-azure, python-azure, typescript-azure, go-azure, outbox-azure, gateway-azure]
+    if: always() && (needs.dotnet-azure.result != 'skipped' || needs.python-azure.result != 'skipped' || needs.typescript-azure.result != 'skipped' || needs.go-azure.result != 'skipped' || needs.outbox-azure.result != 'skipped' || needs.gateway-azure.result != 'skipped')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: live-cloud
@@ -762,9 +862,109 @@ jobs:
           dotnet test dotnet/tests/PolyTransit.IntegrationTests --configuration Release --filter "Category=LiveSweep"
           echo "swept=true" >> "$GITHUB_OUTPUT"
 
+  gateway-aws:
+    # The scheduling gateway dispatching to a real AWS account (Gateway__Transport=awssnssqs, VerifyExisting, #403, docs/scheduling-gateway.md): the topic is made first, as infrastructure
+    # code would; the Python client test makes the subscribed queue.
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' && inputs.aws && contains(inputs.sdks, 'python') || github.event_name == 'schedule' && vars.POLYTRANSIT_LIVE_CLOUD_SCHEDULED == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    environment: live-cloud
+    outputs:
+      ran: ${{ steps.result.outputs.ran }}
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      POLYTRANSIT_AWS_REAL: "1"
+      POLYTRANSIT_AWS_PREFIX: ptsmoke-
+      AWS_REGION: ${{ vars.AWS_REGION }}
+    steps:
+      - name: Check the role
+        id: gate
+        env:
+          ROLE: ${{ vars.POLYTRANSIT_AWS_ROLE_ARN }}
+        run: |
+          if [ -z "$ROLE" ]; then
+            echo "::warning title=AWS not configured::Add the variable POLYTRANSIT_AWS_ROLE_ARN (and AWS_REGION) to the live-cloud environment (docs/live-cloud.md). Nothing ran."
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v7
+        if: steps.gate.outputs.configured == 'true'
+      - uses: ./.github/actions/docker-login
+        if: steps.gate.outputs.configured == 'true'
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          token: ${{ secrets.DOCKERHUB_TOKEN }}
+      - uses: ./.github/actions/start-postgres
+        if: steps.gate.outputs.configured == 'true'
+      - uses: aws-actions/configure-aws-credentials@v6
+        if: steps.gate.outputs.configured == 'true'
+        with:
+          role-to-assume: ${{ vars.POLYTRANSIT_AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-duration-seconds: 3600
+      - uses: actions/setup-dotnet@v6
+        if: steps.gate.outputs.configured == 'true'
+        with:
+          dotnet-version: 10.0.x
+      - uses: actions/setup-python@v7
+        if: steps.gate.outputs.configured == 'true'
+        with:
+          python-version: "3.12"
+      - name: Create the topic, start the registry and the gateway
+        if: steps.gate.outputs.configured == 'true'
+        run: |
+          dotnet build dotnet/src/PolyTransit.ContractRegistry.Api -c Release && dotnet build dotnet/src/PolyTransit.SchedulingGateway -c Release   # once, so the two processes do not build the shared projects at the same time
+          aws sns create-topic --name ptsmoke-orders_porder-cancelled
+          ASPNETCORE_ENVIRONMENT=Development Auth__Mode=Disabled ASPNETCORE_URLS=http://localhost:5050 Registry__Storage__Provider=sqlite Registry__Storage__ConnectionString="Data Source=$RUNNER_TEMP/contracts.db" \
+            Seeding__Directory="$PWD/contracts" nohup dotnet run --no-build --project dotnet/src/PolyTransit.ContractRegistry.Api -c Release > "$RUNNER_TEMP/registry.log" 2>&1 &
+          Gateway__Backend=postgres Gateway__Transport=awssnssqs Gateway__ConnectionString="Host=localhost;Username=polytransit;Password=polytransit;Database=polytransit" \
+            Gateway__Contracts__0=orders.order-cancelled:1.0 Gateway__Dispatch=true Auth__Mode=Disabled ASPNETCORE_ENVIRONMENT=Development ASPNETCORE_URLS=http://localhost:5052 \
+            Messaging__ApplicationName=scheduling-gateway Messaging__ContractRegistry__BaseUrl=http://localhost:5050 \
+            Messaging__AwsSnsSqs__Region="$AWS_REGION" Messaging__AwsSnsSqs__NamePrefix=ptsmoke- Messaging__AwsSnsSqs__ProvisioningMode=VerifyExisting \
+            nohup dotnet run --no-build --project dotnet/src/PolyTransit.SchedulingGateway -c Release > "$RUNNER_TEMP/gateway.log" 2>&1 &
+          for url in http://localhost:5050/health http://localhost:5052/; do
+            for _ in $(seq 1 120); do curl -s -o /dev/null "$url" && break; sleep 2; done
+            curl -s -o /dev/null "$url" || { echo "::error::$url did not come up"; tail -40 "$RUNNER_TEMP/registry.log" "$RUNNER_TEMP/gateway.log"; exit 1; }
+          done
+      - name: Live scheduling gateway tests (AWS SNS/SQS)
+        id: test
+        if: steps.gate.outputs.configured == 'true'
+        working-directory: python
+        env:
+          POLYTRANSIT_SCHEDULING_GATEWAY_URL: http://localhost:5052
+          POLYTRANSIT_REGISTRY_URL: http://localhost:5050
+        run: |
+          pip install -e ".[test,aws]"
+          pytest tests/test_scheduling_aws_live.py -v -rs --junitxml=live-gateway-aws.xml
+          python3 ../packaging/check-live-junit.py live-gateway-aws.xml scheduled_event
+      - name: Gateway logs
+        if: always() && steps.gate.outputs.configured == 'true'
+        run: tail -60 "$RUNNER_TEMP/gateway.log" || true
+      - name: Record evidence
+        id: result
+        if: always()
+        run: |
+          if [ "${{ steps.test.outcome }}" = "success" ]; then echo "ran=true" >> "$GITHUB_OUTPUT"; else echo "ran=false" >> "$GITHUB_OUTPUT"; fi
+          {
+            echo "### Live scheduling gateway run (AWS SNS/SQS)"
+            echo "- Tests: ${{ steps.test.outcome || 'not run' }} (configured: ${{ steps.gate.outputs.configured }})"
+            echo "- Finished (UTC): $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo "- Commit: ${{ github.sha }}"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: always() && steps.gate.outputs.configured == 'true'
+        with:
+          name: live-aws-gateway-results
+          path: python/live-gateway-aws.xml
+          if-no-files-found: ignore
+          retention-days: 90
+
   sweep-aws:
-    needs: [dotnet-aws, python-aws, typescript-aws, go-aws, outbox-aws]
-    if: always() && (needs.dotnet-aws.result != 'skipped' || needs.python-aws.result != 'skipped' || needs.typescript-aws.result != 'skipped' || needs.go-aws.result != 'skipped' || needs.outbox-aws.result != 'skipped')
+    needs: [dotnet-aws, python-aws, typescript-aws, go-aws, outbox-aws, gateway-aws]
+    if: always() && (needs.dotnet-aws.result != 'skipped' || needs.python-aws.result != 'skipped' || needs.typescript-aws.result != 'skipped' || needs.go-aws.result != 'skipped' || needs.outbox-aws.result != 'skipped' || needs.gateway-aws.result != 'skipped')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: live-cloud
@@ -803,7 +1003,7 @@ jobs:
   # A run in which no cloud job ran is not evidence of anything (the weekly schedule without the opt-in variable, a branch, both inputs off,
   # or every job unconfigured). Only a job whose output "ran" is true executed its tests to success.
   summary:
-    needs: [dotnet-azure, python-azure, typescript-azure, go-azure, outbox-azure, dotnet-aws, python-aws, typescript-aws, go-aws, outbox-aws, sweep-azure, sweep-aws]
+    needs: [dotnet-azure, python-azure, typescript-azure, go-azure, outbox-azure, dotnet-aws, python-aws, typescript-aws, go-aws, outbox-aws, gateway-azure, gateway-aws, sweep-azure, sweep-aws]
     if: always()
     runs-on: ubuntu-latest
     steps:
