@@ -67,6 +67,16 @@ Replace `X` with the new version (`0.1.0-alpha.3`); PyPI spells it `0.1.0a3`. Do
 
 **Rollback.** A published version is never overwritten, moved or deleted. If a release is faulty: publish a higher version through this checklist, then **unlist** the faulty NuGet packages, **yank** the PyPI release, **deprecate** the npm version (`npm deprecate polytransit@X "use Y"`) and say so in the old release's notes; do not move a Go tag, but add a `retract` directive for the faulty version to `go.mod` of the core and both adapter modules in the replacement release so `go list -m -u` warns Go users. For the registry image, publishing the fixed release moves `latest`; the faulty version tag stays pullable, so tell users to move to the new digest. Deployments that pin the digest are not affected until they change it. If the workflow itself failed halfway, repair the workflow and repeat only the ecosystems that did not publish.
 
+## Who can merge and release (repository settings)
+
+Settings, not files, so check them if the repository is ever recreated:
+
+* **`main`** is protected by the `main_branch` ruleset: a pull request, the 11 required status checks, resolved review threads and a code-owner review (`.github/CODEOWNERS` names the maintainer for every path), no direct pushes, deletion or force pushes.
+* **`v*` tags** are protected by the `release_tags` ruleset: only repository admins can create, move or delete one. Publishing a GitHub Release (which creates the tag and starts `release.yml`) is therefore a maintainer action.
+* **The `release` environment** (NuGet, PyPI, npm, Go, registry image) requires the maintainer's approval for each job and allows only `main` and `v*` refs.
+* **Outside contributors' workflow runs** need the maintainer's approval (`approval_policy: all_external_contributors`).
+* **Contributor access:** give contributors Read or Triage and let them work from forks. Write access lets someone publish a GitHub Release, which starts the release workflow (each job would still wait for approval).
+
 ## Public-feed smoke (local only)
 
 `packaging/verify-*.sh` test locally built artifacts. The public-feed smoke checks what the registries actually serve for one pinned release, from clean directories outside the repository. It is **local only and never part of CI**: it installs published artifacts and can take many minutes.
