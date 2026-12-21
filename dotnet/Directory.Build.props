@@ -9,7 +9,7 @@
 
     <!-- NuGet metadata shared by every package. Libraries opt in with IsPackable=true; samples, tests and services never pack. -->
     <IsPackable>false</IsPackable>
-    <Version>0.1.0-alpha.2</Version>
+    <Version>0.1.0-alpha.3</Version>
     <Authors>PolyTransit contributors</Authors>
     <Copyright>Copyright (c) PolyTransit contributors</Copyright>
     <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>

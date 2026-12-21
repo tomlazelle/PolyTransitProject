@@ -3,7 +3,7 @@
 After this page you can add the PolyTransit SDK for your language to a project, and you know which optional pieces (cloud transports, outbox, tooling) are separate installs.
 
 ::: warning Alpha
-Every SDK is at `0.1.0-alpha.2` (Python `0.1.0a2`). The release workflow publishes NuGet, PyPI and npm packages and tags the Go module
+Every SDK is at `0.1.0-alpha.3` (Python `0.1.0a3`). The release workflow publishes NuGet, PyPI and npm packages and tags the Go module
 when a GitHub Release is made, but installing from the public feeds is not exercised until a release exists
 ([releasing](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/releasing.md#not-verified-here)). If a command below does not
 find a package, install from a clone of the repository as shown under each language.

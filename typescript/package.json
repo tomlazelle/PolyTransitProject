@@ -1,6 +1,6 @@
 {
   "name": "polytransit",
-  "version": "0.1.0-alpha.2",
+  "version": "0.1.0-alpha.3",
   "description": "Contract-first, language-neutral messaging with RabbitMQ and optional Azure Service Bus and AWS SNS/SQS transports (TypeScript/Node SDK).",
   "license": "Apache-2.0",
   "type": "module",

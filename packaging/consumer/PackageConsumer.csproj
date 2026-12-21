@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <!--
     A clean, external consumer of the packed PolyTransit packages (PT-906). Scenario picks the packages it references, e.g.
-      dotnet build -p:Scenario=azure -p:PolyTransitVersion=0.1.0-alpha.2
+      dotnet build -p:Scenario=azure -p:PolyTransitVersion=0.1.0-alpha.3
     The build script passes per-scenario obj, bin and package folders outside this directory. Restore uses nuget.config (the local feed only for PolyTransit.*), so a missing transitive dependency fails here.
   -->
   <PropertyGroup>
@@ -13,7 +13,7 @@
     <!-- A new advisory on a third-party dependency is not what this project verifies and must not fail unrelated builds. -->
     <NuGetAudit>false</NuGetAudit>
     <Scenario Condition="'$(Scenario)' == ''">rabbitmq</Scenario>
-    <PolyTransitVersion Condition="'$(PolyTransitVersion)' == ''">0.1.0-alpha.2</PolyTransitVersion>
+    <PolyTransitVersion Condition="'$(PolyTransitVersion)' == ''">0.1.0-alpha.3</PolyTransitVersion>
     <DefineConstants>$(DefineConstants);S_$(Scenario.Replace('-', '_').ToUpperInvariant())</DefineConstants>
   </PropertyGroup>
   <ItemGroup>

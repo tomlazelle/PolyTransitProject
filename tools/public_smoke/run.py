@@ -15,7 +15,7 @@ def load(names):
 
 def main(argv=None, fixture=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("version", help="the exact release, for example 0.1.0-alpha.2 (latest is refused)")
+    ap.add_argument("version", help="the exact release, for example 0.1.0-alpha.3 (latest is refused)")
     ap.add_argument("checks", nargs="*", help=f"checks to run (default: all of {', '.join(CHECKS)})")
     ap.add_argument("--out", help="report directory (default public-smoke-reports/<version>)")
     args = ap.parse_args(argv)
