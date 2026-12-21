@@ -509,7 +509,7 @@ jobs:
         continue-on-error: ${{ github.event_name == 'pull_request' }}
         env:
           TRIVY: ghcr.io/aquasecurity/trivy@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 # 0.77.0
-        run: docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$PWD/.trivycache:/root/.cache" "$TRIVY" image --skip-db-update --ignore-unfixed --severity CRITICAL --exit-code 1 polytransit-registry:scan
+        run: docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$PWD/.trivycache:/root/.cache" "$TRIVY" image --ignore-unfixed --severity CRITICAL --exit-code 1 polytransit-registry:scan
       - uses: actions/upload-artifact@v7
         if: always()
         with:
