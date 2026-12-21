@@ -567,7 +567,7 @@
         "dotnet/tests/PolyTransit.AzureServiceBus.Tests/AzureFailedMessageAdminTests.cs",
         "dotnet/tests/PolyTransit.AwsSnsSqs.Tests/AwsSnsSqsUnitTests.cs"
       ],
-      "note": "Library API only (inspect, count, replay as AzureFailedMessageAdmin and AwsFailedMessageAdmin; no CLI, and purge is reserved and not offered): the capability model of docs/failed-messages-design.md, proved on the Service Bus emulator and LocalStack, not on a real account yet (#295). Azure inspects by peek; SQS has no peek, so inspect receives and releases and counts are approximate."
+      "note": "Library API only (inspect, count, replay as AzureFailedMessageAdmin and AwsFailedMessageAdmin; no CLI, and purge is reserved and not offered): the capability model of docs/failed-messages-design.md, proved on the Service Bus emulator and LocalStack, and on a real Service Bus namespace and a real AWS account (Python run 4, 2026-12-20; the others run 5, 2026-12-21). A real SNS adds no reason to subscription dead-letter messages, so that record's native reason is null. Azure inspects by peek; SQS has no peek, so inspect receives and releases and counts are approximate."
     },
     "python-cloud-admin": {
       "sources": [
@@ -579,7 +579,7 @@
         "python/tests/test_azure_servicebus_admin.py",
         "python/tests/test_aws_sns_sqs_admin.py"
       ],
-      "note": "Library API only (inspect, count, replay as AzureFailedMessageAdmin and AwsFailedMessageAdmin; no CLI, and purge is reserved and not offered), with the same record, flags, audit lines and refusals as the .NET library: proved on the Service Bus emulator and LocalStack plus fake-client tests of a refused permission and an interrupted replay, not on a real account yet (#295). Azure inspects by peek; SQS has no peek, so inspect receives and releases and counts are approximate."
+      "note": "Library API only (inspect, count, replay as AzureFailedMessageAdmin and AwsFailedMessageAdmin; no CLI, and purge is reserved and not offered), with the same record, flags, audit lines and refusals as the .NET library: proved on the Service Bus emulator and LocalStack plus fake-client tests of a refused permission and an interrupted replay, and on a real Service Bus namespace and a real AWS account (Python run 4, 2026-12-20; the others run 5, 2026-12-21). A real SNS adds no reason to subscription dead-letter messages, so that record's native reason is null. Azure inspects by peek; SQS has no peek, so inspect receives and releases and counts are approximate."
     },
     "typescript-cloud-admin": {
       "sources": [
@@ -591,7 +591,7 @@
         "typescript/test/azure-servicebus-admin.test.ts",
         "typescript/test/aws-sns-sqs-admin.test.ts"
       ],
-      "note": "Library API only (inspect, count, replay as AzureFailedMessageAdmin and AwsFailedMessageAdmin; no CLI, and purge is reserved and not offered), with the same record, flags, audit lines and refusals as the .NET and Python libraries: proved on the Service Bus emulator and LocalStack plus fake-client tests of a refused permission and an interrupted replay, not on a real account yet (#295). Azure inspects by peek; SQS has no peek, so inspect receives and releases and counts are approximate."
+      "note": "Library API only (inspect, count, replay as AzureFailedMessageAdmin and AwsFailedMessageAdmin; no CLI, and purge is reserved and not offered), with the same record, flags, audit lines and refusals as the .NET and Python libraries: proved on the Service Bus emulator and LocalStack plus fake-client tests of a refused permission and an interrupted replay, and on a real Service Bus namespace and a real AWS account (Python run 4, 2026-12-20; the others run 5, 2026-12-21). A real SNS adds no reason to subscription dead-letter messages, so that record's native reason is null. Azure inspects by peek; SQS has no peek, so inspect receives and releases and counts are approximate."
     },
     "go-cloud-admin": {
       "sources": [
@@ -603,7 +603,7 @@
         "go/azureservicebus/admin_test.go",
         "go/awssnssqs/admin_test.go"
       ],
-      "note": "Library API only (inspect, count, replay as FailedMessageAdmin in go/azureservicebus and go/awssnssqs; no CLI, and purge is reserved and not offered), with the same record, flags, audit lines and refusals as the .NET, Python and TypeScript libraries: proved on the Service Bus emulator and LocalStack plus fake-client tests of a refused permission and an interrupted replay, not on a real account yet (#295). Azure inspects by peek; the Azure SDK for Go cannot open a transfer dead-letter queue, so that one is refused except for its management-API count. SQS has no peek, so inspect receives and releases and counts are approximate."
+      "note": "Library API only (inspect, count, replay as FailedMessageAdmin in go/azureservicebus and go/awssnssqs; no CLI, and purge is reserved and not offered), with the same record, flags, audit lines and refusals as the .NET, Python and TypeScript libraries: proved on the Service Bus emulator and LocalStack plus fake-client tests of a refused permission and an interrupted replay, and on a real Service Bus namespace and a real AWS account (Python run 4, 2026-12-20; the others run 5, 2026-12-21). A real SNS adds no reason to subscription dead-letter messages, so that record's native reason is null. Azure inspects by peek; the Azure SDK for Go cannot open a transfer dead-letter queue, so that one is refused except for its management-API count. SQS has no peek, so inspect receives and releases and counts are approximate."
     },
     "net-azure-replies": {
       "sources": [
@@ -616,7 +616,7 @@
         "dotnet/tests/PolyTransit.IntegrationTests/AzureServiceBusTransportConformanceTests.cs",
         "dotnet/tests/PolyTransit.Transport.Conformance/TransportConformanceTests.cs"
       ],
-      "note": "Request/reply on Azure Service Bus: one session-enabled queue <application>._reply, one session per process. The shared transport conformance scenarios and the end-to-end tests run against the Service Bus emulator; no real-namespace run yet."
+      "note": "Request/reply on Azure Service Bus: one session-enabled queue <application>._reply, one session per process. The shared transport conformance scenarios and the end-to-end tests run against the Service Bus emulator; also run on a real namespace (run 5, 2026-12-21)."
     },
     "net-aws-replies": {
       "sources": [
@@ -629,7 +629,7 @@
         "dotnet/tests/PolyTransit.IntegrationTests/AwsSnsSqsTransportConformanceTests.cs",
         "dotnet/tests/PolyTransit.Transport.Conformance/TransportConformanceTests.cs"
       ],
-      "note": "Request/reply on AWS SNS/SQS: one short-lived reply queue per process, created by the first request, read only while a request is pending, deleted at a graceful stop, abandoned ones swept at the next start. Shared conformance scenarios and end-to-end tests run against LocalStack; no real-account run yet."
+      "note": "Request/reply on AWS SNS/SQS: one short-lived reply queue per process, created by the first request, read only while a request is pending, deleted at a graceful stop, abandoned ones swept at the next start. Shared conformance scenarios and end-to-end tests run against LocalStack; also run on a real account (run 5, 2026-12-21)."
     },
     "python-azure-replies": {
       "sources": [
@@ -640,7 +640,7 @@
       "tests": [
         "python/tests/test_azure_servicebus.py"
       ],
-      "note": "Request/reply on Azure Service Bus with the .NET wire: one session-enabled queue <application>._reply, one session per process, replies with a one-minute TTL. Tests run against the Service Bus emulator, including a requester and a responder written the way the .NET transport writes its messages (raw wire, not the .NET assembly); no real-namespace run yet."
+      "note": "Request/reply on Azure Service Bus with the .NET wire: one session-enabled queue <application>._reply, one session per process, replies with a one-minute TTL. Tests run against the Service Bus emulator, including a requester and a responder written the way the .NET transport writes its messages (raw wire, not the .NET assembly); also run on a real namespace (run 5, 2026-12-21)."
     },
     "python-aws-replies": {
       "sources": [
@@ -651,7 +651,7 @@
       "tests": [
         "python/tests/test_aws_sns_sqs.py"
       ],
-      "note": "Request/reply on AWS SNS/SQS with the .NET wire: one short-lived reply queue per process, created by the first request, read only while a request is pending, deleted at a graceful stop, abandoned ones swept at the next start. Tests run against LocalStack, including a requester and a responder written the way the .NET transport writes its messages (raw wire, not the .NET assembly); no real-account run yet."
+      "note": "Request/reply on AWS SNS/SQS with the .NET wire: one short-lived reply queue per process, created by the first request, read only while a request is pending, deleted at a graceful stop, abandoned ones swept at the next start. Tests run against LocalStack, including a requester and a responder written the way the .NET transport writes its messages (raw wire, not the .NET assembly); also run on a real account (run 5, 2026-12-21)."
     },
     "typescript-azure-replies": {
       "sources": [
@@ -662,7 +662,7 @@
       "tests": [
         "typescript/test/azure-servicebus.test.ts"
       ],
-      "note": "Request/reply on Azure Service Bus with the .NET wire: one session-enabled queue <application>._reply, one session per process, replies with a one-minute TTL. Tests run against the Service Bus emulator, including a requester and a responder written the way the .NET transport writes its messages (raw wire, not the .NET assembly); no real-namespace run yet."
+      "note": "Request/reply on Azure Service Bus with the .NET wire: one session-enabled queue <application>._reply, one session per process, replies with a one-minute TTL. Tests run against the Service Bus emulator, including a requester and a responder written the way the .NET transport writes its messages (raw wire, not the .NET assembly); also run on a real namespace (run 5, 2026-12-21)."
     },
     "typescript-aws-replies": {
       "sources": [
@@ -673,7 +673,7 @@
       "tests": [
         "typescript/test/aws-sns-sqs.test.ts"
       ],
-      "note": "Request/reply on AWS SNS/SQS with the .NET wire: one short-lived reply queue per process, created by the first request, read only while a request is pending, deleted at a graceful stop, abandoned ones swept at the next start. Tests run against LocalStack, including a requester and a responder written the way the .NET transport writes its messages (raw wire, not the .NET assembly); no real-account run yet."
+      "note": "Request/reply on AWS SNS/SQS with the .NET wire: one short-lived reply queue per process, created by the first request, read only while a request is pending, deleted at a graceful stop, abandoned ones swept at the next start. Tests run against LocalStack, including a requester and a responder written the way the .NET transport writes its messages (raw wire, not the .NET assembly); also run on a real account (run 5, 2026-12-21)."
     },
     "go-azure-replies": {
       "sources": [
@@ -684,7 +684,7 @@
       "tests": [
         "go/azureservicebus/requests_test.go"
       ],
-      "note": "Request/reply on Azure Service Bus with the .NET wire: one session-enabled queue <application>._reply, one session per process, replies with a one-minute TTL. Tests run against the Service Bus emulator, including a requester and a responder written the way the .NET transport writes its messages (raw wire, not the .NET assembly); no real-namespace run yet."
+      "note": "Request/reply on Azure Service Bus with the .NET wire: one session-enabled queue <application>._reply, one session per process, replies with a one-minute TTL. Tests run against the Service Bus emulator, including a requester and a responder written the way the .NET transport writes its messages (raw wire, not the .NET assembly); also run on a real namespace (run 5, 2026-12-21)."
     },
     "go-aws-replies": {
       "sources": [
@@ -695,7 +695,7 @@
       "tests": [
         "go/awssnssqs/requests_test.go"
       ],
-      "note": "Request/reply on AWS SNS/SQS with the .NET wire: one short-lived reply queue per process, created by the first request, read only while a request is pending, deleted at a graceful stop, abandoned ones swept at the next start. Tests run against LocalStack, including a requester and a responder written the way the .NET transport writes its messages (raw wire, not the .NET assembly); no real-account run yet."
+      "note": "Request/reply on AWS SNS/SQS with the .NET wire: one short-lived reply queue per process, created by the first request, read only while a request is pending, deleted at a graceful stop, abandoned ones swept at the next start. Tests run against LocalStack, including a requester and a responder written the way the .NET transport writes its messages (raw wire, not the .NET assembly); also run on a real account (run 5, 2026-12-21)."
     },
     "gateway-azure-scheduling": {
       "sources": [
@@ -730,7 +730,7 @@
         "dotnet/tests/PolyTransit.IntegrationTests/AzureContractNotificationTests.cs",
         "dotnet/tests/PolyTransit.IntegrationTests/RegistryCloudNotifierTests.cs"
       ],
-      "note": "The registry announces on the topic polytransit.contracts and the listener refreshes the announced version (refresh_on_notification semantics) on the Service Bus emulator. The emulator has no management API, so the per-instance subscription (created with Manage on the topic, deleted at stop) is not exercised there: the tests listen on a named subscription (NotificationSubscription). Not run on a real namespace (#295)."
+      "note": "The registry announces on the topic polytransit.contracts and the listener refreshes the announced version (refresh_on_notification semantics) on the Service Bus emulator. The emulator has no management API, so the per-instance subscription (created with Manage on the topic, deleted at stop) is not exercised there: the tests listen on a named subscription (NotificationSubscription). Run on a real namespace (run 4, 2026-12-20)."
     },
     "net-aws-notifications": {
       "sources": [
@@ -741,7 +741,7 @@
         "dotnet/tests/PolyTransit.IntegrationTests/AwsContractNotificationTests.cs",
         "dotnet/tests/PolyTransit.IntegrationTests/RegistryCloudNotifierTests.cs"
       ],
-      "note": "The registry publishes to the SNS topic pt-polytransit_pcontracts and every instance refreshes the announced version through its own queue and subscription (created and removed by the listener, or a named NotificationQueue), tested on LocalStack. LocalStack does not enforce IAM, so the refusal of a missing right is not exercised; not run on a real account (#295)."
+      "note": "The registry publishes to the SNS topic pt-polytransit_pcontracts and every instance refreshes the announced version through its own queue and subscription (created and removed by the listener, or a named NotificationQueue), tested on LocalStack. LocalStack does not enforce IAM, so the refusal of a missing right is not exercised; run on a real account (run 4, 2026-12-20)."
     },
     "python-azure-notifications": {
       "sources": [
@@ -750,7 +750,7 @@
       "tests": [
         "python/tests/test_azure_servicebus_notifications.py"
       ],
-      "note": "The Python Azure transport listens on the topic polytransit.contracts (the .NET registry announces on it) and the runtime refreshes the announced version. Tested on a Service Bus emulator of its own with a named subscription only (the emulator has no management API); the per-process subscription (needs Manage) is not exercised and nothing ran on a real namespace (#295)."
+      "note": "The Python Azure transport listens on the topic polytransit.contracts (the .NET registry announces on it) and the runtime refreshes the announced version. Tested on a Service Bus emulator of its own with a named subscription only (the emulator has no management API); the per-process subscription (needs Manage) was exercised on a real namespace (run 4, 2026-12-20)."
     },
     "python-aws-notifications": {
       "sources": [
@@ -759,7 +759,7 @@
       "tests": [
         "python/tests/test_aws_sns_sqs_notifications.py"
       ],
-      "note": "The Python AWS transport listens through its own queue and SNS subscription on pt-polytransit_pcontracts (or a named queue), removed at stop, recreated when swept. Tested on LocalStack, which does not enforce IAM; nothing ran on a real account (#295)."
+      "note": "The Python AWS transport listens through its own queue and SNS subscription on pt-polytransit_pcontracts (or a named queue), removed at stop, recreated when swept. Tested on LocalStack, which does not enforce IAM; it also ran on a real account (run 4, 2026-12-20)."
     },
     "typescript-azure-notifications": {
       "sources": [
@@ -768,7 +768,7 @@
       "tests": [
         "typescript/test/azure-servicebus-notifications.test.ts"
       ],
-      "note": "The TypeScript Azure transport listens on the topic polytransit.contracts (the .NET registry announces on it) and the runtime refreshes the announced version. Tested on a Service Bus emulator of its own with a named subscription only (the emulator has no management API); the per-process subscription (needs Manage) is not exercised and nothing ran on a real namespace (#295)."
+      "note": "The TypeScript Azure transport listens on the topic polytransit.contracts (the .NET registry announces on it) and the runtime refreshes the announced version. Tested on a Service Bus emulator of its own with a named subscription only (the emulator has no management API); the per-process subscription (needs Manage) was exercised on a real namespace (run 4, 2026-12-20)."
     },
     "typescript-aws-notifications": {
       "sources": [
@@ -777,7 +777,7 @@
       "tests": [
         "typescript/test/aws-sns-sqs-notifications.test.ts"
       ],
-      "note": "The TypeScript AWS transport listens through its own queue and SNS subscription on pt-polytransit_pcontracts (or a named queue), removed at stop, recreated when swept. Tested on LocalStack, which does not enforce IAM; nothing ran on a real account (#295)."
+      "note": "The TypeScript AWS transport listens through its own queue and SNS subscription on pt-polytransit_pcontracts (or a named queue), removed at stop, recreated when swept. Tested on LocalStack, which does not enforce IAM; it also ran on a real account (run 4, 2026-12-20)."
     },
     "go-azure-notifications": {
       "sources": [
@@ -786,7 +786,7 @@
       "tests": [
         "go/azureservicebus/notifications_test.go"
       ],
-      "note": "The Go Azure transport listens on the topic polytransit.contracts (the .NET registry announces on it) and the runtime refreshes the announced version. Tested on a Service Bus emulator of its own with a named subscription only (the emulator has no management API); the per-process subscription (needs Manage) is not exercised and nothing ran on a real namespace (#295)."
+      "note": "The Go Azure transport listens on the topic polytransit.contracts (the .NET registry announces on it) and the runtime refreshes the announced version. Tested on a Service Bus emulator of its own with a named subscription only (the emulator has no management API); the per-process subscription (needs Manage) was exercised on a real namespace (run 4, 2026-12-20)."
     },
     "go-aws-notifications": {
       "sources": [
@@ -795,7 +795,7 @@
       "tests": [
         "go/awssnssqs/notifications_test.go"
       ],
-      "note": "The Go AWS transport listens through its own queue and SNS subscription on pt-polytransit_pcontracts (or a named queue), removed at stop, recreated when swept. Tested on LocalStack, which does not enforce IAM; nothing ran on a real account (#295)."
+      "note": "The Go AWS transport listens through its own queue and SNS subscription on pt-polytransit_pcontracts (or a named queue), removed at stop, recreated when swept. Tested on LocalStack, which does not enforce IAM; it also ran on a real account (run 4, 2026-12-20)."
     }
   },
   "rows": [
@@ -925,6 +925,21 @@
               "notifications"
             ],
             "cleanup": "swept"
+          },
+          {
+            "url": "https://github.com/tomlazelle/PolyTransitProject/actions/runs/50723821632",
+            "date": "2026-12-21",
+            "commit": "3cd5f43a25243a100f3f324aac9a820f3161fa37",
+            "features": [
+              "pubsub",
+              "commands",
+              "replies",
+              "inbox",
+              "outbox",
+              "notifications",
+              "admin"
+            ],
+            "cleanup": "swept"
           }
         ]
       },
@@ -1045,6 +1060,21 @@
               "inbox",
               "outbox",
               "notifications"
+            ],
+            "cleanup": "swept"
+          },
+          {
+            "url": "https://github.com/tomlazelle/PolyTransitProject/actions/runs/50723821632",
+            "date": "2026-12-21",
+            "commit": "3cd5f43a25243a100f3f324aac9a820f3161fa37",
+            "features": [
+              "pubsub",
+              "commands",
+              "replies",
+              "inbox",
+              "outbox",
+              "notifications",
+              "admin"
             ],
             "cleanup": "swept"
           }
@@ -1245,6 +1275,21 @@
               "admin"
             ],
             "cleanup": "swept"
+          },
+          {
+            "url": "https://github.com/tomlazelle/PolyTransitProject/actions/runs/50723821632",
+            "date": "2026-12-21",
+            "commit": "3cd5f43a25243a100f3f324aac9a820f3161fa37",
+            "features": [
+              "pubsub",
+              "commands",
+              "replies",
+              "inbox",
+              "outbox",
+              "notifications",
+              "admin"
+            ],
+            "cleanup": "swept"
           }
         ]
       },
@@ -1363,6 +1408,21 @@
             "features": [
               "pubsub",
               "commands",
+              "inbox",
+              "outbox",
+              "notifications",
+              "admin"
+            ],
+            "cleanup": "swept"
+          },
+          {
+            "url": "https://github.com/tomlazelle/PolyTransitProject/actions/runs/50723821632",
+            "date": "2026-12-21",
+            "commit": "3cd5f43a25243a100f3f324aac9a820f3161fa37",
+            "features": [
+              "pubsub",
+              "commands",
+              "replies",
               "inbox",
               "outbox",
               "notifications",
@@ -1568,6 +1628,21 @@
               "notifications"
             ],
             "cleanup": "swept"
+          },
+          {
+            "url": "https://github.com/tomlazelle/PolyTransitProject/actions/runs/50723821632",
+            "date": "2026-12-21",
+            "commit": "3cd5f43a25243a100f3f324aac9a820f3161fa37",
+            "features": [
+              "pubsub",
+              "commands",
+              "replies",
+              "inbox",
+              "outbox",
+              "notifications",
+              "admin"
+            ],
+            "cleanup": "swept"
           }
         ]
       },
@@ -1689,6 +1764,21 @@
               "inbox",
               "outbox",
               "notifications"
+            ],
+            "cleanup": "swept"
+          },
+          {
+            "url": "https://github.com/tomlazelle/PolyTransitProject/actions/runs/50723821632",
+            "date": "2026-12-21",
+            "commit": "3cd5f43a25243a100f3f324aac9a820f3161fa37",
+            "features": [
+              "pubsub",
+              "commands",
+              "replies",
+              "inbox",
+              "outbox",
+              "notifications",
+              "admin"
             ],
             "cleanup": "swept"
           }
@@ -1890,6 +1980,21 @@
               "notifications"
             ],
             "cleanup": "swept"
+          },
+          {
+            "url": "https://github.com/tomlazelle/PolyTransitProject/actions/runs/50723821632",
+            "date": "2026-12-21",
+            "commit": "3cd5f43a25243a100f3f324aac9a820f3161fa37",
+            "features": [
+              "pubsub",
+              "commands",
+              "replies",
+              "inbox",
+              "outbox",
+              "notifications",
+              "admin"
+            ],
+            "cleanup": "swept"
           }
         ]
       },
@@ -2011,6 +2116,21 @@
               "inbox",
               "outbox",
               "notifications"
+            ],
+            "cleanup": "swept"
+          },
+          {
+            "url": "https://github.com/tomlazelle/PolyTransitProject/actions/runs/50723821632",
+            "date": "2026-12-21",
+            "commit": "3cd5f43a25243a100f3f324aac9a820f3161fa37",
+            "features": [
+              "pubsub",
+              "commands",
+              "replies",
+              "inbox",
+              "outbox",
+              "notifications",
+              "admin"
             ],
             "cleanup": "swept"
           }
