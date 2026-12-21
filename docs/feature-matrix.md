@@ -16,16 +16,16 @@ Source and test links show implementation and coverage, **not execution results*
 
 | Feature | RabbitMQ | Azure Service Bus | AWS SNS/SQS Standard |
 | --- | --- | --- | --- |
-| pubsub | native ([net-rabbitmq](#evidence-net-rabbitmq)) | native ([net-azure-service-bus](#evidence-net-azure-service-bus)) · **live 2026-12-20** | native ([net-aws-sns-sqs](#evidence-net-aws-sns-sqs)) · **live 2026-12-20** |
-| commands | native ([net-rabbitmq](#evidence-net-rabbitmq)) | native ([net-azure-service-bus](#evidence-net-azure-service-bus)) · **live 2026-12-20** | native ([net-aws-sns-sqs](#evidence-net-aws-sns-sqs)) · **live 2026-12-20** |
-| replies | native ([net-replies](#evidence-net-replies)) | native ([net-azure-replies](#evidence-net-azure-replies)) | native ([net-aws-replies](#evidence-net-aws-replies)) |
+| pubsub | native ([net-rabbitmq](#evidence-net-rabbitmq)) | native ([net-azure-service-bus](#evidence-net-azure-service-bus)) · **live 2026-12-21** | native ([net-aws-sns-sqs](#evidence-net-aws-sns-sqs)) · **live 2026-12-21** |
+| commands | native ([net-rabbitmq](#evidence-net-rabbitmq)) | native ([net-azure-service-bus](#evidence-net-azure-service-bus)) · **live 2026-12-21** | native ([net-aws-sns-sqs](#evidence-net-aws-sns-sqs)) · **live 2026-12-21** |
+| replies | native ([net-replies](#evidence-net-replies)) | native ([net-azure-replies](#evidence-net-azure-replies)) · **live 2026-12-21** | native ([net-aws-replies](#evidence-net-aws-replies)) · **live 2026-12-21** |
 | validation | native ([net-validation](#evidence-net-validation)) | native ([net-validation](#evidence-net-validation)) | native ([net-validation](#evidence-net-validation)) |
-| inbox | native ([net-inbox](#evidence-net-inbox)) | native ([net-inbox](#evidence-net-inbox)) · **live 2026-12-20** | native ([net-inbox](#evidence-net-inbox)) · **live 2026-12-20** |
-| outbox | native ([net-outbox](#evidence-net-outbox)) | native ([net-outbox](#evidence-net-outbox)) · **live 2026-12-20** | native ([net-outbox](#evidence-net-outbox)) · **live 2026-12-20** |
+| inbox | native ([net-inbox](#evidence-net-inbox)) | native ([net-inbox](#evidence-net-inbox)) · **live 2026-12-21** | native ([net-inbox](#evidence-net-inbox)) · **live 2026-12-21** |
+| outbox | native ([net-outbox](#evidence-net-outbox)) | native ([net-outbox](#evidence-net-outbox)) · **live 2026-12-21** | native ([net-outbox](#evidence-net-outbox)) · **live 2026-12-21** |
 | scheduling | native ([net-scheduling](#evidence-net-scheduling)) | native ([net-scheduling](#evidence-net-scheduling)) | native ([net-scheduling](#evidence-net-scheduling)) |
 | refresh | native ([net-refresh](#evidence-net-refresh)) | native ([net-refresh](#evidence-net-refresh)) | native ([net-refresh](#evidence-net-refresh)) |
-| notifications | native ([net-notifications](#evidence-net-notifications)) | native ([net-azure-notifications](#evidence-net-azure-notifications)) · **live 2026-12-20** | native ([net-aws-notifications](#evidence-net-aws-notifications)) · **live 2026-12-20** |
-| admin | native ([net-admin](#evidence-net-admin)) | native ([net-cloud-admin](#evidence-net-cloud-admin)) | native ([net-cloud-admin](#evidence-net-cloud-admin)) |
+| notifications | native ([net-notifications](#evidence-net-notifications)) | native ([net-azure-notifications](#evidence-net-azure-notifications)) · **live 2026-12-21** | native ([net-aws-notifications](#evidence-net-aws-notifications)) · **live 2026-12-21** |
+| admin | native ([net-admin](#evidence-net-admin)) | native ([net-cloud-admin](#evidence-net-cloud-admin)) · **live 2026-12-21** | native ([net-cloud-admin](#evidence-net-cloud-admin)) · **live 2026-12-21** |
 | generation | shared-tooling ([dotnet-generation](#evidence-dotnet-generation)) | shared-tooling ([dotnet-generation](#evidence-dotnet-generation)) | shared-tooling ([dotnet-generation](#evidence-dotnet-generation)) |
 
 Real-cloud evidence: rabbitmq: **not-applicable**; azure-service-bus: **passed**; aws-sns-sqs: **passed**.
@@ -38,6 +38,8 @@ Real-cloud evidence: rabbitmq: **not-applicable**; azure-service-bus: **passed**
 
 - azure-service-bus: [2026-12-20](https://github.com/tomlazelle/PolyTransitProject/actions/runs/50692734452), commit `2624cdaa58afcef830ad7231ba78ed2de6b9fc24`, exercised: pubsub, commands, inbox, outbox, notifications; cleanup: swept.
 
+- azure-service-bus: [2026-12-21](https://github.com/tomlazelle/PolyTransitProject/actions/runs/50723821632), commit `3cd5f43a25243a100f3f324aac9a820f3161fa37`, exercised: pubsub, commands, replies, inbox, outbox, notifications, admin; cleanup: swept.
+
 - aws-sns-sqs: [2026-12-16](https://github.com/tomlazelle/PolyTransitProject/actions/runs/49904207601), commit `ce6558393ed2e0b714ca13b1e81528378b4870a8`, exercised: pubsub, commands, outbox; cleanup: swept.
 
 - aws-sns-sqs: [2026-12-16](https://github.com/tomlazelle/PolyTransitProject/actions/runs/49916154018), commit `ede557e7606dfe60905393f392f1a4401fc89da5`, exercised: pubsub, commands, inbox, outbox; cleanup: swept.
@@ -46,20 +48,22 @@ Real-cloud evidence: rabbitmq: **not-applicable**; azure-service-bus: **passed**
 
 - aws-sns-sqs: [2026-12-20](https://github.com/tomlazelle/PolyTransitProject/actions/runs/50692734452), commit `2624cdaa58afcef830ad7231ba78ed2de6b9fc24`, exercised: pubsub, commands, inbox, outbox, notifications; cleanup: swept.
 
+- aws-sns-sqs: [2026-12-21](https://github.com/tomlazelle/PolyTransitProject/actions/runs/50723821632), commit `3cd5f43a25243a100f3f324aac9a820f3161fa37`, exercised: pubsub, commands, replies, inbox, outbox, notifications, admin; cleanup: swept.
+
 ## python
 
 | Feature | RabbitMQ | Azure Service Bus | AWS SNS/SQS Standard |
 | --- | --- | --- | --- |
-| pubsub | native ([python-pubsub](#evidence-python-pubsub)) | native ([python-azure-events](#evidence-python-azure-events)) · **live 2026-12-20** | native ([python-aws-events](#evidence-python-aws-events)) · **live 2026-12-20** |
-| commands | native ([python-commands](#evidence-python-commands)) | native ([python-azure-events](#evidence-python-azure-events)) · **live 2026-12-20** | native ([python-aws-events](#evidence-python-aws-events)) · **live 2026-12-20** |
-| replies | native ([python-replies](#evidence-python-replies)) | native ([python-azure-replies](#evidence-python-azure-replies)) | native ([python-aws-replies](#evidence-python-aws-replies)) |
+| pubsub | native ([python-pubsub](#evidence-python-pubsub)) | native ([python-azure-events](#evidence-python-azure-events)) · **live 2026-12-21** | native ([python-aws-events](#evidence-python-aws-events)) · **live 2026-12-21** |
+| commands | native ([python-commands](#evidence-python-commands)) | native ([python-azure-events](#evidence-python-azure-events)) · **live 2026-12-21** | native ([python-aws-events](#evidence-python-aws-events)) · **live 2026-12-21** |
+| replies | native ([python-replies](#evidence-python-replies)) | native ([python-azure-replies](#evidence-python-azure-replies)) · **live 2026-12-21** | native ([python-aws-replies](#evidence-python-aws-replies)) · **live 2026-12-21** |
 | validation | native ([python-validation](#evidence-python-validation)) | native ([python-azure-events](#evidence-python-azure-events)) | native ([python-aws-events](#evidence-python-aws-events)) |
-| inbox | native ([python-inbox](#evidence-python-inbox)) | native ([python-azure-events](#evidence-python-azure-events)) · **live 2026-12-20** | native ([python-aws-events](#evidence-python-aws-events)) · **live 2026-12-20** |
-| outbox | native ([python-outbox](#evidence-python-outbox)) | native ([python-azure-events](#evidence-python-azure-events), [python-outbox](#evidence-python-outbox)) · **live 2026-12-20** | native ([python-aws-events](#evidence-python-aws-events), [python-outbox](#evidence-python-outbox)) · **live 2026-12-20** |
+| inbox | native ([python-inbox](#evidence-python-inbox)) | native ([python-azure-events](#evidence-python-azure-events)) · **live 2026-12-21** | native ([python-aws-events](#evidence-python-aws-events)) · **live 2026-12-21** |
+| outbox | native ([python-outbox](#evidence-python-outbox)) | native ([python-azure-events](#evidence-python-azure-events), [python-outbox](#evidence-python-outbox)) · **live 2026-12-21** | native ([python-aws-events](#evidence-python-aws-events), [python-outbox](#evidence-python-outbox)) · **live 2026-12-21** |
 | scheduling | gateway ([python-scheduling](#evidence-python-scheduling)) | gateway ([python-scheduling](#evidence-python-scheduling), [gateway-azure-scheduling](#evidence-gateway-azure-scheduling)) | gateway ([python-scheduling](#evidence-python-scheduling), [gateway-aws-scheduling](#evidence-gateway-aws-scheduling)) |
 | refresh | native ([python-refresh](#evidence-python-refresh)) | native ([python-refresh](#evidence-python-refresh)) | native ([python-refresh](#evidence-python-refresh)) |
-| notifications | native ([python-notifications](#evidence-python-notifications)) | native ([python-azure-notifications](#evidence-python-azure-notifications)) · **live 2026-12-20** | native ([python-aws-notifications](#evidence-python-aws-notifications)) · **live 2026-12-20** |
-| admin | native ([python-admin](#evidence-python-admin)) | native ([python-cloud-admin](#evidence-python-cloud-admin)) · **live 2026-12-20** | native ([python-cloud-admin](#evidence-python-cloud-admin)) · **live 2026-12-20** |
+| notifications | native ([python-notifications](#evidence-python-notifications)) | native ([python-azure-notifications](#evidence-python-azure-notifications)) · **live 2026-12-21** | native ([python-aws-notifications](#evidence-python-aws-notifications)) · **live 2026-12-21** |
+| admin | native ([python-admin](#evidence-python-admin)) | native ([python-cloud-admin](#evidence-python-cloud-admin)) · **live 2026-12-21** | native ([python-cloud-admin](#evidence-python-cloud-admin)) · **live 2026-12-21** |
 | generation | shared-tooling ([python-generation](#evidence-python-generation)) | shared-tooling ([python-generation](#evidence-python-generation)) | shared-tooling ([python-generation](#evidence-python-generation)) |
 
 Real-cloud evidence: rabbitmq: **not-applicable**; azure-service-bus: **passed**; aws-sns-sqs: **passed**.
@@ -72,6 +76,8 @@ Real-cloud evidence: rabbitmq: **not-applicable**; azure-service-bus: **passed**
 
 - azure-service-bus: [2026-12-20](https://github.com/tomlazelle/PolyTransitProject/actions/runs/50692734452), commit `2624cdaa58afcef830ad7231ba78ed2de6b9fc24`, exercised: pubsub, commands, inbox, outbox, notifications, admin; cleanup: swept.
 
+- azure-service-bus: [2026-12-21](https://github.com/tomlazelle/PolyTransitProject/actions/runs/50723821632), commit `3cd5f43a25243a100f3f324aac9a820f3161fa37`, exercised: pubsub, commands, replies, inbox, outbox, notifications, admin; cleanup: swept.
+
 - aws-sns-sqs: [2026-12-16](https://github.com/tomlazelle/PolyTransitProject/actions/runs/49904207601), commit `ce6558393ed2e0b714ca13b1e81528378b4870a8`, exercised: pubsub, commands; cleanup: swept.
 
 - aws-sns-sqs: [2026-12-16](https://github.com/tomlazelle/PolyTransitProject/actions/runs/49916154018), commit `ede557e7606dfe60905393f392f1a4401fc89da5`, exercised: pubsub, commands, inbox, outbox; cleanup: swept.
@@ -80,20 +86,22 @@ Real-cloud evidence: rabbitmq: **not-applicable**; azure-service-bus: **passed**
 
 - aws-sns-sqs: [2026-12-20](https://github.com/tomlazelle/PolyTransitProject/actions/runs/50692734452), commit `2624cdaa58afcef830ad7231ba78ed2de6b9fc24`, exercised: pubsub, commands, inbox, outbox, notifications, admin; cleanup: swept.
 
+- aws-sns-sqs: [2026-12-21](https://github.com/tomlazelle/PolyTransitProject/actions/runs/50723821632), commit `3cd5f43a25243a100f3f324aac9a820f3161fa37`, exercised: pubsub, commands, replies, inbox, outbox, notifications, admin; cleanup: swept.
+
 ## typescript
 
 | Feature | RabbitMQ | Azure Service Bus | AWS SNS/SQS Standard |
 | --- | --- | --- | --- |
-| pubsub | native ([typescript-pubsub](#evidence-typescript-pubsub)) | native ([typescript-azure-servicebus](#evidence-typescript-azure-servicebus)) · **live 2026-12-20** | native ([typescript-aws-events](#evidence-typescript-aws-events)) · **live 2026-12-20** |
-| commands | native ([typescript-commands](#evidence-typescript-commands)) | native ([typescript-azure-servicebus](#evidence-typescript-azure-servicebus)) · **live 2026-12-20** | native ([typescript-aws-events](#evidence-typescript-aws-events)) · **live 2026-12-20** |
-| replies | native ([typescript-replies](#evidence-typescript-replies)) | native ([typescript-azure-replies](#evidence-typescript-azure-replies)) | native ([typescript-aws-replies](#evidence-typescript-aws-replies)) |
+| pubsub | native ([typescript-pubsub](#evidence-typescript-pubsub)) | native ([typescript-azure-servicebus](#evidence-typescript-azure-servicebus)) · **live 2026-12-21** | native ([typescript-aws-events](#evidence-typescript-aws-events)) · **live 2026-12-21** |
+| commands | native ([typescript-commands](#evidence-typescript-commands)) | native ([typescript-azure-servicebus](#evidence-typescript-azure-servicebus)) · **live 2026-12-21** | native ([typescript-aws-events](#evidence-typescript-aws-events)) · **live 2026-12-21** |
+| replies | native ([typescript-replies](#evidence-typescript-replies)) | native ([typescript-azure-replies](#evidence-typescript-azure-replies)) · **live 2026-12-21** | native ([typescript-aws-replies](#evidence-typescript-aws-replies)) · **live 2026-12-21** |
 | validation | native ([typescript-validation](#evidence-typescript-validation)) | native ([typescript-azure-servicebus](#evidence-typescript-azure-servicebus)) | native ([typescript-aws-events](#evidence-typescript-aws-events)) |
-| inbox | native ([typescript-inbox](#evidence-typescript-inbox)) | native ([typescript-azure-servicebus](#evidence-typescript-azure-servicebus)) · **live 2026-12-20** | native ([typescript-aws-events](#evidence-typescript-aws-events)) · **live 2026-12-20** |
-| outbox | native ([typescript-outbox](#evidence-typescript-outbox)) | native ([typescript-azure-servicebus](#evidence-typescript-azure-servicebus), [typescript-outbox](#evidence-typescript-outbox)) · **live 2026-12-20** | native ([typescript-aws-events](#evidence-typescript-aws-events), [typescript-outbox](#evidence-typescript-outbox)) · **live 2026-12-20** |
+| inbox | native ([typescript-inbox](#evidence-typescript-inbox)) | native ([typescript-azure-servicebus](#evidence-typescript-azure-servicebus)) · **live 2026-12-21** | native ([typescript-aws-events](#evidence-typescript-aws-events)) · **live 2026-12-21** |
+| outbox | native ([typescript-outbox](#evidence-typescript-outbox)) | native ([typescript-azure-servicebus](#evidence-typescript-azure-servicebus), [typescript-outbox](#evidence-typescript-outbox)) · **live 2026-12-21** | native ([typescript-aws-events](#evidence-typescript-aws-events), [typescript-outbox](#evidence-typescript-outbox)) · **live 2026-12-21** |
 | scheduling | gateway ([typescript-scheduling](#evidence-typescript-scheduling)) | gateway ([typescript-scheduling](#evidence-typescript-scheduling), [gateway-azure-scheduling](#evidence-gateway-azure-scheduling)) | gateway ([typescript-scheduling](#evidence-typescript-scheduling), [gateway-aws-scheduling](#evidence-gateway-aws-scheduling)) |
 | refresh | native ([typescript-refresh](#evidence-typescript-refresh)) | native ([typescript-refresh](#evidence-typescript-refresh)) | native ([typescript-refresh](#evidence-typescript-refresh)) |
-| notifications | native ([typescript-notifications](#evidence-typescript-notifications)) | native ([typescript-azure-notifications](#evidence-typescript-azure-notifications)) · **live 2026-12-20** | native ([typescript-aws-notifications](#evidence-typescript-aws-notifications)) · **live 2026-12-20** |
-| admin | native ([typescript-admin](#evidence-typescript-admin)) | native ([typescript-cloud-admin](#evidence-typescript-cloud-admin)) | native ([typescript-cloud-admin](#evidence-typescript-cloud-admin)) |
+| notifications | native ([typescript-notifications](#evidence-typescript-notifications)) | native ([typescript-azure-notifications](#evidence-typescript-azure-notifications)) · **live 2026-12-21** | native ([typescript-aws-notifications](#evidence-typescript-aws-notifications)) · **live 2026-12-21** |
+| admin | native ([typescript-admin](#evidence-typescript-admin)) | native ([typescript-cloud-admin](#evidence-typescript-cloud-admin)) · **live 2026-12-21** | native ([typescript-cloud-admin](#evidence-typescript-cloud-admin)) · **live 2026-12-21** |
 | generation | shared-tooling ([typescript-generation](#evidence-typescript-generation)) | shared-tooling ([typescript-generation](#evidence-typescript-generation)) | shared-tooling ([typescript-generation](#evidence-typescript-generation)) |
 
 Real-cloud evidence: rabbitmq: **not-applicable**; azure-service-bus: **passed**; aws-sns-sqs: **passed**.
@@ -106,6 +114,8 @@ Real-cloud evidence: rabbitmq: **not-applicable**; azure-service-bus: **passed**
 
 - azure-service-bus: [2026-12-20](https://github.com/tomlazelle/PolyTransitProject/actions/runs/50692734452), commit `2624cdaa58afcef830ad7231ba78ed2de6b9fc24`, exercised: pubsub, commands, inbox, outbox, notifications; cleanup: swept.
 
+- azure-service-bus: [2026-12-21](https://github.com/tomlazelle/PolyTransitProject/actions/runs/50723821632), commit `3cd5f43a25243a100f3f324aac9a820f3161fa37`, exercised: pubsub, commands, replies, inbox, outbox, notifications, admin; cleanup: swept.
+
 - aws-sns-sqs: [2026-12-16](https://github.com/tomlazelle/PolyTransitProject/actions/runs/49904207601), commit `ce6558393ed2e0b714ca13b1e81528378b4870a8`, exercised: pubsub, commands; cleanup: swept.
 
 - aws-sns-sqs: [2026-12-16](https://github.com/tomlazelle/PolyTransitProject/actions/runs/49916154018), commit `ede557e7606dfe60905393f392f1a4401fc89da5`, exercised: pubsub, commands, inbox, outbox; cleanup: swept.
@@ -114,20 +124,22 @@ Real-cloud evidence: rabbitmq: **not-applicable**; azure-service-bus: **passed**
 
 - aws-sns-sqs: [2026-12-20](https://github.com/tomlazelle/PolyTransitProject/actions/runs/50692734452), commit `2624cdaa58afcef830ad7231ba78ed2de6b9fc24`, exercised: pubsub, commands, inbox, outbox, notifications; cleanup: swept.
 
+- aws-sns-sqs: [2026-12-21](https://github.com/tomlazelle/PolyTransitProject/actions/runs/50723821632), commit `3cd5f43a25243a100f3f324aac9a820f3161fa37`, exercised: pubsub, commands, replies, inbox, outbox, notifications, admin; cleanup: swept.
+
 ## go
 
 | Feature | RabbitMQ | Azure Service Bus | AWS SNS/SQS Standard |
 | --- | --- | --- | --- |
-| pubsub | native ([go-pubsub](#evidence-go-pubsub)) | native ([go-azure-events](#evidence-go-azure-events)) · **live 2026-12-20** | native ([go-aws-events](#evidence-go-aws-events)) · **live 2026-12-20** |
-| commands | native ([go-commands](#evidence-go-commands)) | native ([go-azure-events](#evidence-go-azure-events)) · **live 2026-12-20** | native ([go-aws-events](#evidence-go-aws-events)) · **live 2026-12-20** |
-| replies | native ([go-replies](#evidence-go-replies)) | native ([go-azure-replies](#evidence-go-azure-replies)) | native ([go-aws-replies](#evidence-go-aws-replies)) |
+| pubsub | native ([go-pubsub](#evidence-go-pubsub)) | native ([go-azure-events](#evidence-go-azure-events)) · **live 2026-12-21** | native ([go-aws-events](#evidence-go-aws-events)) · **live 2026-12-21** |
+| commands | native ([go-commands](#evidence-go-commands)) | native ([go-azure-events](#evidence-go-azure-events)) · **live 2026-12-21** | native ([go-aws-events](#evidence-go-aws-events)) · **live 2026-12-21** |
+| replies | native ([go-replies](#evidence-go-replies)) | native ([go-azure-replies](#evidence-go-azure-replies)) · **live 2026-12-21** | native ([go-aws-replies](#evidence-go-aws-replies)) · **live 2026-12-21** |
 | validation | native ([go-validation](#evidence-go-validation)) | native ([go-azure-validation](#evidence-go-azure-validation)) | native ([go-aws-validation](#evidence-go-aws-validation)) |
-| inbox | native ([go-inbox](#evidence-go-inbox)) | native ([go-azure-events](#evidence-go-azure-events)) · **live 2026-12-20** | native ([go-aws-events](#evidence-go-aws-events)) · **live 2026-12-20** |
-| outbox | native ([go-outbox](#evidence-go-outbox)) | native ([go-azure-events](#evidence-go-azure-events), [go-outbox](#evidence-go-outbox)) · **live 2026-12-20** | native ([go-aws-events](#evidence-go-aws-events), [go-outbox](#evidence-go-outbox)) · **live 2026-12-20** |
+| inbox | native ([go-inbox](#evidence-go-inbox)) | native ([go-azure-events](#evidence-go-azure-events)) · **live 2026-12-21** | native ([go-aws-events](#evidence-go-aws-events)) · **live 2026-12-21** |
+| outbox | native ([go-outbox](#evidence-go-outbox)) | native ([go-azure-events](#evidence-go-azure-events), [go-outbox](#evidence-go-outbox)) · **live 2026-12-21** | native ([go-aws-events](#evidence-go-aws-events), [go-outbox](#evidence-go-outbox)) · **live 2026-12-21** |
 | scheduling | gateway ([go-scheduling](#evidence-go-scheduling)) | gateway ([go-scheduling](#evidence-go-scheduling), [gateway-azure-scheduling](#evidence-gateway-azure-scheduling)) | gateway ([go-scheduling](#evidence-go-scheduling), [gateway-aws-scheduling](#evidence-gateway-aws-scheduling)) |
 | refresh | native ([go-refresh](#evidence-go-refresh)) | native ([go-refresh](#evidence-go-refresh)) | native ([go-refresh](#evidence-go-refresh)) |
-| notifications | native ([go-notifications](#evidence-go-notifications)) | native ([go-azure-notifications](#evidence-go-azure-notifications)) · **live 2026-12-20** | native ([go-aws-notifications](#evidence-go-aws-notifications)) · **live 2026-12-20** |
-| admin | native ([go-admin](#evidence-go-admin)) | native ([go-cloud-admin](#evidence-go-cloud-admin)) | native ([go-cloud-admin](#evidence-go-cloud-admin)) |
+| notifications | native ([go-notifications](#evidence-go-notifications)) | native ([go-azure-notifications](#evidence-go-azure-notifications)) · **live 2026-12-21** | native ([go-aws-notifications](#evidence-go-aws-notifications)) · **live 2026-12-21** |
+| admin | native ([go-admin](#evidence-go-admin)) | native ([go-cloud-admin](#evidence-go-cloud-admin)) · **live 2026-12-21** | native ([go-cloud-admin](#evidence-go-cloud-admin)) · **live 2026-12-21** |
 | generation | shared-tooling ([go-generation](#evidence-go-generation)) | shared-tooling ([go-generation](#evidence-go-generation)) | shared-tooling ([go-generation](#evidence-go-generation)) |
 
 Real-cloud evidence: rabbitmq: **not-applicable**; azure-service-bus: **passed**; aws-sns-sqs: **passed**.
@@ -140,6 +152,8 @@ Real-cloud evidence: rabbitmq: **not-applicable**; azure-service-bus: **passed**
 
 - azure-service-bus: [2026-12-20](https://github.com/tomlazelle/PolyTransitProject/actions/runs/50692734452), commit `2624cdaa58afcef830ad7231ba78ed2de6b9fc24`, exercised: pubsub, commands, inbox, outbox, notifications; cleanup: swept.
 
+- azure-service-bus: [2026-12-21](https://github.com/tomlazelle/PolyTransitProject/actions/runs/50723821632), commit `3cd5f43a25243a100f3f324aac9a820f3161fa37`, exercised: pubsub, commands, replies, inbox, outbox, notifications, admin; cleanup: swept.
+
 - aws-sns-sqs: [2026-12-16](https://github.com/tomlazelle/PolyTransitProject/actions/runs/49904207601), commit `ce6558393ed2e0b714ca13b1e81528378b4870a8`, exercised: pubsub, commands; cleanup: swept.
 
 - aws-sns-sqs: [2026-12-16](https://github.com/tomlazelle/PolyTransitProject/actions/runs/49916154018), commit `ede557e7606dfe60905393f392f1a4401fc89da5`, exercised: pubsub, commands, inbox, outbox; cleanup: swept.
@@ -147,6 +161,8 @@ Real-cloud evidence: rabbitmq: **not-applicable**; azure-service-bus: **passed**
 - aws-sns-sqs: [2026-12-16](https://github.com/tomlazelle/PolyTransitProject/actions/runs/49928091889), commit `8a8777742b02113b1e1f23b5ebf11155f13fa88c`, exercised: outbox; cleanup: swept.
 
 - aws-sns-sqs: [2026-12-20](https://github.com/tomlazelle/PolyTransitProject/actions/runs/50692734452), commit `2624cdaa58afcef830ad7231ba78ed2de6b9fc24`, exercised: pubsub, commands, inbox, outbox, notifications; cleanup: swept.
+
+- aws-sns-sqs: [2026-12-21](https://github.com/tomlazelle/PolyTransitProject/actions/runs/50723821632), commit `3cd5f43a25243a100f3f324aac9a820f3161fa37`, exercised: pubsub, commands, replies, inbox, outbox, notifications, admin; cleanup: swept.
 
 ## Evidence and limitations
 
@@ -592,7 +608,7 @@ Tests: [go/awssnssqs/validation_test.go](../go/awssnssqs/validation_test.go).
 
 ### Evidence net-cloud-admin
 
-Library API only (inspect, count, replay as AzureFailedMessageAdmin and AwsFailedMessageAdmin; no CLI, and purge is reserved and not offered): the capability model of docs/failed-messages-design.md, proved on the Service Bus emulator and LocalStack, not on a real account yet (#295). Azure inspects by peek; SQS has no peek, so inspect receives and releases and counts are approximate.
+Library API only (inspect, count, replay as AzureFailedMessageAdmin and AwsFailedMessageAdmin; no CLI, and purge is reserved and not offered): the capability model of docs/failed-messages-design.md, proved on the Service Bus emulator and LocalStack, and on a real Service Bus namespace and a real AWS account (Python run 4, 2026-12-20; the others run 5, 2026-12-21). A real SNS adds no reason to subscription dead-letter messages, so that record's native reason is null. Azure inspects by peek; SQS has no peek, so inspect receives and releases and counts are approximate.
 
 Sources: [dotnet/src/PolyTransit.AzureServiceBus/Admin/AzureFailedMessageAdmin.cs](../dotnet/src/PolyTransit.AzureServiceBus/Admin/AzureFailedMessageAdmin.cs), [dotnet/src/PolyTransit.AwsSnsSqs/Admin/AwsFailedMessageAdmin.cs](../dotnet/src/PolyTransit.AwsSnsSqs/Admin/AwsFailedMessageAdmin.cs).
 
@@ -600,7 +616,7 @@ Tests: [dotnet/tests/PolyTransit.IntegrationTests/AzureServiceBusReliabilityTest
 
 ### Evidence python-cloud-admin
 
-Library API only (inspect, count, replay as AzureFailedMessageAdmin and AwsFailedMessageAdmin; no CLI, and purge is reserved and not offered), with the same record, flags, audit lines and refusals as the .NET library: proved on the Service Bus emulator and LocalStack plus fake-client tests of a refused permission and an interrupted replay, not on a real account yet (#295). Azure inspects by peek; SQS has no peek, so inspect receives and releases and counts are approximate.
+Library API only (inspect, count, replay as AzureFailedMessageAdmin and AwsFailedMessageAdmin; no CLI, and purge is reserved and not offered), with the same record, flags, audit lines and refusals as the .NET library: proved on the Service Bus emulator and LocalStack plus fake-client tests of a refused permission and an interrupted replay, and on a real Service Bus namespace and a real AWS account (Python run 4, 2026-12-20; the others run 5, 2026-12-21). A real SNS adds no reason to subscription dead-letter messages, so that record's native reason is null. Azure inspects by peek; SQS has no peek, so inspect receives and releases and counts are approximate.
 
 Sources: [python/src/polytransit/failed_messages.py](../python/src/polytransit/failed_messages.py), [python/src/polytransit/azure_servicebus_admin.py](../python/src/polytransit/azure_servicebus_admin.py), [python/src/polytransit/aws_sns_sqs_admin.py](../python/src/polytransit/aws_sns_sqs_admin.py).
 
@@ -608,7 +624,7 @@ Tests: [python/tests/test_azure_servicebus_admin.py](../python/tests/test_azure_
 
 ### Evidence typescript-cloud-admin
 
-Library API only (inspect, count, replay as AzureFailedMessageAdmin and AwsFailedMessageAdmin; no CLI, and purge is reserved and not offered), with the same record, flags, audit lines and refusals as the .NET and Python libraries: proved on the Service Bus emulator and LocalStack plus fake-client tests of a refused permission and an interrupted replay, not on a real account yet (#295). Azure inspects by peek; SQS has no peek, so inspect receives and releases and counts are approximate.
+Library API only (inspect, count, replay as AzureFailedMessageAdmin and AwsFailedMessageAdmin; no CLI, and purge is reserved and not offered), with the same record, flags, audit lines and refusals as the .NET and Python libraries: proved on the Service Bus emulator and LocalStack plus fake-client tests of a refused permission and an interrupted replay, and on a real Service Bus namespace and a real AWS account (Python run 4, 2026-12-20; the others run 5, 2026-12-21). A real SNS adds no reason to subscription dead-letter messages, so that record's native reason is null. Azure inspects by peek; SQS has no peek, so inspect receives and releases and counts are approximate.
 
 Sources: [typescript/src/failed-messages.ts](../typescript/src/failed-messages.ts), [typescript/src/azure-servicebus-admin.ts](../typescript/src/azure-servicebus-admin.ts), [typescript/src/aws-sns-sqs-admin.ts](../typescript/src/aws-sns-sqs-admin.ts).
 
@@ -616,7 +632,7 @@ Tests: [typescript/test/azure-servicebus-admin.test.ts](../typescript/test/azure
 
 ### Evidence go-cloud-admin
 
-Library API only (inspect, count, replay as FailedMessageAdmin in go/azureservicebus and go/awssnssqs; no CLI, and purge is reserved and not offered), with the same record, flags, audit lines and refusals as the .NET, Python and TypeScript libraries: proved on the Service Bus emulator and LocalStack plus fake-client tests of a refused permission and an interrupted replay, not on a real account yet (#295). Azure inspects by peek; the Azure SDK for Go cannot open a transfer dead-letter queue, so that one is refused except for its management-API count. SQS has no peek, so inspect receives and releases and counts are approximate.
+Library API only (inspect, count, replay as FailedMessageAdmin in go/azureservicebus and go/awssnssqs; no CLI, and purge is reserved and not offered), with the same record, flags, audit lines and refusals as the .NET, Python and TypeScript libraries: proved on the Service Bus emulator and LocalStack plus fake-client tests of a refused permission and an interrupted replay, and on a real Service Bus namespace and a real AWS account (Python run 4, 2026-12-20; the others run 5, 2026-12-21). A real SNS adds no reason to subscription dead-letter messages, so that record's native reason is null. Azure inspects by peek; the Azure SDK for Go cannot open a transfer dead-letter queue, so that one is refused except for its management-API count. SQS has no peek, so inspect receives and releases and counts are approximate.
 
 Sources: [go/failed_messages.go](../go/failed_messages.go), [go/azureservicebus/admin.go](../go/azureservicebus/admin.go), [go/awssnssqs/admin.go](../go/awssnssqs/admin.go).
 
@@ -624,7 +640,7 @@ Tests: [go/azureservicebus/admin_test.go](../go/azureservicebus/admin_test.go), 
 
 ### Evidence net-azure-replies
 
-Request/reply on Azure Service Bus: one session-enabled queue <application>._reply, one session per process. The shared transport conformance scenarios and the end-to-end tests run against the Service Bus emulator; no real-namespace run yet.
+Request/reply on Azure Service Bus: one session-enabled queue <application>._reply, one session per process. The shared transport conformance scenarios and the end-to-end tests run against the Service Bus emulator; also run on a real namespace (run 5, 2026-12-21).
 
 Sources: [dotnet/src/PolyTransit.AzureServiceBus/AzureServiceBusTransport.cs](../dotnet/src/PolyTransit.AzureServiceBus/AzureServiceBusTransport.cs), [docs/request-response-cloud-design.md](../docs/request-response-cloud-design.md), [docs/azure-service-bus.md](../docs/azure-service-bus.md).
 
@@ -632,7 +648,7 @@ Tests: [dotnet/tests/PolyTransit.IntegrationTests/AzureRequestResponseTests.cs](
 
 ### Evidence net-aws-replies
 
-Request/reply on AWS SNS/SQS: one short-lived reply queue per process, created by the first request, read only while a request is pending, deleted at a graceful stop, abandoned ones swept at the next start. Shared conformance scenarios and end-to-end tests run against LocalStack; no real-account run yet.
+Request/reply on AWS SNS/SQS: one short-lived reply queue per process, created by the first request, read only while a request is pending, deleted at a graceful stop, abandoned ones swept at the next start. Shared conformance scenarios and end-to-end tests run against LocalStack; also run on a real account (run 5, 2026-12-21).
 
 Sources: [dotnet/src/PolyTransit.AwsSnsSqs/AwsSnsSqsTransport.Replies.cs](../dotnet/src/PolyTransit.AwsSnsSqs/AwsSnsSqsTransport.Replies.cs), [docs/request-response-cloud-design.md](../docs/request-response-cloud-design.md), [docs/aws-sns-sqs.md](../docs/aws-sns-sqs.md).
 
@@ -640,7 +656,7 @@ Tests: [dotnet/tests/PolyTransit.IntegrationTests/AwsRequestResponseTests.cs](..
 
 ### Evidence python-azure-replies
 
-Request/reply on Azure Service Bus with the .NET wire: one session-enabled queue <application>._reply, one session per process, replies with a one-minute TTL. Tests run against the Service Bus emulator, including a requester and a responder written the way the .NET transport writes its messages (raw wire, not the .NET assembly); no real-namespace run yet.
+Request/reply on Azure Service Bus with the .NET wire: one session-enabled queue <application>._reply, one session per process, replies with a one-minute TTL. Tests run against the Service Bus emulator, including a requester and a responder written the way the .NET transport writes its messages (raw wire, not the .NET assembly); also run on a real namespace (run 5, 2026-12-21).
 
 Sources: [python/src/polytransit/azure_servicebus.py](../python/src/polytransit/azure_servicebus.py), [docs/request-response-cloud-design.md](../docs/request-response-cloud-design.md), [docs/azure-service-bus-python.md](../docs/azure-service-bus-python.md).
 
@@ -648,7 +664,7 @@ Tests: [python/tests/test_azure_servicebus.py](../python/tests/test_azure_servic
 
 ### Evidence python-aws-replies
 
-Request/reply on AWS SNS/SQS with the .NET wire: one short-lived reply queue per process, created by the first request, read only while a request is pending, deleted at a graceful stop, abandoned ones swept at the next start. Tests run against LocalStack, including a requester and a responder written the way the .NET transport writes its messages (raw wire, not the .NET assembly); no real-account run yet.
+Request/reply on AWS SNS/SQS with the .NET wire: one short-lived reply queue per process, created by the first request, read only while a request is pending, deleted at a graceful stop, abandoned ones swept at the next start. Tests run against LocalStack, including a requester and a responder written the way the .NET transport writes its messages (raw wire, not the .NET assembly); also run on a real account (run 5, 2026-12-21).
 
 Sources: [python/src/polytransit/aws_sns_sqs.py](../python/src/polytransit/aws_sns_sqs.py), [docs/request-response-cloud-design.md](../docs/request-response-cloud-design.md), [docs/aws-sns-sqs-python.md](../docs/aws-sns-sqs-python.md).
 
@@ -656,7 +672,7 @@ Tests: [python/tests/test_aws_sns_sqs.py](../python/tests/test_aws_sns_sqs.py).
 
 ### Evidence typescript-azure-replies
 
-Request/reply on Azure Service Bus with the .NET wire: one session-enabled queue <application>._reply, one session per process, replies with a one-minute TTL. Tests run against the Service Bus emulator, including a requester and a responder written the way the .NET transport writes its messages (raw wire, not the .NET assembly); no real-namespace run yet.
+Request/reply on Azure Service Bus with the .NET wire: one session-enabled queue <application>._reply, one session per process, replies with a one-minute TTL. Tests run against the Service Bus emulator, including a requester and a responder written the way the .NET transport writes its messages (raw wire, not the .NET assembly); also run on a real namespace (run 5, 2026-12-21).
 
 Sources: [typescript/src/azure-servicebus.ts](../typescript/src/azure-servicebus.ts), [docs/request-response-cloud-design.md](../docs/request-response-cloud-design.md), [docs/azure-service-bus-typescript.md](../docs/azure-service-bus-typescript.md).
 
@@ -664,7 +680,7 @@ Tests: [typescript/test/azure-servicebus.test.ts](../typescript/test/azure-servi
 
 ### Evidence typescript-aws-replies
 
-Request/reply on AWS SNS/SQS with the .NET wire: one short-lived reply queue per process, created by the first request, read only while a request is pending, deleted at a graceful stop, abandoned ones swept at the next start. Tests run against LocalStack, including a requester and a responder written the way the .NET transport writes its messages (raw wire, not the .NET assembly); no real-account run yet.
+Request/reply on AWS SNS/SQS with the .NET wire: one short-lived reply queue per process, created by the first request, read only while a request is pending, deleted at a graceful stop, abandoned ones swept at the next start. Tests run against LocalStack, including a requester and a responder written the way the .NET transport writes its messages (raw wire, not the .NET assembly); also run on a real account (run 5, 2026-12-21).
 
 Sources: [typescript/src/aws-sns-sqs.ts](../typescript/src/aws-sns-sqs.ts), [docs/request-response-cloud-design.md](../docs/request-response-cloud-design.md), [docs/aws-sns-sqs-typescript.md](../docs/aws-sns-sqs-typescript.md).
 
@@ -672,7 +688,7 @@ Tests: [typescript/test/aws-sns-sqs.test.ts](../typescript/test/aws-sns-sqs.test
 
 ### Evidence go-azure-replies
 
-Request/reply on Azure Service Bus with the .NET wire: one session-enabled queue <application>._reply, one session per process, replies with a one-minute TTL. Tests run against the Service Bus emulator, including a requester and a responder written the way the .NET transport writes its messages (raw wire, not the .NET assembly); no real-namespace run yet.
+Request/reply on Azure Service Bus with the .NET wire: one session-enabled queue <application>._reply, one session per process, replies with a one-minute TTL. Tests run against the Service Bus emulator, including a requester and a responder written the way the .NET transport writes its messages (raw wire, not the .NET assembly); also run on a real namespace (run 5, 2026-12-21).
 
 Sources: [go/azureservicebus/replies.go](../go/azureservicebus/replies.go), [docs/request-response-cloud-design.md](../docs/request-response-cloud-design.md), [docs/azure-service-bus-go.md](../docs/azure-service-bus-go.md).
 
@@ -680,7 +696,7 @@ Tests: [go/azureservicebus/requests_test.go](../go/azureservicebus/requests_test
 
 ### Evidence go-aws-replies
 
-Request/reply on AWS SNS/SQS with the .NET wire: one short-lived reply queue per process, created by the first request, read only while a request is pending, deleted at a graceful stop, abandoned ones swept at the next start. Tests run against LocalStack, including a requester and a responder written the way the .NET transport writes its messages (raw wire, not the .NET assembly); no real-account run yet.
+Request/reply on AWS SNS/SQS with the .NET wire: one short-lived reply queue per process, created by the first request, read only while a request is pending, deleted at a graceful stop, abandoned ones swept at the next start. Tests run against LocalStack, including a requester and a responder written the way the .NET transport writes its messages (raw wire, not the .NET assembly); also run on a real account (run 5, 2026-12-21).
 
 Sources: [go/awssnssqs/replies.go](../go/awssnssqs/replies.go), [docs/request-response-cloud-design.md](../docs/request-response-cloud-design.md), [docs/aws-sns-sqs-go.md](../docs/aws-sns-sqs-go.md).
 
@@ -704,7 +720,7 @@ Tests: [dotnet/tests/PolyTransit.IntegrationTests/SchedulingGatewayAwsTests.cs](
 
 ### Evidence net-azure-notifications
 
-The registry announces on the topic polytransit.contracts and the listener refreshes the announced version (refresh_on_notification semantics) on the Service Bus emulator. The emulator has no management API, so the per-instance subscription (created with Manage on the topic, deleted at stop) is not exercised there: the tests listen on a named subscription (NotificationSubscription). Not run on a real namespace (#295).
+The registry announces on the topic polytransit.contracts and the listener refreshes the announced version (refresh_on_notification semantics) on the Service Bus emulator. The emulator has no management API, so the per-instance subscription (created with Manage on the topic, deleted at stop) is not exercised there: the tests listen on a named subscription (NotificationSubscription). Run on a real namespace (run 4, 2026-12-20).
 
 Sources: [dotnet/src/PolyTransit.AzureServiceBus/AzureContractNotificationListener.cs](../dotnet/src/PolyTransit.AzureServiceBus/AzureContractNotificationListener.cs), [dotnet/src/PolyTransit.ContractRegistry.Api/Notifications/CloudContractNotifiers.cs](../dotnet/src/PolyTransit.ContractRegistry.Api/Notifications/CloudContractNotifiers.cs).
 
@@ -712,7 +728,7 @@ Tests: [dotnet/tests/PolyTransit.IntegrationTests/AzureContractNotificationTests
 
 ### Evidence net-aws-notifications
 
-The registry publishes to the SNS topic pt-polytransit_pcontracts and every instance refreshes the announced version through its own queue and subscription (created and removed by the listener, or a named NotificationQueue), tested on LocalStack. LocalStack does not enforce IAM, so the refusal of a missing right is not exercised; not run on a real account (#295).
+The registry publishes to the SNS topic pt-polytransit_pcontracts and every instance refreshes the announced version through its own queue and subscription (created and removed by the listener, or a named NotificationQueue), tested on LocalStack. LocalStack does not enforce IAM, so the refusal of a missing right is not exercised; run on a real account (run 4, 2026-12-20).
 
 Sources: [dotnet/src/PolyTransit.AwsSnsSqs/AwsContractNotificationListener.cs](../dotnet/src/PolyTransit.AwsSnsSqs/AwsContractNotificationListener.cs), [dotnet/src/PolyTransit.ContractRegistry.Api/Notifications/CloudContractNotifiers.cs](../dotnet/src/PolyTransit.ContractRegistry.Api/Notifications/CloudContractNotifiers.cs).
 
@@ -720,7 +736,7 @@ Tests: [dotnet/tests/PolyTransit.IntegrationTests/AwsContractNotificationTests.c
 
 ### Evidence python-azure-notifications
 
-The Python Azure transport listens on the topic polytransit.contracts (the .NET registry announces on it) and the runtime refreshes the announced version. Tested on a Service Bus emulator of its own with a named subscription only (the emulator has no management API); the per-process subscription (needs Manage) is not exercised and nothing ran on a real namespace (#295).
+The Python Azure transport listens on the topic polytransit.contracts (the .NET registry announces on it) and the runtime refreshes the announced version. Tested on a Service Bus emulator of its own with a named subscription only (the emulator has no management API); the per-process subscription (needs Manage) was exercised on a real namespace (run 4, 2026-12-20).
 
 Sources: [python/src/polytransit/azure_servicebus.py](../python/src/polytransit/azure_servicebus.py).
 
@@ -728,7 +744,7 @@ Tests: [python/tests/test_azure_servicebus_notifications.py](../python/tests/tes
 
 ### Evidence python-aws-notifications
 
-The Python AWS transport listens through its own queue and SNS subscription on pt-polytransit_pcontracts (or a named queue), removed at stop, recreated when swept. Tested on LocalStack, which does not enforce IAM; nothing ran on a real account (#295).
+The Python AWS transport listens through its own queue and SNS subscription on pt-polytransit_pcontracts (or a named queue), removed at stop, recreated when swept. Tested on LocalStack, which does not enforce IAM; it also ran on a real account (run 4, 2026-12-20).
 
 Sources: [python/src/polytransit/aws_sns_sqs.py](../python/src/polytransit/aws_sns_sqs.py).
 
@@ -736,7 +752,7 @@ Tests: [python/tests/test_aws_sns_sqs_notifications.py](../python/tests/test_aws
 
 ### Evidence typescript-azure-notifications
 
-The TypeScript Azure transport listens on the topic polytransit.contracts (the .NET registry announces on it) and the runtime refreshes the announced version. Tested on a Service Bus emulator of its own with a named subscription only (the emulator has no management API); the per-process subscription (needs Manage) is not exercised and nothing ran on a real namespace (#295).
+The TypeScript Azure transport listens on the topic polytransit.contracts (the .NET registry announces on it) and the runtime refreshes the announced version. Tested on a Service Bus emulator of its own with a named subscription only (the emulator has no management API); the per-process subscription (needs Manage) was exercised on a real namespace (run 4, 2026-12-20).
 
 Sources: [typescript/src/azure-servicebus.ts](../typescript/src/azure-servicebus.ts).
 
@@ -744,7 +760,7 @@ Tests: [typescript/test/azure-servicebus-notifications.test.ts](../typescript/te
 
 ### Evidence typescript-aws-notifications
 
-The TypeScript AWS transport listens through its own queue and SNS subscription on pt-polytransit_pcontracts (or a named queue), removed at stop, recreated when swept. Tested on LocalStack, which does not enforce IAM; nothing ran on a real account (#295).
+The TypeScript AWS transport listens through its own queue and SNS subscription on pt-polytransit_pcontracts (or a named queue), removed at stop, recreated when swept. Tested on LocalStack, which does not enforce IAM; it also ran on a real account (run 4, 2026-12-20).
 
 Sources: [typescript/src/aws-sns-sqs.ts](../typescript/src/aws-sns-sqs.ts).
 
@@ -752,7 +768,7 @@ Tests: [typescript/test/aws-sns-sqs-notifications.test.ts](../typescript/test/aw
 
 ### Evidence go-azure-notifications
 
-The Go Azure transport listens on the topic polytransit.contracts (the .NET registry announces on it) and the runtime refreshes the announced version. Tested on a Service Bus emulator of its own with a named subscription only (the emulator has no management API); the per-process subscription (needs Manage) is not exercised and nothing ran on a real namespace (#295).
+The Go Azure transport listens on the topic polytransit.contracts (the .NET registry announces on it) and the runtime refreshes the announced version. Tested on a Service Bus emulator of its own with a named subscription only (the emulator has no management API); the per-process subscription (needs Manage) was exercised on a real namespace (run 4, 2026-12-20).
 
 Sources: [go/azureservicebus/notifications.go](../go/azureservicebus/notifications.go).
 
@@ -760,7 +776,7 @@ Tests: [go/azureservicebus/notifications_test.go](../go/azureservicebus/notifica
 
 ### Evidence go-aws-notifications
 
-The Go AWS transport listens through its own queue and SNS subscription on pt-polytransit_pcontracts (or a named queue), removed at stop, recreated when swept. Tested on LocalStack, which does not enforce IAM; nothing ran on a real account (#295).
+The Go AWS transport listens through its own queue and SNS subscription on pt-polytransit_pcontracts (or a named queue), removed at stop, recreated when swept. Tested on LocalStack, which does not enforce IAM; it also ran on a real account (run 4, 2026-12-20).
 
 Sources: [go/awssnssqs/notifications.go](../go/awssnssqs/notifications.go).
 
