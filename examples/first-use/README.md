@@ -12,7 +12,7 @@ docker compose -f examples/first-use/compose.yaml down -v     # teardown, delete
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `POLYTRANSIT_VERSION` | `0.1.0-alpha.2` | The registry image tag. Pin the release your SDK packages come from. |
+| `POLYTRANSIT_VERSION` | `0.1.0-alpha.3` | The registry image tag. Pin the release your SDK packages come from. |
 | `POLYTRANSIT_REGISTRY_PORT` | `5050` | Host port of the registry (loopback only). |
 | `POLYTRANSIT_AMQP_PORT`, `POLYTRANSIT_RABBITMQ_UI_PORT` | `5672`, `15672` | Host ports of RabbitMQ (loopback only). |
 
@@ -35,5 +35,5 @@ Each sample uses only the **published** packages (no project references, no repo
 | --- | --- | --- |
 | [`dotnet/`](dotnet/) | `bash examples/first-use/dotnet/run.sh` (Docker, bash and the .NET 10 SDK) | A validated publish (the broker's confirmation), the consumer processing it (a separate line), and a payload that breaks the contract refused before it is sent. `run.sh` starts its own copy of the fixture on free ports, asserts the three lines and tears it down. |
 | [`python/`](python/) | `bash examples/first-use/python/run.sh` (Docker, bash and Python 3.11+) | The same three outcomes with the published `polytransit` package from PyPI, installed into a throwaway virtual environment. |
-| [`ts/`](ts/) | `bash examples/first-use/ts/run.sh` (Docker, bash, Node 20+ and npm) | The same three outcomes in TypeScript with the published `polytransit` npm package: `run.sh` installs it into a throwaway copy of the folder, compiles `app.ts` with `tsc` and runs it. The sample sets `skipLibCheck` because the alpha.2 declarations import an optional peer ([#331](https://github.com/tomlazelle/PolyTransitProject/issues/331)). |
+| [`ts/`](ts/) | `bash examples/first-use/ts/run.sh` (Docker, bash, Node 20+ and npm) | The same three outcomes in TypeScript with the published `polytransit` npm package: `run.sh` installs it into a throwaway copy of the folder, compiles `app.ts` with `tsc` and runs it. The sample sets `skipLibCheck` because the alpha.2 declarations import an optional peer (fixed after alpha.2; the setting is kept so the sample also compiles against that release) ([#331](https://github.com/tomlazelle/PolyTransitProject/issues/331)). |
 | [`go/`](go/) | `bash examples/first-use/go/run.sh` (Docker and bash; Go 1.26+ on the host, or the `golang` image when there is none or it is older; the image path needs a Linux Docker engine) | The same three outcomes in Go with the published module `github.com/tomlazelle/PolyTransitProject/go`, pinned in `go.mod`; `run.sh` resolves it from the public module proxy in a throwaway copy of the folder. |

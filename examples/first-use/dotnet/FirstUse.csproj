@@ -5,7 +5,7 @@
     <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <PolyTransitVersion Condition="'$(PolyTransitVersion)' == ''">0.1.0-alpha.2</PolyTransitVersion>
+    <PolyTransitVersion Condition="'$(PolyTransitVersion)' == ''">0.1.0-alpha.3</PolyTransitVersion>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="PolyTransit.Client" Version="$(PolyTransitVersion)" />

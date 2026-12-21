@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "polytransit"
-version = "0.1.0a2"
+version = "0.1.0a3"
 description = "Contract-first, language-neutral messaging with RabbitMQ and optional Azure Service Bus and AWS SNS/SQS transports (Python SDK)."
 readme = "README.md"
 requires-python = ">=3.11"
