@@ -228,6 +228,7 @@ public class FailedMessagesLiveTests
             await consumer.StartAsync(CancellationToken.None);   // creates the topic, the queue (redrive after 2 receives), the parking queue and the subscription
             await consumer.StartConsumingAsync([new ConsumerEndpoint(new PolyTransit.Contracts.ContractIdentity(contract, "1.0"), new ScriptedHandler(new Recorder()))], CancellationToken.None);
             await consumer.StopAsync(CancellationToken.None);
+            await Task.Delay(TimeSpan.FromSeconds(25));   // a long poll the consumer had open (20 s) must end first, or it would take the message and the handler would delete it
             var url = (await sqs.GetQueueUrlAsync(queue)).QueueUrl;
             var arn = (await sns.CreateTopicAsync(topic)).TopicArn;
             await sns.PublishAsync(new PublishRequest
