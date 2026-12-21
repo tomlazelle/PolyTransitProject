@@ -73,7 +73,7 @@ jobs:
         id: test
         if: steps.gate.outputs.configured == 'true'
         run: |
-          dotnet test dotnet/tests/PolyTransit.IntegrationTests --configuration Release --no-build --filter "(FullyQualifiedName~AzureServiceBusRealNamespaceTests|FullyQualifiedName~ContractNotificationsLiveTests.Azure_|FullyQualifiedName~FailedMessagesLiveTests.Azure_)&Category!=LiveSweep" --logger "trx;LogFileName=azure-live.trx"
+          dotnet test dotnet/tests/PolyTransit.IntegrationTests --configuration Release --no-build --filter "(FullyQualifiedName~AzureServiceBusRealNamespaceTests|FullyQualifiedName~ContractNotificationsLiveTests.Azure_|FullyQualifiedName~FailedMessagesLiveTests.Azure_|FullyQualifiedName~RequestResponseLiveTests.Azure_)&Category!=LiveSweep" --logger "trx;LogFileName=azure-live.trx"
           # Skipped tests pass silently: a run counts only if tests really executed and none was skipped.
           ls dotnet/tests/PolyTransit.IntegrationTests/TestResults/*.trx > /dev/null
           grep -q 'outcome="Passed"' dotnet/tests/PolyTransit.IntegrationTests/TestResults/*.trx
@@ -136,7 +136,7 @@ jobs:
         working-directory: python
         run: |
           pip install -e ".[test]"
-          pytest tests/test_azure_servicebus.py tests/test_azure_servicebus_reliability.py tests/test_failed_messages_live.py tests/test_notifications_live.py -k "test_real_namespace or test_real_azure" -v -rs --junitxml=live-python-azure.xml
+          pytest tests/test_azure_servicebus.py tests/test_azure_servicebus_reliability.py tests/test_failed_messages_live.py tests/test_notifications_live.py tests/test_requests_live.py -k "test_real_namespace or test_real_azure" -v -rs --junitxml=live-python-azure.xml
           python3 ../packaging/check-live-junit.py live-python-azure.xml test_real
       - name: Record evidence
         id: result
@@ -196,7 +196,7 @@ jobs:
         working-directory: typescript
         run: |
           npm ci
-          npx vitest run --no-file-parallelism test/azure-servicebus.test.ts test/azure-servicebus-reliability.test.ts test/notifications-live.test.ts test/failed-messages-live.test.ts -t "real namespace" --reporter=default --reporter=junit --outputFile.junit=live-typescript-azure.xml
+          npx vitest run --no-file-parallelism test/azure-servicebus.test.ts test/azure-servicebus-reliability.test.ts test/notifications-live.test.ts test/failed-messages-live.test.ts test/requests-live.test.ts -t "real namespace" --reporter=default --reporter=junit --outputFile.junit=live-typescript-azure.xml
           python3 ../packaging/check-live-junit.py live-typescript-azure.xml 'real namespace'
       - name: Record evidence
         id: result
@@ -325,7 +325,7 @@ jobs:
         id: test
         if: steps.gate.outputs.configured == 'true'
         run: |
-          dotnet test dotnet/tests/PolyTransit.IntegrationTests --configuration Release --no-build --filter "FullyQualifiedName~AwsSnsSqsRealAwsTests|FullyQualifiedName~ContractNotificationsLiveTests.Aws_|FullyQualifiedName~FailedMessagesLiveTests.Aws_" --logger "trx;LogFileName=aws-live.trx"
+          dotnet test dotnet/tests/PolyTransit.IntegrationTests --configuration Release --no-build --filter "FullyQualifiedName~AwsSnsSqsRealAwsTests|FullyQualifiedName~ContractNotificationsLiveTests.Aws_|FullyQualifiedName~FailedMessagesLiveTests.Aws_|FullyQualifiedName~RequestResponseLiveTests.Aws_" --logger "trx;LogFileName=aws-live.trx"
           # Skipped tests pass silently: a run counts only if tests really executed and none was skipped.
           ls dotnet/tests/PolyTransit.IntegrationTests/TestResults/*.trx > /dev/null
           grep -q 'outcome="Passed"' dotnet/tests/PolyTransit.IntegrationTests/TestResults/*.trx
@@ -401,7 +401,7 @@ jobs:
         working-directory: python
         run: |
           pip install -e ".[test]"
-          pytest tests/test_aws_sns_sqs.py tests/test_aws_sns_sqs_reliability.py tests/test_failed_messages_live.py tests/test_notifications_live.py -k test_real_aws -v -rs --junitxml=live-python-aws.xml
+          pytest tests/test_aws_sns_sqs.py tests/test_aws_sns_sqs_reliability.py tests/test_failed_messages_live.py tests/test_notifications_live.py tests/test_requests_live.py -k test_real_aws -v -rs --junitxml=live-python-aws.xml
           python3 ../packaging/check-live-junit.py live-python-aws.xml test_real
       - name: Record evidence
         id: result
@@ -474,7 +474,7 @@ jobs:
         working-directory: typescript
         run: |
           npm ci
-          npx vitest run --no-file-parallelism test/aws-sns-sqs.test.ts test/aws-sns-sqs-reliability.test.ts test/notifications-live.test.ts test/failed-messages-live.test.ts -t "real account" --reporter=default --reporter=junit --outputFile.junit=live-typescript-aws.xml
+          npx vitest run --no-file-parallelism test/aws-sns-sqs.test.ts test/aws-sns-sqs-reliability.test.ts test/notifications-live.test.ts test/failed-messages-live.test.ts test/requests-live.test.ts -t "real account" --reporter=default --reporter=junit --outputFile.junit=live-typescript-aws.xml
           python3 ../packaging/check-live-junit.py live-typescript-aws.xml 'real account'
       - name: Record evidence
         id: result
