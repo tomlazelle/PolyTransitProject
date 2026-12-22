@@ -574,7 +574,7 @@ export class Messaging {
     if (!this.isReady) throw new TransportUnavailableError("Cannot publish: messaging is not ready (not started, or the broker connection is down).");
     const identity = this.pubs.get(contractName);
     if (!identity) throw new Error(`${contractName} is not declared for publishing. Call publishes('${contractName}:<version>').`);
-    return telemetry.withPublishSpan(this.o.tracing, identity, topology.exchangeName(identity.name), (span) =>
+    return telemetry.withPublishSpan(this.o.tracing, identity, telemetry.destination(this.transport, identity.name), (span) =>
       this.publishNow(identity, payload, opts, span), false, telemetry.messagingSystem(this.transport.provider));
   }
 
@@ -591,7 +591,7 @@ export class Messaging {
     if (!this.isReady) throw new TransportUnavailableError("Cannot send: messaging is not ready (not started, or the broker connection is down).");
     const identity = this.sendsMap.get(contractName);
     if (!identity) throw new Error(`${contractName} is not declared for sending. Call sends('${contractName}:<version>').`);
-    return telemetry.withPublishSpan(this.o.tracing, identity, topology.commandQueueName(endpoint, identity.name), (span) =>
+    return telemetry.withPublishSpan(this.o.tracing, identity, telemetry.destination(this.transport, identity.name, endpoint), (span) =>
       this.publishNow(identity, payload, opts, span, endpoint), true, telemetry.messagingSystem(this.transport.provider));
   }
 
@@ -629,7 +629,7 @@ export class Messaging {
       const headers = {
         [H.messageKind]: "request", [H.replyTo]: replyAddress, [H.expiresAt]: new Date(deadline).toISOString(),
       };
-      await telemetry.withPublishSpan(this.o.tracing, identity, topology.commandQueueName(endpoint, identity.name), (span) =>
+      await telemetry.withPublishSpan(this.o.tracing, identity, telemetry.destination(this.transport, identity.name, endpoint), (span) =>
         this.publishNow(identity, payload, opts, span, endpoint, { messageId, headers, ttlMs: timeoutMs }), true, telemetry.messagingSystem(this.transport.provider));
       return await new Promise<unknown>((resolve, reject) => {
         timer = setTimeout(() => reject(new RequestTimeoutError(

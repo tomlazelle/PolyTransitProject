@@ -465,3 +465,32 @@ func TestMessagingSystemComesFromTheTransportProvider(t *testing.T) {
 		}
 	}
 }
+
+type namedTransport struct{ Transport }
+
+func (namedTransport) EventDestination(c string) (string, error) { return "pt-" + c, nil }
+func (namedTransport) CommandDestination(e, c string) (string, error) {
+	return "pt-" + e + "__" + c + "__cmd", nil
+}
+
+type refusingTransport struct{ Transport }
+
+func (refusingTransport) EventDestination(string) (string, error) { return "", errors.New("bad name") }
+func (refusingTransport) CommandDestination(_, _ string) (string, error) {
+	return "", errors.New("bad name")
+}
+
+func TestDestinationIsTheEntityTheTransportNames(t *testing.T) {
+	if got := destinationFor(namedTransport{}, "orders", ""); got != "pt-orders" {
+		t.Fatalf("event = %q", got)
+	}
+	if got := destinationFor(namedTransport{}, "orders", "shop"); got != "pt-shop__orders__cmd" {
+		t.Fatalf("command = %q", got)
+	}
+	if got := destinationFor(nil, "orders", ""); got != "message.orders" {
+		t.Fatalf("fallback event = %q", got)
+	}
+	if got := destinationFor(refusingTransport{}, "orders", "shop"); got != "shop.orders._command" {
+		t.Fatalf("refused command = %q", got)
+	}
+}

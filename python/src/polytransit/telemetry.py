@@ -149,6 +149,24 @@ def messaging_system(provider: str | None) -> str:
     return _SYSTEMS.get(provider or "", provider if provider and provider != "unknown" else "_OTHER")
 
 
+def destination(transport: Any, contract_name: str, endpoint: str | None = None) -> str:
+    """The ``messaging.destination.name`` of a publish: the entity the transport really uses (``event_destination`` / ``command_destination``), else the RabbitMQ
+    name. A name the transport refuses falls back too: the publish reports that itself."""
+    try:
+        if endpoint is None:
+            names = getattr(transport, "event_destination", None)
+            if names is not None:
+                return str(names(contract_name))
+        else:
+            names = getattr(transport, "command_destination", None)
+            if names is not None:
+                return str(names(endpoint, contract_name))
+    except Exception:  # noqa: BLE001
+        pass
+    from . import topology
+    return topology.exchange_name(contract_name) if endpoint is None else topology.command_queue_name(endpoint, contract_name)
+
+
 def publish_span(enabled: bool, name: str, version: str, destination: str, command: bool = False,
                  system: str = "rabbitmq") -> contextlib.AbstractContextManager[Any]:
     if not enabled or _trace is None:

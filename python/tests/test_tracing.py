@@ -358,3 +358,40 @@ def test_messaging_system_comes_from_the_transport_provider(spans, provider, pro
         pass
     by_name = {s.name: s.attributes["messaging.system"] for s in spans.get_finished_spans()}
     assert by_name == {"orders.order-submitted publish": publish_event, "orders.cancel-order send": process, "process": process}
+
+
+class _Named:
+    def event_destination(self, name):
+        return f"pt-{name}"
+
+    def command_destination(self, endpoint, name):
+        return f"pt-{endpoint}__{name}__cmd"
+
+
+class _Refusing:
+    def event_destination(self, name):
+        raise ValueError("bad name")
+
+
+def test_destination_is_the_entity_the_transport_names():
+    assert telemetry.destination(_Named(), "orders") == "pt-orders"
+    assert telemetry.destination(_Named(), "orders", "shop") == "pt-shop__orders__cmd"
+
+
+def test_destination_falls_back_to_the_rabbitmq_names():
+    assert telemetry.destination(object(), "orders") == "message.orders"
+    assert telemetry.destination(object(), "orders", "shop") == "shop.orders._command"
+    assert telemetry.destination(_Refusing(), "orders") == "message.orders"
+
+
+def test_cloud_transports_name_their_real_entities():
+    pytest.importorskip("aioboto3")
+    pytest.importorskip("azure.servicebus")
+    from polytransit.aws_sns_sqs import AwsSnsSqsOptions, AwsSnsSqsTransport
+    from polytransit.azure_servicebus import AzureServiceBusOptions, AzureServiceBusTransport
+    aws = AwsSnsSqsTransport("shop", AwsSnsSqsOptions())
+    assert aws.event_destination("orders.order-submitted") == "pt-orders_porder-submitted"
+    assert aws.command_destination("billing", "orders.pay") == "pt-billing__orders_ppay__cmd"
+    az = AzureServiceBusTransport("shop", AzureServiceBusOptions(connection_string="Endpoint=sb://x/;SharedAccessKeyName=a;SharedAccessKey=b"))
+    assert az.event_destination("orders.order-submitted") == "orders.order-submitted"
+    assert az.command_destination("billing", "orders.pay") == "billing/orders.pay._command"

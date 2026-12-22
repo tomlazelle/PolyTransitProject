@@ -152,6 +152,15 @@ type ConsumeSettings struct {
 	ShutdownTimeout time.Duration
 }
 
+// DestinationTransport is optional: an adapter that knows the broker entity names. A span's messaging.destination.name is then the real topic or
+// queue; a transport without it reports the RabbitMQ names (message.<contract>, <endpoint>.<contract>._command).
+type DestinationTransport interface {
+	// EventDestination is the entity an event of the contract is published to (a topic).
+	EventDestination(contractName string) (string, error)
+	// CommandDestination is the queue a command of the contract for the endpoint is sent to.
+	CommandDestination(endpoint, contractName string) (string, error)
+}
+
 // Transport is the lifecycle and publishing every adapter has.
 type Transport interface {
 	// Provider is the adapter's name for diagnostics and the unsupported-capability error ("rabbitmq", ...).

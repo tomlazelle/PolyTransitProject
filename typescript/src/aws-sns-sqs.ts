@@ -195,6 +195,8 @@ interface Delivery { url: string; message: Message; released: boolean }
 /** Events over AWS SNS and SQS. Pass it as `new Messaging({ applicationName, transport })`; it serves one application (the queue names). */
 export class AwsSnsSqsTransport implements MessageTransport, ConsumerTransport, EventRouteTransport, RequestTransport, NotificationTransport {
   readonly provider = PROVIDER;
+  eventDestination(contractName: string): string { return topicFor(this.o.namePrefix, contractName); }
+  commandDestination(endpoint: string, contractName: string): string { return commandQueueFor(this.o.namePrefix, endpoint, contractName); }
   readonly capabilities: number;
   readonly stats: TransportStats = { published: 0, publishFailed: {}, settled: {}, abandoned: 0, unrecognized: 0, visibilityExtended: 0 };
   private readonly o: Required<Omit<AwsSnsSqsOptions, "serviceUrl" | "credentials" | "accountId" | "commandQueueOwnerAccountId" | "notificationQueue" | "logger">> & Pick<AwsSnsSqsOptions, "serviceUrl" | "credentials" | "accountId" | "commandQueueOwnerAccountId" | "notificationQueue">;

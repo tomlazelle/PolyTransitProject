@@ -44,6 +44,18 @@ internal static class MessagingTelemetry
     /// <summary>On AWS an event is published to an SNS topic and a command straight to an SQS queue; the other systems have one value.</summary>
     public static string PublishSystem(string system, bool command) => system == "aws_sqs" && !command ? "aws_sns" : system;
 
+    /// <summary>The <c>messaging.destination.name</c> of a publish: the transport's real entity name, or the RabbitMQ name when it does not report one.</summary>
+    public static string DestinationFor(object? transport, string contractName, string? endpoint)
+    {
+        try
+        {
+            if (transport is ITransportDestinations names)
+                return endpoint is null ? names.EventDestination(contractName) : names.CommandDestination(endpoint, contractName);
+        }
+        catch (Exception) { /* a name the broker would refuse: the publish reports that itself */ }
+        return endpoint is null ? $"message.{contractName}" : PolyTransit.Publishing.CommandEndpoints.QueueName(endpoint, contractName);
+    }
+
     public static Activity? StartPublish(bool enabled, string system, ContractIdentity contract, string destination, bool command = false)
     {
         if (!enabled) return null;

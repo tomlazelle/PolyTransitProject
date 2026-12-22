@@ -6,6 +6,7 @@
  * validation messages. A fault in the tracing layer never reaches publish or consume.
  */
 import { AsyncLocalStorage } from "node:async_hooks";
+import * as topology from "./topology.js";
 
 type Api = typeof import("@opentelemetry/api");
 // The real OpenTelemetry span, used only inside private functions so it never reaches the emitted declarations.
@@ -150,6 +151,15 @@ const SYSTEMS: Record<string, string> = { rabbitmq: "rabbitmq", "azure-service-b
 export function messagingSystem(provider: string | undefined): string {
   if (!provider || provider === "unknown") return "_OTHER";
   return SYSTEMS[provider] ?? provider;
+}
+
+/** The `messaging.destination.name` of a publish: the entity the transport really uses, else the RabbitMQ name. A name the transport refuses falls back too: the publish reports that itself. */
+export function destination(transport: { eventDestination?(c: string): string; commandDestination?(e: string, c: string): string }, contractName: string, endpoint?: string): string {
+  try {
+    if (endpoint === undefined && transport.eventDestination) return transport.eventDestination(contractName);
+    if (endpoint !== undefined && transport.commandDestination) return transport.commandDestination(endpoint, contractName);
+  } catch { /* the publish reports it */ }
+  return endpoint === undefined ? topology.exchangeName(contractName) : topology.commandQueueName(endpoint, contractName);
 }
 
 export function withPublishSpan<T>(

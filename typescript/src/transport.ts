@@ -112,6 +112,10 @@ export interface ConsumeSettings {
 export interface MessageTransport {
   /** The adapter's name, for diagnostics and the unsupported-capability error ("rabbitmq", ...). */
   readonly provider: string;
+  /** Optional: the broker entity an event of this contract is published to (a topic), for a span's `messaging.destination.name`; without it the RabbitMQ name is reported. */
+  eventDestination?(contractName: string): string;
+  /** Optional: the queue a command for `endpoint` is sent to. */
+  commandDestination?(endpoint: string, contractName: string): string;
   readonly capabilities: number;
   /** Whether the connection is usable right now (false before start, while recovering, after an unrecoverable topology problem). */
   readonly isReady: boolean;

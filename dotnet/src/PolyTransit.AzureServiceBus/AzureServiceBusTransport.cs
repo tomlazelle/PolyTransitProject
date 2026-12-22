@@ -20,7 +20,7 @@ public sealed class AzureServiceBusTransport(
     MessagingOptions messagingOptions,
     AzureServiceBusOptions options,
     ILogger<AzureServiceBusTransport> logger,
-    AzureContractNotificationListener? notifications = null) : IMessageTransport, IConsumerTransport, IRequestTransport, ICommandTransport, IEventRouteTransport, ITransportStatus, ITransportCapabilities
+    AzureContractNotificationListener? notifications = null) : IMessageTransport, IConsumerTransport, IRequestTransport, ICommandTransport, IEventRouteTransport, ITransportStatus, ITransportCapabilities, ITransportDestinations
 {
     private readonly ConcurrentDictionary<string, Lazy<ServiceBusSender>> _senders = new();
     private readonly ConcurrentDictionary<string, bool> _topics = new();
@@ -34,6 +34,10 @@ public sealed class AzureServiceBusTransport(
     private ServiceBusSessionProcessor? _replyProcessor;
 
     public string Provider => "azure-service-bus";
+
+    public string EventDestination(string contractName) => AzureServiceBusNames.TopicFor(contractName);
+
+    public string CommandDestination(string endpoint, string contractName) => AzureServiceBusNames.CommandQueueFor(endpoint, contractName);
 
     /// <summary>Events, consuming, commands and route provisioning come from the interfaces. The adapter creates topics and subscriptions when asked and works against pre-created ones.</summary>
     public TransportCapabilities Capabilities => TransportCapabilities.CreatesResources | TransportCapabilities.PreprovisionedResources | TransportCapabilities.FailedMessageInspect | TransportCapabilities.FailedMessageCount | TransportCapabilities.FailedMessageReplay | (notifications is not null ? TransportCapabilities.ContractNotifications : TransportCapabilities.None);

@@ -573,7 +573,7 @@ class Messaging:
             queue = topology.command_queue_name(endpoint, identity.name)
             expires = datetime.now(timezone.utc).timestamp() + timeout
             expires_at = datetime.fromtimestamp(expires, timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
-            with telemetry.publish_span(self._tracing, identity.name, identity.version, queue, command=True, system=self._system) as span:
+            with telemetry.publish_span(self._tracing, identity.name, identity.version, telemetry.destination(self._transport, identity.name, endpoint), command=True, system=self._system) as span:
                 await self._publish(identity, payload, correlation_id, causation_id, span, endpoint, message_id=message_id,
                                     extra_headers={H_MESSAGE_KIND: "request", H_REPLY_TO: self._reply_queue, H_EXPIRES_AT: expires_at},
                                     ttl_seconds=timeout)
@@ -677,7 +677,7 @@ class Messaging:
         identity = self._publishes.get(contract_name)
         if identity is None:
             raise ValueError(f"{contract_name} is not declared for publishing. Call publishes('{contract_name}:<version>').")
-        with telemetry.publish_span(self._tracing, identity.name, identity.version, topology.exchange_name(identity.name), system=self._system) as span:
+        with telemetry.publish_span(self._tracing, identity.name, identity.version, telemetry.destination(self._transport, identity.name), system=self._system) as span:
             return await self._publish(identity, payload, correlation_id, causation_id, span)
 
     async def send(self, contract_name: str, endpoint: str, payload: Any, *, correlation_id: str | None = None,
@@ -694,7 +694,7 @@ class Messaging:
         if identity is None:
             raise ValueError(f"{contract_name} is not declared for sending. Call sends('{contract_name}:<version>').")
         queue = topology.command_queue_name(endpoint, identity.name)
-        with telemetry.publish_span(self._tracing, identity.name, identity.version, queue, command=True, system=self._system) as span:
+        with telemetry.publish_span(self._tracing, identity.name, identity.version, telemetry.destination(self._transport, identity.name, endpoint), command=True, system=self._system) as span:
             return await self._publish(identity, payload, correlation_id, causation_id, span, endpoint)
 
     async def _publish(self, identity: ContractIdentity, payload: Any, correlation_id: str | None, causation_id: str | None,
@@ -759,7 +759,7 @@ class Messaging:
         identity = self._publishes.get(contract_name)
         if identity is None:
             raise ValueError(f"{contract_name} is not declared for publishing. Call publishes('{contract_name}:<version>').")
-        with telemetry.publish_span(self._tracing, identity.name, identity.version, topology.exchange_name(identity.name), system=self._system) as span:
+        with telemetry.publish_span(self._tracing, identity.name, identity.version, telemetry.destination(self._transport, identity.name), system=self._system) as span:
             return self._prepare(identity, payload, correlation_id, causation_id, span)
 
     def prepare_command(self, contract_name: str, endpoint: str, payload: Any, *, correlation_id: str | None = None,
@@ -772,7 +772,7 @@ class Messaging:
         if identity is None:
             raise ValueError(f"{contract_name} is not declared for sending. Call sends('{contract_name}:<version>').")
         queue = topology.command_queue_name(endpoint, identity.name)
-        with telemetry.publish_span(self._tracing, identity.name, identity.version, queue, command=True, system=self._system) as span:
+        with telemetry.publish_span(self._tracing, identity.name, identity.version, telemetry.destination(self._transport, identity.name, endpoint), command=True, system=self._system) as span:
             return self._prepare(identity, payload, correlation_id, causation_id, span, endpoint)
 
 

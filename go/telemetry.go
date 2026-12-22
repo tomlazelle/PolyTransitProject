@@ -84,6 +84,27 @@ type telemetry struct {
 	system string
 }
 
+// destinationFor is the messaging.destination.name of a publish: the entity the transport really uses, else the RabbitMQ name (also when the transport
+// refuses the name: the publish reports that itself).
+func destinationFor(t Transport, contract, endpoint string) string {
+	if d, ok := t.(DestinationTransport); ok {
+		var name string
+		var err error
+		if endpoint == "" {
+			name, err = d.EventDestination(contract)
+		} else {
+			name, err = d.CommandDestination(endpoint, contract)
+		}
+		if err == nil && name != "" {
+			return name
+		}
+	}
+	if endpoint == "" {
+		return exchangeName(contract)
+	}
+	return CommandQueueName(endpoint, contract)
+}
+
 // messagingSystem is the OpenTelemetry messaging.system value for a transport's Provider(): "rabbitmq", "servicebus" or "aws_sqs".
 // Another provider reports its own name; one that has none, "_OTHER".
 func messagingSystem(provider string) string {

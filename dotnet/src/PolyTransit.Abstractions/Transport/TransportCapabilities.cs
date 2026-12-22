@@ -66,6 +66,19 @@ public interface ITransportCapabilities
     TransportCapabilities Capabilities { get; }
 }
 
+/// <summary>
+/// Optional: an adapter that knows the broker entity names. A span's <c>messaging.destination.name</c> is then the real topic, queue or exchange; a transport
+/// without it reports the RabbitMQ names (<c>message.&lt;contract&gt;</c>, <c>&lt;endpoint&gt;.&lt;contract&gt;._command</c>).
+/// </summary>
+public interface ITransportDestinations
+{
+    /// <summary>The entity an event of <paramref name="contractName"/> is published to (a topic).</summary>
+    string EventDestination(string contractName);
+
+    /// <summary>The queue a command of <paramref name="contractName"/> for <paramref name="endpoint"/> is sent to.</summary>
+    string CommandDestination(string endpoint, string contractName);
+}
+
 /// <summary>How an adapter treats the broker resources it needs. Chosen by configuration; an adapter that cannot honour the mode refuses it.</summary>
 public enum TransportProvisioningMode
 {

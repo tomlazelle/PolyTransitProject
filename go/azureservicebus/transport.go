@@ -223,6 +223,16 @@ func New(applicationName string, o Options) (*Transport, error) {
 
 func (t *Transport) Provider() string { return Provider }
 
+// EventDestination is the topic an event of the contract is published to (polytransit.DestinationTransport).
+func (t *Transport) EventDestination(contractName string) (string, error) {
+	return TopicFor(contractName)
+}
+
+// CommandDestination is the queue a command of the contract for the endpoint is sent to.
+func (t *Transport) CommandDestination(endpoint, contractName string) (string, error) {
+	return CommandQueueFor(endpoint, contractName)
+}
+
 func (t *Transport) Capabilities() polytransit.Capabilities {
 	c := polytransit.CapEvents | polytransit.CapConsuming | polytransit.CapCommands | polytransit.CapRequestReply | polytransit.CapEventRouteProvisioning | polytransit.CapNotifications | polytransit.CapPreprovisionedResources | polytransit.CapFailedMessageInspect | polytransit.CapFailedMessageCount | polytransit.CapFailedMessageReplay
 	if !t.o.DisableManagementAPI {

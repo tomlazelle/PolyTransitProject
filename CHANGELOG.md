@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Fixed
+- Spans name the real destination (#440): `messaging.destination.name` on a publish span was always the RabbitMQ name (`message.<contract>`, `<endpoint>.<contract>._command`). On Azure Service Bus it is now the topic (`<contract>`) or command queue (`<endpoint>/<contract>._command`), and on AWS SNS/SQS the topic (`<prefix><contract>`) or command queue (`<prefix><endpoint>__<contract>__cmd`, escaped), in all four SDKs. The transports report their names through an optional `ITransportDestinations` (.NET), `event_destination`/`command_destination` (Python), `eventDestination`/`commandDestination` (TypeScript) or `DestinationTransport` (Go); a transport without it keeps the RabbitMQ names.
+
 ## 0.1.0-alpha.3
 
 Cloud parity release: request/response, contract-notification listeners and failed-message management on Azure Service Bus and AWS SNS/SQS in all four SDKs, the scheduling gateway dispatching to either cloud, and the first real-cloud evidence for them (live-cloud run 50723821632, `docs/live-cloud.md`, `docs/feature-matrix.md`). No breaking API changes; the published `0.1.0-alpha.2` and this release interoperate in both directions for every producer/consumer pair (64 of 64 cells, `python3 -m interop.versions.run 0.1.0-alpha.2`).
