@@ -2,7 +2,7 @@ using PolyTransit.Contracts;
 
 namespace PolyTransit.Transport;
 
-/// <summary>A delivery as seen by the framework: body bytes plus string headers. No broker types.</summary>
+/// <summary>A delivery as seen by the framework: body bytes plus string headers. No broker types. The body may point at a transport buffer that is reused once the handler returns (RabbitMQ.Client does): copy it to keep it.</summary>
 public sealed record InboundTransportMessage(
     ReadOnlyMemory<byte> Body,
     IReadOnlyDictionary<string, string> Headers);

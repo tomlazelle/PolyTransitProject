@@ -111,7 +111,8 @@ public sealed class Recorder
 
     public int Count => _messages.Count;
 
-    public void Add(InboundTransportMessage message) => _messages.Enqueue(message);
+    // The body can live in a transport buffer that is reused after the handler returns (#445): keep a copy.
+    public void Add(InboundTransportMessage message) => _messages.Enqueue(message with { Body = message.Body.ToArray() });
 
     public IEnumerable<string> Ids => Messages.Select(m => m.Headers[PolyTransit.Messages.MessageHeaders.MessageId]);
 
