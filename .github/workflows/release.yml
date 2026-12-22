@@ -149,11 +149,18 @@ jobs:
       - name: Wait until the module proxy serves the core (the adapters are built against the published core, not the checkout)
         run: |
           version="v${GITHUB_REF_NAME#v}"
-          for _ in 1 2 3 4 5 6; do
-            GOPROXY=https://proxy.golang.org GOFLAGS=-mod=mod go list -m "github.com/tomlazelle/PolyTransitProject/go@$version" && exit 0
-            sleep 20
+          mod=github.com/tomlazelle/PolyTransitProject/go
+          # proxy.golang.org caches a 404 for a tag it was asked about before it could see it
+          # (v0.1.0-alpha.3: still 404 on .info 25 minutes later). Do not ask for .info first:
+          # request the .mod file, which makes the proxy fetch the tag, then check with go list.
+          escaped=$(printf '%s' "$mod" | sed 's/[A-Z]/!\L&/g')
+          sleep 30
+          for _ in $(seq 1 30); do
+            curl -s -o /dev/null "https://proxy.golang.org/${escaped}/@v/${version}.mod" || true
+            if GOPROXY=https://proxy.golang.org GOFLAGS=-mod=mod go list -m "$mod@$version"; then exit 0; fi
+            sleep 30
           done
-          echo "the module proxy does not serve go/$version" >&2
+          echo "the module proxy does not serve go/$version after about 15 minutes. Re-run this job (it skips the tag that exists) once; if the proxy still serves a 404, it has cached it and the release is fixed forward with the next version." >&2
           exit 1
       - name: Tag the adapter modules (PT-956; same version as the core, from a commit whose go.mod requires the published core and has no replace)
         run: |

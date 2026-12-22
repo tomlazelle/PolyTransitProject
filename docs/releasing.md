@@ -116,9 +116,9 @@ The cloud adapters are nested modules (`go/azureservicebus`, `go/awssnssqs`), ea
 In the repository an adapter's `go.mod` has `replace github.com/tomlazelle/PolyTransitProject/go => ../`, so it always builds against the checkout. A published tag cannot use that: the `go` job in `release.yml` therefore, in this order:
 
 1. runs vet and the tests of the core and both adapters against the checkout;
-2. tags and pushes the core (`go/vX.Y.Z`) and waits until the module proxy serves it;
+2. tags and pushes the core (`go/vX.Y.Z`) and waits (up to 15 minutes, nudging the proxy with a `.mod` request) until the module proxy serves it; if that fails, re-run the job once (it skips the tag that exists); if the proxy still answers 404 it has cached it, see the last paragraph;
 3. for each adapter, runs `packaging/go-adapter-rewrite.sh`: drops the `replace`, requires the published core version, tidies, and builds and vets against the **published** core. The result is committed on a detached commit (it is on no branch, and `main` keeps the `replace`) and tagged `go/<adapter>/vX.Y.Z`;
-4. pushes the adapter tags, then runs `packaging/verify-go-published.sh`: a module outside the repository `go get`s the core and both adapters at that version through the public proxy and builds a program importing them.
+4. pushes the adapter tags, then runs `packaging/verify-go-published.sh`: a module outside the repository `go get`s the core and both adapters at that version through the public proxy and builds a program importing them (it nudges the proxy with `.mod` requests and retries for about 15 minutes).
 
 `packaging/verify-go-adapter-release.sh` (run by `verify-go.sh`, so by CI's `packages` job on every pull request) rehearses step 3 offline against a fake module proxy serving the current core, so a change that would break an adapter release fails before a release is cut. The Go proxy cannot forget a tag: if a release fails after the tags are pushed, fix forward with the next version.
 
