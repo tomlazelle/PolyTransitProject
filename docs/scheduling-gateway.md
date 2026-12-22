@@ -52,7 +52,7 @@ Messaging__RabbitMq__Host=...
 * **Clients check too.** `GET /v1/capabilities` reports `transport`. A client given `expected_transport` / `expectedTransport` / `ExpectedTransport` (the transport of the adapter
   the application uses) refuses to start against a gateway for another broker (`SchedulerTransportMismatchError` / `ErrSchedulerTransportMismatch`); an older gateway that reports
   none is accepted.
-* **Tested** against the Service Bus emulator and LocalStack for the native, Hangfire and Quartz engines. No real-namespace or real-account run of the gateway exists yet (issue #295).
+* **Tested** against the Service Bus emulator and LocalStack for the native, Hangfire and Quartz engines. Run against a real Service Bus namespace and a real AWS account with the Python client (live-cloud run 5, `docs/live-cloud.md`); the TypeScript and Go scheduling clients are emulator-only.
 
 ### Try it on Azure Service Bus (emulator)
 
