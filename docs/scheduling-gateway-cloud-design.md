@@ -49,7 +49,7 @@ Gateway__Transport=rabbitmq | azureservicebus | awssnssqs     # required, no def
   cell and note are then updated in #363's PR. The matrix has one value per cell, so the note says that .NET offers both paths.
 * A cell turns `gateway` for a cloud only with the behavioural tests of section 4 passing against that transport (emulator or LocalStack). Each of #310 and #311 updates
   `docs/feature-matrix.json`, the generated `feature-matrix.md` and the evidence entries for its own transport in the same PR; #312 is left with the website and README prose.
-  The matrix note records that no real-cloud run of the scheduling gateway exists (the earlier real-cloud runs cover events, commands, retry and the outbox); #295 adds it.
+  The matrix note recorded, when this was written, that no real-cloud run of the scheduling gateway existed; #295 and #403 added it (`docs/live-cloud.md`).
 
 ## 3. Mismatched transports
 
