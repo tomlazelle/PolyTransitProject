@@ -19,9 +19,15 @@ import (
 
 func main() { fmt.Println(polytransit.ProvisioningMode(0)) }
 GO
-for attempt in 1 2 3 4 5 6; do
+# proxy.golang.org caches a 404 for a tag it is asked about before it can see it; asking for the
+# .mod file first makes it fetch the tag (PT release 0.1.0-alpha.3). Module paths escape capitals as !x.
+for attempt in $(seq 1 30); do
+  for m in "$mod" "$mod/azureservicebus" "$mod/awssnssqs"; do
+    e=$(printf '%s' "$m" | sed 's/[A-Z]/!\L&/g')
+    curl -s -o /dev/null "https://proxy.golang.org/$e/@v/$version.mod" || true
+  done
   if GOPROXY=https://proxy.golang.org GOFLAGS=-mod=mod go get "$mod@$version" "$mod/azureservicebus@$version" "$mod/awssnssqs@$version" \
      && GOFLAGS=-mod=mod go build ./... ; then echo "published modules ok at $version"; exit 0; fi
-  echo "module proxy not ready (attempt $attempt)"; sleep 20
+  echo "module proxy not ready (attempt $attempt)"; sleep 30
 done
 echo "the modules are not fetchable at $version" >&2; exit 1
