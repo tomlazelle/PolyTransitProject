@@ -232,6 +232,12 @@ class AzureServiceBusTransport(MessageTransport):
 
     provider = PROVIDER
 
+    def event_destination(self, contract_name: str) -> str:
+        return topic_for(contract_name)
+
+    def command_destination(self, endpoint: str, contract_name: str) -> str:
+        return command_queue_for(endpoint, contract_name)
+
     def __init__(self, application_name: str, options: AzureServiceBusOptions):
         options.validate()
         if not application_name or not application_name.strip():

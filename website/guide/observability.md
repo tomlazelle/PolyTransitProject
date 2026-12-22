@@ -85,6 +85,7 @@ For example, `orders.order-submitted publish`. Useful attributes:
 | Attribute | Value |
 | --- | --- |
 | `messaging.system` | The transport in use: `rabbitmq`, `servicebus` or `aws_sqs`. On AWS an event publish span reports `aws_sns`, because events go to an SNS topic. A custom or in-memory transport reports its provider name |
+| `messaging.destination.name` | The broker entity published to: the RabbitMQ exchange (`message.<contract>`) or command queue (`<endpoint>.<contract>._command`), the Service Bus topic (`<contract>`) or command queue (`<endpoint>/<contract>._command`), or the SNS topic or command queue on AWS (with your name prefix). A custom or in-memory transport reports the RabbitMQ names |
 | `messaging.message.id` | The `messageId` |
 | `messaging.message.conversation_id` | The `correlationId`, when set |
 | `polytransit.message.causation_id` | The `causationId`, when set |

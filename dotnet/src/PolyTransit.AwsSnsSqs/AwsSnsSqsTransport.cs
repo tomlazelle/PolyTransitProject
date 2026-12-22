@@ -30,7 +30,7 @@ public sealed partial class AwsSnsSqsTransport(
     MessagingOptions messagingOptions,
     AwsSnsSqsOptions options,
     ILogger<AwsSnsSqsTransport> logger,
-    AwsContractNotificationListener? notifications = null) : IMessageTransport, IConsumerTransport, IRequestTransport, ICommandTransport, IEventRouteTransport, ITransportStatus, ITransportCapabilities
+    AwsContractNotificationListener? notifications = null) : IMessageTransport, IConsumerTransport, IRequestTransport, ICommandTransport, IEventRouteTransport, ITransportStatus, ITransportCapabilities, ITransportDestinations
 {
     /// <summary>The single message attribute that carries every PolyTransit header (SNS and SQS allow only ten attributes, and the envelope has more headers than that).</summary>
     public const string HeadersAttribute = "polytransit-headers";
@@ -56,6 +56,10 @@ public sealed partial class AwsSnsSqsTransport(
     private int _inFlight;
 
     public string Provider => "aws-sns-sqs";
+
+    public string EventDestination(string contractName) => AwsSnsSqsNames.TopicFor(options.NamePrefix, contractName);
+
+    public string CommandDestination(string endpoint, string contractName) => AwsSnsSqsNames.CommandQueueFor(options.NamePrefix, endpoint, contractName);
 
     /// <summary>Events, consuming, commands and route provisioning come from the interfaces. The adapter creates topics, queues and subscriptions when asked and works against pre-created ones.</summary>
     public TransportCapabilities Capabilities => TransportCapabilities.CreatesResources | TransportCapabilities.PreprovisionedResources | TransportCapabilities.FailedMessageInspect | TransportCapabilities.FailedMessageCount | TransportCapabilities.FailedMessageReplay | (notifications is not null ? TransportCapabilities.ContractNotifications : TransportCapabilities.None);

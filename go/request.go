@@ -67,7 +67,7 @@ func (m *Messaging) Request(ctx context.Context, contract, endpoint string, payl
 	}()
 
 	deadline := time.Now().Add(timeout)
-	pctx, span := m.tel.startPublish(ctx, id, CommandQueueName(endpoint, id.Name), true)
+	pctx, span := m.tel.startPublish(ctx, id, destinationFor(m.transport, id.Name, endpoint), true)
 	defer span.End()
 	_, err = m.publish(pctx, span, id, payload, endpoint, messageID, map[string]string{
 		hMessageKind: "request", hReplyTo: replyQueue, hExpiresAt: deadline.UTC().Format("2006-01-02T15:04:05.000Z"),

@@ -295,6 +295,16 @@ func New(applicationName string, o Options) (*Transport, error) {
 
 func (t *Transport) Provider() string { return Provider }
 
+// EventDestination is the SNS topic an event of the contract is published to (polytransit.DestinationTransport).
+func (t *Transport) EventDestination(contractName string) (string, error) {
+	return TopicFor(t.o.NamePrefix, contractName)
+}
+
+// CommandDestination is the SQS queue a command of the contract for the endpoint is sent to.
+func (t *Transport) CommandDestination(endpoint, contractName string) (string, error) {
+	return CommandQueueFor(t.o.NamePrefix, endpoint, contractName)
+}
+
 func (t *Transport) Capabilities() polytransit.Capabilities {
 	return polytransit.CapEvents | polytransit.CapConsuming | polytransit.CapCommands | polytransit.CapRequestReply | polytransit.CapEventRouteProvisioning | polytransit.CapNotifications | polytransit.CapCreatesResources | polytransit.CapPreprovisionedResources |
 		polytransit.CapFailedMessageInspect | polytransit.CapFailedMessageCount | polytransit.CapFailedMessageReplay

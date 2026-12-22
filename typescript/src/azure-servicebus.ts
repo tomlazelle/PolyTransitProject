@@ -182,6 +182,8 @@ const describe = (reason: string, pairs: Record<string, string>): string => {
 /** Events and commands over Azure Service Bus. Pass it as `new Messaging({ applicationName, transport })`; it serves one application (its subscription name). */
 export class AzureServiceBusTransport implements MessageTransport, ConsumerTransport, EventRouteTransport, RequestTransport, NotificationTransport {
   readonly provider = PROVIDER;
+  eventDestination(contractName: string): string { return topicFor(contractName); }
+  commandDestination(endpoint: string, contractName: string): string { return commandQueueFor(endpoint, contractName); }
   readonly capabilities: number;
   readonly stats: TransportStats = { published: 0, publishFailed: {}, settled: {}, abandoned: 0, lockLost: 0 };
   private readonly o: Required<Omit<AzureServiceBusOptions, "connectionString" | "fullyQualifiedNamespace" | "credential" | "logger" | "notificationSubscription">> & Pick<AzureServiceBusOptions, "connectionString" | "fullyQualifiedNamespace" | "credential" | "notificationSubscription">;

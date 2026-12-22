@@ -101,6 +101,28 @@ describe("messaging.system", () => {
   });
 });
 
+describe("messaging.destination.name", () => {
+  it("is the entity the transport names, else the RabbitMQ name", () => {
+    const named = { eventDestination: (c: string) => `pt-${c}`, commandDestination: (e: string, c: string) => `pt-${e}__${c}__cmd` };
+    expect(telemetry.destination(named, "orders")).toBe("pt-orders");
+    expect(telemetry.destination(named, "orders", "shop")).toBe("pt-shop__orders__cmd");
+    expect(telemetry.destination({}, "orders")).toBe("message.orders");
+    expect(telemetry.destination({}, "orders", "shop")).toBe("shop.orders._command");
+    expect(telemetry.destination({ eventDestination: () => { throw new Error("bad"); } }, "orders")).toBe("message.orders");
+  });
+
+  it("is the real topic or queue on Azure Service Bus and AWS", async () => {
+    const { AwsSnsSqsTransport } = await import("../src/aws-sns-sqs.js");
+    const { AzureServiceBusTransport } = await import("../src/azure-servicebus.js");
+    const aws = new AwsSnsSqsTransport("shop", { region: "us-east-1" });
+    expect(aws.eventDestination("orders.order-submitted")).toBe("pt-orders_porder-submitted");
+    expect(aws.commandDestination("billing", "orders.pay")).toBe("pt-billing__orders_ppay__cmd");
+    const az = new AzureServiceBusTransport("shop", { connectionString: "Endpoint=sb://x/;SharedAccessKeyName=a;SharedAccessKey=b" });
+    expect(az.eventDestination("orders.order-submitted")).toBe("orders.order-submitted");
+    expect(az.commandDestination("billing", "orders.pay")).toBe("billing/orders.pay._command");
+  });
+});
+
 describe("consuming", () => {
   it("receive and handler spans continue the trace and describe the delivery", async () => {
     const seen: { span: string; current: ReturnType<typeof currentMessage> }[] = [];

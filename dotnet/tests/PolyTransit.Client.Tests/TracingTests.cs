@@ -152,6 +152,33 @@ public class TracingTests
         Assert.Equal(process, Diagnostics.MessagingTelemetry.PublishSystem(system, command: true));
     }
 
+    private sealed class Entities : ITransportDestinations
+    {
+        public string EventDestination(string contractName) => $"pt-{contractName}";
+        public string CommandDestination(string endpoint, string contractName) => $"pt-{endpoint}__{contractName}__cmd";
+    }
+
+    private sealed class Refusing : ITransportDestinations
+    {
+        public string EventDestination(string contractName) => throw new InvalidOperationException("bad name");
+        public string CommandDestination(string endpoint, string contractName) => throw new InvalidOperationException("bad name");
+    }
+
+    [Fact]
+    public void Destination_is_the_entity_the_transport_names()
+    {
+        Assert.Equal("pt-orders", Diagnostics.MessagingTelemetry.DestinationFor(new Entities(), "orders", null));
+        Assert.Equal("pt-shop__orders__cmd", Diagnostics.MessagingTelemetry.DestinationFor(new Entities(), "orders", "shop"));
+    }
+
+    [Fact]
+    public void Destination_falls_back_to_the_rabbitmq_names()
+    {
+        Assert.Equal("message.orders", Diagnostics.MessagingTelemetry.DestinationFor(new object(), "orders", null));
+        Assert.Equal("shop.orders._command", Diagnostics.MessagingTelemetry.DestinationFor(new object(), "orders", "shop"));
+        Assert.Equal("message.orders", Diagnostics.MessagingTelemetry.DestinationFor(new Refusing(), "orders", null));
+    }
+
     [Fact]
     public void A_transport_that_does_not_name_itself_is_other()
     {

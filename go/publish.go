@@ -41,7 +41,7 @@ func (m *Messaging) Publish(ctx context.Context, contract string, payload any, o
 	if err := m.readyCheck(); err != nil {
 		return "", fmt.Errorf("cannot publish: %w", err)
 	}
-	ctx, span := m.tel.startPublish(ctx, id, exchangeName(id.Name), false)
+	ctx, span := m.tel.startPublish(ctx, id, destinationFor(m.transport, id.Name, ""), false)
 	defer span.End()
 	messageID, err := m.publish(ctx, span, id, payload, "", uuid.NewString(), nil, 0, settingsFrom(opts))
 	if err != nil {
@@ -64,7 +64,7 @@ func (m *Messaging) Send(ctx context.Context, contract, endpoint string, payload
 	if err := m.readyCheck(); err != nil {
 		return "", fmt.Errorf("cannot send: %w", err)
 	}
-	ctx, span := m.tel.startPublish(ctx, id, CommandQueueName(endpoint, id.Name), true)
+	ctx, span := m.tel.startPublish(ctx, id, destinationFor(m.transport, id.Name, endpoint), true)
 	defer span.End()
 	messageID, err := m.publish(ctx, span, id, payload, endpoint, uuid.NewString(), nil, 0, settingsFrom(opts))
 	if err != nil {
