@@ -128,7 +128,7 @@ m, _ := polytransit.New(polytransit.Config{ApplicationName: "orders", RegistryUR
 
 ## Timeouts and connection loss
 
-The confirm timeout defaults to 30 seconds in every SDK: `UseRabbitMq(r => r.ConfirmTimeout = ...)` in .NET, `confirm_timeout` in Python, `confirmTimeoutMs` in TypeScript, `ConfirmTimeout` in Go. Past it the outcome is unknown. See [Configuration](/guide/configuration).
+The confirm timeout defaults to 30 seconds in every SDK: `RabbitMq:ConfirmTimeout` or `UseRabbitMq(r => r.ConfirmTimeout = ...)` in .NET, `confirm_timeout` in Python, `confirmTimeoutMs` in TypeScript, `ConfirmTimeout` in Go. Past it the outcome is unknown. See [Configuration](/guide/configuration).
 
 - While the connection is down, a publish **fails immediately** with "not sent". It is not buffered silently.
 - A publish **in flight** when the connection dies fails at once with "outcome unknown", not after the full confirm timeout.

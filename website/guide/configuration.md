@@ -93,9 +93,9 @@ In .NET, wire the section up with `AddMessaging(builder.Configuration.GetSection
 | Jitter | on | `RetryJitter` | `retry_jitter` | `retryJitter` | `Retry.NoJitter` (inverted) |
 | Drop instead of retry | off | `OnConsumerFailure = Discard` | `discard_on_failure` | `discardOnFailure` | `DiscardOnFailure` |
 | Retry unreachable broker or registry at start | fail fast | `StartupRetryTimeout` | `startup_retry_timeout` (s) | `startupRetryTimeoutMs` | `StartupRetryTimeout` |
-| Wait for running handlers on stop | 30 s | `UseRabbitMq(r => r.ShutdownTimeout = ...)` (code only) | `shutdown_timeout` (s) | `shutdownTimeoutMs` | `ShutdownTimeout` |
-| Publish confirm timeout | 30 s | `UseRabbitMq(r => r.ConfirmTimeout = ...)` (code only) | `confirm_timeout` (s) | `confirmTimeoutMs` | `ConfirmTimeout` |
-| Fail on unroutable | off | `UseRabbitMq(r => r.FailOnUnroutable = true)` (code only) | `fail_on_unroutable` | `failOnUnroutable` | `FailOnUnroutable` |
+| Wait for running handlers on stop | 30 s | `RabbitMq:ShutdownTimeout` or `UseRabbitMq(r => r.ShutdownTimeout = ...)` | `shutdown_timeout` (s) | `shutdownTimeoutMs` | `ShutdownTimeout` |
+| Publish confirm timeout | 30 s | `RabbitMq:ConfirmTimeout` or `UseRabbitMq(r => r.ConfirmTimeout = ...)` | `confirm_timeout` (s) | `confirmTimeoutMs` | `ConfirmTimeout` |
+| Fail on unroutable | off | `RabbitMq:FailOnUnroutable` or `UseRabbitMq(r => r.FailOnUnroutable = true)` | `fail_on_unroutable` | `failOnUnroutable` | `FailOnUnroutable` |
 | Consumer prefetch | 16 | `RabbitMq:PrefetchCount` | `prefetch` | `prefetch` | `Prefetch` |
 | Queue type | classic | `RabbitMq:QueueType` | `queue_type` | `queueType` | `QueueType` |
 | Queue type per contract | none | `RabbitMq:ContractQueueTypes` | `contract_queue_types` | `contractQueueTypes` | `ContractQueueTypes` |

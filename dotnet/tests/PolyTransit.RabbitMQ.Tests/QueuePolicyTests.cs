@@ -99,6 +99,59 @@ public class QueuePolicyTests
     }
 
     [Fact]
+    public void Configuration_binds_confirm_timeout_shutdown_timeout_and_fail_on_unroutable()
+    {
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["ConfirmTimeout"] = "00:00:07", ["ShutdownTimeout"] = "00:01:30", ["FailOnUnroutable"] = "true",
+        }).Build();
+        var o = new RabbitMqOptions();
+        o.ReadFrom(config);
+        Assert.Equal(TimeSpan.FromSeconds(7), o.ConfirmTimeout);
+        Assert.Equal(TimeSpan.FromSeconds(90), o.ShutdownTimeout);
+        Assert.True(o.FailOnUnroutable);
+        var defaults = new RabbitMqOptions();
+        defaults.ReadFrom(new ConfigurationBuilder().Build());
+        Assert.Equal(TimeSpan.FromSeconds(30), defaults.ConfirmTimeout);
+        Assert.False(defaults.FailOnUnroutable);
+    }
+
+    [Fact]
+    public void Configuration_accepts_a_zero_shutdown_timeout_and_binds_the_other_spans()
+    {
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["ShutdownTimeout"] = "00:00:00", ["NetworkRecoveryInterval"] = "00:00:02", ["ConnectionTimeout"] = "00:00:09",
+        }).Build();
+        var o = new RabbitMqOptions();
+        o.ReadFrom(config);
+        o.Validate();
+        Assert.Equal(TimeSpan.Zero, o.ShutdownTimeout);
+        Assert.Equal(TimeSpan.FromSeconds(2), o.NetworkRecoveryInterval);
+        Assert.Equal(TimeSpan.FromSeconds(9), o.ConnectionTimeout);
+    }
+
+    [Fact]
+    public void A_zero_confirm_timeout_set_in_code_is_refused() =>
+        Assert.Throws<ArgumentException>(() => new RabbitMqOptions { ConfirmTimeout = TimeSpan.Zero }.Validate());
+
+    [Theory]
+    [InlineData("ConfirmTimeout", "soon")]
+    [InlineData("ConfirmTimeout", "00:00:00")]
+    [InlineData("ShutdownTimeout", "-00:00:01")]
+    [InlineData("ConfirmTimeout", "30")]
+    [InlineData("ConfirmTimeout", "30s")]
+    [InlineData("ConfirmTimeout", "30.00:00:00")]
+    [InlineData("NetworkRecoveryInterval", "00:00:00")]
+    [InlineData("ConnectionTimeout", "soon")]
+    [InlineData("FailOnUnroutable", "yes")]
+    public void Configuration_with_an_unusable_timeout_or_flag_throws(string key, string value)
+    {
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { [key] = value }).Build();
+        Assert.Throws<ArgumentException>(() => new RabbitMqOptions().ReadFrom(config));
+    }
+
+    [Fact]
     public void Defaults_are_valid_and_classic() { var o = new RabbitMqOptions(); o.Validate(); Assert.Equal("classic", o.QueueType); }
 
     [Fact]
