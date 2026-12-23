@@ -201,8 +201,12 @@ Behaviour options (all also settable from configuration):
 | `RabbitMq:ConsumerConcurrency` | `1` | Messages handled in parallel per queue (at least 1, at most the prefetch) |
 | `RabbitMq:QueueType` | `classic` | `classic` or `quorum` for the consumer, invalid and error queues; per-contract overrides; never alters an existing queue ([topology.md](https://github.com/tomlazelle/PolyTransitProject/wiki/Topology)) |
 | `RabbitMq:PrefetchCount` | `16` | Unacknowledged deliveries per consumer |
-| `RabbitMq:NetworkRecoveryInterval` | `5s` | Delay between automatic reconnect attempts |
-| `RabbitMq:ShutdownTimeout` | `30s` | How long stop waits for in-flight handlers |
+| `RabbitMq:NetworkRecoveryInterval` | `00:00:05` | Delay between automatic reconnect attempts |
+| `RabbitMq:ShutdownTimeout` | `00:00:30` | How long stop waits for in-flight handlers |
+| `RabbitMq:ConfirmTimeout` | `00:00:30` | How long a publish waits for the broker's confirm; past it the outcome is unknown |
+| `RabbitMq:FailOnUnroutable` | `false` | Fail an event publish that no queue received |
+
+RabbitMQ time spans are written `hh:mm:ss` (`00:00:30`, at most one day); `30` or `30s` is refused at startup.
 
 Startup retry uses [Polly](https://github.com/App-vNext/Polly) (`Polly.Extensions`). Register your own pipeline named
 `polytransit-startup` (`MessagingResilience.StartupPipelineKey`) to replace the default exponential backoff with jitter.

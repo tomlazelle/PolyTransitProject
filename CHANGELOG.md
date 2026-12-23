@@ -3,6 +3,8 @@
 ## Unreleased
 
 ### Fixed
+- .NET RabbitMQ: `RabbitMq:ConfirmTimeout`, `RabbitMq:ShutdownTimeout` and `RabbitMq:FailOnUnroutable` are now read from configuration (#443); `RabbitMq:NetworkRecoveryInterval` and `RabbitMq:ConnectionTimeout` too (the README already listed two of them). Until now they could only be set in code. Time spans are written `hh:mm:ss` (at most one day); a bare number or `30s` throws at startup, like any other unusable value, and `Validate()` now refuses a zero confirm timeout.
+- Test harness: the conformance `Recorder` copies the message body, because RabbitMQ.Client reuses the delivery buffer; this was the intermittent garbage reply body in the RabbitMQ request/reply conformance test (#445). No production code was affected.
 - Release: the `go` job asked proxy.golang.org for the new tag one second after pushing it and the proxy cached a 404 for it (0.1.0-alpha.3 needed a re-run). It now waits 30 s, requests the `.mod` file to make the proxy fetch the tag, and polls for 15 minutes.
 - Spans name the real destination (#440): `messaging.destination.name` on a publish span was always the RabbitMQ name (`message.<contract>`, `<endpoint>.<contract>._command`). On Azure Service Bus it is now the topic (`<contract>`) or command queue (`<endpoint>/<contract>._command`), and on AWS SNS/SQS the topic (`<prefix><contract>`) or command queue (`<prefix><endpoint>__<contract>__cmd`, escaped), in all four SDKs. The transports report their names through an optional `ITransportDestinations` (.NET), `event_destination`/`command_destination` (Python), `eventDestination`/`commandDestination` (TypeScript) or `DestinationTransport` (Go); a transport without it keeps the RabbitMQ names.
 

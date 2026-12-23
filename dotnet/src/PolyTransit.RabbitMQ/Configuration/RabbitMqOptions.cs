@@ -26,7 +26,7 @@ public sealed class RabbitMqOptions
     public string QueueTypeFor(string contractName) => ContractQueueTypes.TryGetValue(contractName, out var t) ? t : QueueType;
 
     /// <summary>
-    /// Reads the connection, prefetch, concurrency and queue-policy settings from a "RabbitMq" configuration section. A value that is present but
+    /// Reads the settings of the "RabbitMq" configuration section: connection, prefetch, concurrency, queue policy, <c>FailOnUnroutable</c> (true/false) and the time spans <c>ConfirmTimeout</c>, <c>ShutdownTimeout</c>, <c>NetworkRecoveryInterval</c> and <c>ConnectionTimeout</c> (written <c>hh:mm:ss</c>, for example <c>00:00:30</c>). A value that is present but
     /// unusable (not a number, out of range) throws rather than being ignored: a silently dropped <c>QueueType</c> would create the wrong queues.
     /// </summary>
     public void ReadFrom(Microsoft.Extensions.Configuration.IConfiguration section)
@@ -42,6 +42,12 @@ public sealed class RabbitMqOptions
         if (section["ConsumerConcurrency"] is { Length: > 0 } concurrency)
             ConsumerConcurrency = ushort.TryParse(concurrency, out var c) ? c : throw new ArgumentException($"RabbitMq:ConsumerConcurrency '{concurrency}' must be a positive integer.");
         if (section["QueueType"] is { Length: > 0 } queueType) QueueType = queueType;
+        if (section["ConfirmTimeout"] is { Length: > 0 } confirm) ConfirmTimeout = ReadSpan("ConfirmTimeout", confirm, allowZero: false);
+        if (section["ShutdownTimeout"] is { Length: > 0 } shutdown) ShutdownTimeout = ReadSpan("ShutdownTimeout", shutdown, allowZero: true);
+        if (section["NetworkRecoveryInterval"] is { Length: > 0 } recovery) NetworkRecoveryInterval = ReadSpan("NetworkRecoveryInterval", recovery, allowZero: false);
+        if (section["ConnectionTimeout"] is { Length: > 0 } connect) ConnectionTimeout = ReadSpan("ConnectionTimeout", connect, allowZero: false);
+        if (section["FailOnUnroutable"] is { Length: > 0 } unroutable)
+            FailOnUnroutable = bool.TryParse(unroutable, out var fu) ? fu : throw new ArgumentException($"RabbitMq:FailOnUnroutable '{unroutable}' must be true or false.");
         foreach (var child in section.GetSection("ContractQueueTypes").GetChildren())
         {
             if (child.Value is not { Length: > 0 } type) continue;
@@ -50,11 +56,21 @@ public sealed class RabbitMqOptions
         }
     }
 
+    /// <summary>A time span written <c>hh:mm:ss</c> (<c>00:00:30</c>), at most one day. A bare number is days to <see cref="TimeSpan"/>, so it is refused: <c>30</c> and <c>30s</c> both throw.</summary>
+    private static TimeSpan ReadSpan(string key, string text, bool allowZero)
+    {
+        var ok = TimeSpan.TryParse(text, System.Globalization.CultureInfo.InvariantCulture, out var value)
+            && (allowZero ? value >= TimeSpan.Zero : value > TimeSpan.Zero) && value <= TimeSpan.FromDays(1) && text.Contains(':');
+        return ok ? value : throw new ArgumentException($"RabbitMq:{key} '{text}' must be a time span written hh:mm:ss (for example 00:00:30), up to one day{(allowZero ? "" : " and above zero")}.");
+    }
+
     /// <summary>Throws <see cref="ArgumentException"/> for settings that cannot work. Called before any queue is declared.</summary>
     public void Validate()
     {
         if (ContractQueueTypes is null) throw new ArgumentException("RabbitMqOptions.ContractQueueTypes must not be null.");
         if (PrefetchCount < 1) throw new ArgumentException("RabbitMqOptions.PrefetchCount must be at least 1 (0 would mean unlimited in AMQP).");
+        if (ConfirmTimeout <= TimeSpan.Zero || ConfirmTimeout > TimeSpan.FromDays(1)) throw new ArgumentException("RabbitMqOptions.ConfirmTimeout must be above zero and at most one day.");
+        if (ShutdownTimeout < TimeSpan.Zero || ShutdownTimeout > TimeSpan.FromDays(1)) throw new ArgumentException("RabbitMqOptions.ShutdownTimeout must be zero or more and at most one day.");
         if (ConsumerConcurrency < 1) throw new ArgumentException("RabbitMqOptions.ConsumerConcurrency must be at least 1.");
         if (ConsumerConcurrency > PrefetchCount)
             throw new ArgumentException($"RabbitMqOptions.ConsumerConcurrency ({ConsumerConcurrency}) cannot exceed PrefetchCount ({PrefetchCount}): the extra workers would never receive a message.");
