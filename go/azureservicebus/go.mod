@@ -2,15 +2,12 @@ module github.com/tomlazelle/PolyTransitProject/go/azureservicebus
 
 go 1.26.0
 
-// Development inside this repository: the adapter is built against the checkout. A release pins the core version instead.
-replace github.com/tomlazelle/PolyTransitProject/go => ../
-
 require (
 	github.com/Azure/azure-sdk-for-go/sdk/azcore v1.24.1
 	github.com/Azure/azure-sdk-for-go/sdk/messaging/azservicebus v1.11.0
 	github.com/google/uuid v1.6.0
 	github.com/jackc/pgx/v5 v5.13.0
-	github.com/tomlazelle/PolyTransitProject/go v0.0.0-00010101000000-000000000000
+	github.com/tomlazelle/PolyTransitProject/go v0.1.0-alpha.4
 )
 
 require (
