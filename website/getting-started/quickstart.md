@@ -31,7 +31,7 @@ bash examples/first-use/go/run.sh          # Go 1.26+, or the golang Docker imag
 
 :::
 
-Each `run.sh` starts its own copy of the fixture on free loopback ports, runs the sample against the pinned release (`0.1.0-alpha.3`; the SDK version is pinned in the sample itself: `FirstUse.csproj`, `requirements.txt`, `package.json` or `go.mod`, and `POLYTRANSIT_VERSION` selects the registry image, and for .NET and Go the package too), asserts that it saw `PUBLISHED`, `CONSUMED` and `REFUSED`, and removes everything again. The sources are in [`examples/first-use`](https://github.com/tomlazelle/PolyTransitProject/tree/main/examples/first-use).
+Each `run.sh` starts its own copy of the fixture on free loopback ports, runs the sample against the pinned release (`0.1.0-alpha.4`; the SDK version is pinned in the sample itself: `FirstUse.csproj`, `requirements.txt`, `package.json` or `go.mod`, and `POLYTRANSIT_VERSION` selects the registry image, and for .NET and Go the package too), asserts that it saw `PUBLISHED`, `CONSUMED` and `REFUSED`, and removes everything again. The sources are in [`examples/first-use`](https://github.com/tomlazelle/PolyTransitProject/tree/main/examples/first-use).
 
 ::: warning Development only
 The fixture runs the registry with `Auth__Mode=Disabled` (the registry refuses that outside the `Development` environment) and RabbitMQ with its default `guest` account, so every port is bound to `127.0.0.1`. Never expose this configuration. For a shared deployment run the registry with `Auth__Mode=Jwt` behind TLS and give RabbitMQ a user of your own ([Contract registry](/operations/registry)).

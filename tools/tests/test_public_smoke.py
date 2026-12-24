@@ -13,8 +13,8 @@ SCHEMA = json.loads((Path(__file__).resolve().parent.parent / "public_smoke" / "
 
 class VersionTests(unittest.TestCase):
     def test_maps_a_prerelease_to_each_ecosystem(self):
-        v = Versions.parse("0.1.0-alpha.3")
-        self.assertEqual((v.semver, v.pypi, v.go), ("0.1.0-alpha.3", "0.1.0a3", "v0.1.0-alpha.3"))
+        v = Versions.parse("0.1.0-alpha.4")
+        self.assertEqual((v.semver, v.pypi, v.go), ("0.1.0-alpha.4", "0.1.0a4", "v0.1.0-alpha.4"))
         self.assertEqual(Versions.parse("v1.2.3").pypi, "1.2.3")
         self.assertEqual(Versions.parse("1.0.0-rc.1").pypi, "1.0.0rc1")
         self.assertEqual(Versions.parse("0.2.0-beta.4").pypi, "0.2.0b4")
@@ -47,13 +47,13 @@ class RunTests(unittest.TestCase):
     def test_everything_served_passes_and_the_report_validates_against_the_documented_shape(self):
         ids = published.nuget_ids()
         self.assertEqual(len(ids), 20)
-        fixture = {f"https://api.nuget.org/v3-flatcontainer/{i.lower()}/0.1.0-alpha.3/{i.lower()}.nuspec": (200, b"<package/>") for i in ids}
-        fixture["https://registry.npmjs.org/polytransit/0.1.0-alpha.3"] = (200, json.dumps({"dist": {"integrity": "sha512-x"}}).encode())
-        fixture["https://pypi.org/pypi/polytransit/0.1.0a3/json"] = (200, json.dumps({"urls": [{"filename": "x.whl", "digests": {"sha256": "ab"}}]}).encode())
+        fixture = {f"https://api.nuget.org/v3-flatcontainer/{i.lower()}/0.1.0-alpha.4/{i.lower()}.nuspec": (200, b"<package/>") for i in ids}
+        fixture["https://registry.npmjs.org/polytransit/0.1.0-alpha.4"] = (200, json.dumps({"dist": {"integrity": "sha512-x"}}).encode())
+        fixture["https://pypi.org/pypi/polytransit/0.1.0a4/json"] = (200, json.dumps({"urls": [{"filename": "x.whl", "digests": {"sha256": "ab"}}]}).encode())
         for mod in published.GO_MODULES:
-            fixture[f"https://proxy.golang.org/{go_proxy_escape(mod)}/@v/v0.1.0-alpha.3.info"] = (200, json.dumps({"Version": "v0.1.0-alpha.3"}).encode())
-        fixture["https://hub.docker.com/v2/repositories/tomlazellegmail/polytransit-registry/tags/0.1.0-alpha.3"] = (200, json.dumps({"digest": "sha256:cd"}).encode())
-        code, doc, _ = self.run_with("0.1.0-alpha.3", fixture)
+            fixture[f"https://proxy.golang.org/{go_proxy_escape(mod)}/@v/v0.1.0-alpha.4.info"] = (200, json.dumps({"Version": "v0.1.0-alpha.4"}).encode())
+        fixture["https://hub.docker.com/v2/repositories/tomlazellegmail/polytransit-registry/tags/0.1.0-alpha.4"] = (200, json.dumps({"digest": "sha256:cd"}).encode())
+        code, doc, _ = self.run_with("0.1.0-alpha.4", fixture)
         self.assertEqual(code, 0)
         self.assertEqual(doc["overall"], "pass")
         self.assertEqual(len(doc["results"]), 20 + 1 + 1 + 3 + 1)
@@ -75,7 +75,7 @@ class RunTests(unittest.TestCase):
         orig = published.run
         published.run = lambda ctx: (_ for _ in ()).throw(RuntimeError("boom"))
         try:
-            code, doc, _ = self.run_with("0.1.0-alpha.3", {})
+            code, doc, _ = self.run_with("0.1.0-alpha.4", {})
         finally:
             published.run = orig
         self.assertEqual(code, 1)
@@ -83,9 +83,9 @@ class RunTests(unittest.TestCase):
 
     def test_a_non_json_answer_is_one_failed_result_and_the_other_results_survive(self):
         ids = published.nuget_ids()
-        fixture = {f"https://api.nuget.org/v3-flatcontainer/{i.lower()}/0.1.0-alpha.3/{i.lower()}.nuspec": (200, b"<package/>") for i in ids}
-        fixture["https://registry.npmjs.org/polytransit/0.1.0-alpha.3"] = (200, b"<html>captive portal</html>")
-        code, doc, _ = self.run_with("0.1.0-alpha.3", fixture)
+        fixture = {f"https://api.nuget.org/v3-flatcontainer/{i.lower()}/0.1.0-alpha.4/{i.lower()}.nuspec": (200, b"<package/>") for i in ids}
+        fixture["https://registry.npmjs.org/polytransit/0.1.0-alpha.4"] = (200, b"<html>captive portal</html>")
+        code, doc, _ = self.run_with("0.1.0-alpha.4", fixture)
         self.assertEqual(code, 1)
         self.assertEqual(sum(r["outcome"] == "pass" for r in doc["results"] if r["ecosystem"] == "nuget"), 20)
         npm = [r for r in doc["results"] if r["ecosystem"] == "npm"][0]
@@ -133,7 +133,7 @@ class NuGetCheckTests(unittest.TestCase):
     def ctx(self, fixture, runner=None):
         from tools.public_smoke.core import Context
         out = Path(tempfile.mkdtemp())
-        c = Context(Versions.parse("0.1.0-alpha.3"), out, fixture)
+        c = Context(Versions.parse("0.1.0-alpha.4"), out, fixture)
         if runner:
             c.run = runner
         return c
@@ -141,7 +141,7 @@ class NuGetCheckTests(unittest.TestCase):
     def readme_fixture(self, ids, broken=()):
         fx = {}
         for i in ids:
-            base = f"https://api.nuget.org/v3-flatcontainer/{i.lower()}/0.1.0-alpha.3"
+            base = f"https://api.nuget.org/v3-flatcontainer/{i.lower()}/0.1.0-alpha.4"
             fx[f"{base}/{i.lower()}.nuspec"] = (200, b"<package><readme>README.md</readme></package>")
             fx[f"{base}/readme"] = (404, b"") if i in broken else (200, (f"# {i}\n" + "text " * 200).encode())
         return fx
@@ -158,7 +158,7 @@ class NuGetCheckTests(unittest.TestCase):
         from tools.public_smoke.checks import nuget
         ids = published.nuget_ids()
         fx = self.readme_fixture(ids)
-        fx["https://api.nuget.org/v3-flatcontainer/polytransit.admin/0.1.0-alpha.3/readme"] = (200, ("# Something else\n" + "x " * 400).encode())
+        fx["https://api.nuget.org/v3-flatcontainer/polytransit.admin/0.1.0-alpha.4/readme"] = (200, ("# Something else\n" + "x " * 400).encode())
         failed = [r for r in nuget.check_readmes(self.ctx(fx)) if r.outcome == "fail"]
         self.assertEqual([r.package for r in failed], ["PolyTransit.Admin"])
 
@@ -176,7 +176,7 @@ class NuGetCheckTests(unittest.TestCase):
         self.assertEqual(ok.outcome, "pass")
         build_argv, build_env = seen[0]
         self.assertIn("-p:Scenario=azure", build_argv)
-        self.assertIn("-p:PolyTransitVersion=0.1.0-alpha.3", build_argv)
+        self.assertIn("-p:PolyTransitVersion=0.1.0-alpha.4", build_argv)
         self.assertIn("NUGET_PACKAGES", build_env)  # a private cache
         self.assertIn("nuget.org", nuget.NUGET_CONFIG)
         self.assertNotIn("local", nuget.NUGET_CONFIG)
@@ -206,13 +206,13 @@ class NpmCheckTests(unittest.TestCase):
     def test_provenance_needs_a_slsa_attestation_for_the_exact_version(self):
         from tools.public_smoke.checks import npm
         from tools.public_smoke.core import Context
-        url = "https://registry.npmjs.org/-/npm/v1/attestations/polytransit@0.1.0-alpha.3"
+        url = "https://registry.npmjs.org/-/npm/v1/attestations/polytransit@0.1.0-alpha.4"
         good = {url: (200, json.dumps({"attestations": [{"predicateType": "https://slsa.dev/provenance/v1"}]}).encode())}
         none = {url: (200, json.dumps({"attestations": [{"predicateType": "https://github.com/npm/attestation/tree/main/specs/publish/v0.1"}]}).encode())}
-        make = lambda fx: Context(Versions.parse("0.1.0-alpha.3"), Path(tempfile.mkdtemp()), fx)
-        self.assertEqual(npm.check_provenance(make(good), "0.1.0-alpha.3").outcome, "pass")
-        self.assertEqual(npm.check_provenance(make(none), "0.1.0-alpha.3").outcome, "fail")
-        self.assertEqual(npm.check_provenance(make({}), "0.1.0-alpha.3").outcome, "fail")
+        make = lambda fx: Context(Versions.parse("0.1.0-alpha.4"), Path(tempfile.mkdtemp()), fx)
+        self.assertEqual(npm.check_provenance(make(good), "0.1.0-alpha.4").outcome, "pass")
+        self.assertEqual(npm.check_provenance(make(none), "0.1.0-alpha.4").outcome, "fail")
+        self.assertEqual(npm.check_provenance(make({}), "0.1.0-alpha.4").outcome, "fail")
 
 
 class PyPICheckTests(unittest.TestCase):
@@ -225,7 +225,7 @@ class PyPICheckTests(unittest.TestCase):
 
 
 class GoCheckTests(unittest.TestCase):
-    MOD = "module x\n\ngo 1.26\n\nrequire (\n\tgithub.com/tomlazelle/PolyTransitProject/go v0.1.0-alpha.3\n\tgithub.com/aws/aws-sdk-go-v2 v1.41.0 // indirect\n)\n"
+    MOD = "module x\n\ngo 1.26\n\nrequire (\n\tgithub.com/tomlazelle/PolyTransitProject/go v0.1.0-alpha.4\n\tgithub.com/aws/aws-sdk-go-v2 v1.41.0 // indirect\n)\n"
 
     def test_parse_mod_finds_requirements_and_replaces(self):
         from tools.public_smoke.checks import go
@@ -237,8 +237,8 @@ class GoCheckTests(unittest.TestCase):
     def check(self, mods):
         from tools.public_smoke.checks import go
         from tools.public_smoke.core import Context
-        fx = {f"https://proxy.golang.org/{go_proxy_escape(m)}/@v/v0.1.0-alpha.3.mod": (200, t.encode()) for m, t in mods.items()}
-        return go.check_published_mods(Context(Versions.parse("0.1.0-alpha.3"), Path(tempfile.mkdtemp()), fx))
+        fx = {f"https://proxy.golang.org/{go_proxy_escape(m)}/@v/v0.1.0-alpha.4.mod": (200, t.encode()) for m, t in mods.items()}
+        return go.check_published_mods(Context(Versions.parse("0.1.0-alpha.4"), Path(tempfile.mkdtemp()), fx))
 
     def test_a_replace_directive_or_a_cloud_sdk_in_the_core_fails(self):
         from tools.public_smoke.checks import go

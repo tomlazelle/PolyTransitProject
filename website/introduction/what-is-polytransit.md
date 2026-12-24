@@ -54,7 +54,7 @@ emulator and LocalStack, and the opt-in live-cloud tests have run against real A
 
 ## Status
 
-Everything is **alpha** (`0.1.0-alpha.3`). Expect breaking changes, and read [Changelog](/reference/changelog) before upgrading. Not
+Everything is **alpha** (`0.1.0-alpha.4`). Expect breaking changes, and read [Changelog](/reference/changelog) before upgrading. Not
 planned: sagas, and SDKs for further languages beyond the four.
 
 ## Two documentation sets

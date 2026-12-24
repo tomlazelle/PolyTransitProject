@@ -4,7 +4,7 @@
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 compose="$here/../compose.yaml"
-export POLYTRANSIT_VERSION="${POLYTRANSIT_VERSION:-0.1.0-alpha.3}"
+export POLYTRANSIT_VERSION="${POLYTRANSIT_VERSION:-0.1.0-alpha.4}"
 pick_ports() { # three distinct unused loopback ports, with no tool but bash
   local p; ports=()
   while [ "${#ports[@]}" -lt 3 ]; do

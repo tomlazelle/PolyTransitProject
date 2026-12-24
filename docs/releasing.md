@@ -33,7 +33,7 @@ All ecosystems of a release share one version. Only the latest prerelease is sup
 
 ## Release checklist (every prerelease)
 
-Replace `X` with the new version (`0.1.0-alpha.3`); PyPI spells it `0.1.0a3`. Do the steps in order; a step that fails stops the release. The package ecosystems never overwrite a published version; the registry image is the exception, see step 8.
+Replace `X` with the new version (`0.1.0-alpha.4`); PyPI spells it `0.1.0a4`. Do the steps in order; a step that fails stops the release. The package ecosystems never overwrite a published version; the registry image is the exception, see step 8.
 
 **1. Prepare (before any tag)**
 

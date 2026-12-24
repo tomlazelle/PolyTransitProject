@@ -41,7 +41,7 @@ class Versions:
         v = version[1:] if version.startswith("v") else version
         m = _VERSION.match(v)
         if not m:
-            raise ValueError(f"'{version}' is not an exact release version such as 0.1.0-alpha.3 (latest and ranges are refused)")
+            raise ValueError(f"'{version}' is not an exact release version such as 0.1.0-alpha.4 (latest and ranges are refused)")
         major, minor, patch, pre, n = m.groups()
         pypi = f"{major}.{minor}.{patch}" + (f"{_PEP440[pre]}{n}" if pre else "")
         return Versions(semver=v, pypi=pypi, go="v" + v)

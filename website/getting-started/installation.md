@@ -3,7 +3,7 @@
 After this page you can add the PolyTransit SDK for your language to a project, and you know which optional pieces (cloud transports, outbox, tooling) are separate installs.
 
 ::: warning Alpha
-Every SDK is at `0.1.0-alpha.3` (Python `0.1.0a3`) on NuGet, PyPI, npm and as Go module tags. Every published version is a pre-release,
+Every SDK is at `0.1.0-alpha.4` (Python `0.1.0a4`) on NuGet, PyPI, npm and as Go module tags. Every published version is a pre-release,
 so the commands below ask for one explicitly: a plain `pip install polytransit` finds nothing, and `npm install polytransit` installs the older
 `latest` tag (`0.1.0-alpha.2`). Installing from the public feeds is not part of the release checks
 ([releasing](https://github.com/tomlazelle/PolyTransitProject/blob/main/docs/releasing.md#not-verified-here)). If a command does not find a
@@ -26,7 +26,7 @@ npm install polytransit@next
 ```
 
 ```bash [Go]
-go get github.com/tomlazelle/PolyTransitProject/go@v0.1.0-alpha.3
+go get github.com/tomlazelle/PolyTransitProject/go@v0.1.0-alpha.4
 ```
 
 :::
@@ -116,7 +116,7 @@ The outbox and the inbox are also exported from `polytransit` itself, and the gu
 ## Go
 
 ```bash
-go get github.com/tomlazelle/PolyTransitProject/go@v0.1.0-alpha.3
+go get github.com/tomlazelle/PolyTransitProject/go@v0.1.0-alpha.4
 ```
 
 The core module lists no cloud SDK. The Azure Service Bus and AWS SNS/SQS adapters are **separate Go modules**,
@@ -124,16 +124,16 @@ The core module lists no cloud SDK. The Azure Service Bus and AWS SNS/SQS adapte
 import them. A release tags the core and both adapters with the same version, so you install an adapter at the version of the core:
 
 ```bash
-go get github.com/tomlazelle/PolyTransitProject/go/azureservicebus@v0.1.0-alpha.3
-go get github.com/tomlazelle/PolyTransitProject/go/awssnssqs@v0.1.0-alpha.3
+go get github.com/tomlazelle/PolyTransitProject/go/azureservicebus@v0.1.0-alpha.4
+go get github.com/tomlazelle/PolyTransitProject/go/awssnssqs@v0.1.0-alpha.4
 ```
 
-The tags `go/v0.1.0-alpha.1` to `-alpha.3`, `go/azureservicebus/v...` and `go/awssnssqs/v...` exist. Inside the repository the adapters use a `replace` directive to `../`; a release commit does not, so your build resolves the published core.
+The tags `go/v0.1.0-alpha.1` to `-alpha.4`, `go/azureservicebus/v...` and `go/awssnssqs/v...` exist. Inside the repository the adapters use a `replace` directive to `../`; a release commit does not, so your build resolves the published core.
 
 Optional pieces, none of which add a dependency to the core module:
 
 - **Inbox and outbox.** They use `database/sql` and bring no driver: import your own PostgreSQL driver ([outbox](/guide/outbox), [idempotency](/guide/idempotency)).
-- **Failed-message command.** `go install github.com/tomlazelle/PolyTransitProject/go/cmd/polytransit-admin@v0.1.0-alpha.3` (RabbitMQ; the cloud admins are libraries in the adapter modules).
+- **Failed-message command.** `go install github.com/tomlazelle/PolyTransitProject/go/cmd/polytransit-admin@v0.1.0-alpha.4` (RabbitMQ; the cloud admins are libraries in the adapter modules).
 - **Models from contracts.** `polytransit-contracts` is the .NET tool listed above; it can generate Go models.
 - **OpenTelemetry.** The API is already a dependency of the core module, so there is nothing extra to install.
 

@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+## 0.1.0-alpha.4
+
+Fixes release: spans report the transport and the real destination, the .NET RabbitMQ timeouts and `FailOnUnroutable` can be set from configuration, a flaky conformance test and the release workflow's Go proxy wait are fixed, and documentation drift found in the four-language docs review (#413-#438, #442) is corrected. No breaking API changes and no wire change. Not run on a real cloud: the Azure Service Bus and AWS SNS/SQS adapters gained destination-name reporting for spans (#440), so the live-cloud run of `0.1.0-alpha.3` (50723821632) does not cover this release; the emulator and LocalStack suites passed.
+
+### Changed
+- Telemetry attribute values change (#439, #440): `messaging.system` is the transport (`rabbitmq`, `servicebus`, `aws_sqs`, `aws_sns`) and no longer always `rabbitmq`; `messaging.destination.name` on Azure Service Bus and AWS SNS/SQS is the real topic or queue. Dashboards, alerts or sampling rules keyed on the old values must be updated.
+
+### Added
+- Spans report the transport in use as `messaging.system` (#439) in all four SDKs: `rabbitmq`, `servicebus`, `aws_sqs` (`aws_sns` for an event publish on AWS), the provider name for others, `_OTHER` when it has none. It was always `rabbitmq`.
+
 ### Fixed
 - .NET RabbitMQ: `RabbitMq:ConfirmTimeout`, `RabbitMq:ShutdownTimeout` and `RabbitMq:FailOnUnroutable` are now read from configuration (#443); `RabbitMq:NetworkRecoveryInterval` and `RabbitMq:ConnectionTimeout` too (the README already listed two of them). Until now they could only be set in code. Time spans are written `hh:mm:ss` (at most one day); a bare number or `30s` throws at startup, like any other unusable value, and `Validate()` now refuses a zero confirm timeout.
 - Test harness: the conformance `Recorder` copies the message body, because RabbitMQ.Client reuses the delivery buffer; this was the intermittent garbage reply body in the RabbitMQ request/reply conformance test (#445). No production code was affected.
