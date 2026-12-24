@@ -54,7 +54,7 @@ Replace `X` with the new version (`0.1.0-alpha.4`); PyPI spells it `0.1.0a4`. Do
 
 **4. Verify the public feeds**
 
-9. Run `bash tools/public-smoke/run.sh X` (local, many minutes). It writes `public-smoke-reports/X/report.md` and `report.json`; every check must pass.
+9. Run `bash tools/public-smoke/run.sh X` (local, many minutes). **nuget.org can take an hour or more to serve a package after a successful push** (0.1.0-alpha.4: most packages in about 15 minutes, `PolyTransit.Admin` after about an hour), so a 404 in the `published` or `readme` check right after publishing is not a failure by itself. Poll `https://api.nuget.org/v3-flatcontainer/<lower-case id>/X/<lower-case id>.nuspec` until it is 200 for all 20 packages, then run the smoke test again; re-run the `nuget` job (safe, `--skip-duplicate`) only if a package is still missing after that or nuget.org reports a validation failure. It writes `public-smoke-reports/X/report.md` and `report.json`; every check must pass.
 10. **Attach the report to the GitHub Release**: `gh release upload vX public-smoke-reports/X/report.md public-smoke-reports/X/report.json`. The release page is where a reader finds the evidence; the directory is git-ignored.
 11. Docker: read the image digest in the publish job's summary (or on Docker Hub) and check it with the commands in [Supply chain](#supply-chain-what-is-attached-how-to-verify-how-it-stays-current): `cosign verify` on the digest, the SLSA provenance and the SBOM attestation. Confirm `latest` and the version tag point at that digest. Put the digest in the release notes.
 12. npm: `npm dist-tag ls polytransit` shows `next` at X (the workflow publishes with `--tag next`). Move `latest` only on purpose.

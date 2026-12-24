@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Fixed
+- `docs/releasing.md` step 9 says nuget.org can take an hour or more to serve a pushed package, so a 404 in the smoke test right after publishing is polled, not treated as a failed release.
+
 ## 0.1.0-alpha.4
 
 Fixes release: spans report the transport and the real destination, the .NET RabbitMQ timeouts and `FailOnUnroutable` can be set from configuration, a flaky conformance test and the release workflow's Go proxy wait are fixed, and documentation drift found in the four-language docs review (#413-#438, #442) is corrected. No breaking API changes and no wire change. Not run on a real cloud: the Azure Service Bus and AWS SNS/SQS adapters gained destination-name reporting for spans (#440), so the live-cloud run of `0.1.0-alpha.3` (50723821632) does not cover this release; the emulator and LocalStack suites passed.
