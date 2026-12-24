@@ -35,7 +35,7 @@ go get github.com/tomlazelle/PolyTransitProject/go/azureservicebus
 :::
 
 ::: warning Support
-The Go adapter is its own module, tagged with the core at each release (`go/azureservicebus/v0.1.0-alpha.3` is the current one): `go get github.com/tomlazelle/PolyTransitProject/go/azureservicebus@v0.1.0-alpha.3`. See [Installation](/getting-started/installation).
+The Go adapter is its own module, tagged with the core at each release (`go/azureservicebus/v0.1.0-alpha.4` is the current one): `go get github.com/tomlazelle/PolyTransitProject/go/azureservicebus@v0.1.0-alpha.4`. See [Installation](/getting-started/installation).
 :::
 
 Importing the adapter without its SDK fails with an error that names the missing package. `import polytransit`, or the core package in any SDK, never loads the Azure SDK.

@@ -1,2 +1,2 @@
-# The PUBLISHED package only. PEP 440 spelling of the release (0.1.0-alpha.3 is 0.1.0a3).
-polytransit==0.1.0a3
+# The PUBLISHED package only. PEP 440 spelling of the release (0.1.0-alpha.4 is 0.1.0a4).
+polytransit==0.1.0a4

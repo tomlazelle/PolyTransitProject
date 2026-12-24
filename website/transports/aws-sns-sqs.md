@@ -35,7 +35,7 @@ go get github.com/tomlazelle/PolyTransitProject/go/awssnssqs
 :::
 
 ::: warning Support
-The Go adapter is its own module, tagged with the core at each release (`go/awssnssqs/v0.1.0-alpha.3` is the current one): `go get github.com/tomlazelle/PolyTransitProject/go/awssnssqs@v0.1.0-alpha.3`. See [Installation](/getting-started/installation).
+The Go adapter is its own module, tagged with the core at each release (`go/awssnssqs/v0.1.0-alpha.4` is the current one): `go get github.com/tomlazelle/PolyTransitProject/go/awssnssqs@v0.1.0-alpha.4`. See [Installation](/getting-started/installation).
 :::
 
 ## Configure

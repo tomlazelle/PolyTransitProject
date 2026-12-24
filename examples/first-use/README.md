@@ -12,7 +12,7 @@ docker compose -f examples/first-use/compose.yaml down -v     # teardown, delete
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `POLYTRANSIT_VERSION` | `0.1.0-alpha.3` | The registry image tag. Pin the release your SDK packages come from. |
+| `POLYTRANSIT_VERSION` | `0.1.0-alpha.4` | The registry image tag. Pin the release your SDK packages come from. |
 | `POLYTRANSIT_REGISTRY_PORT` | `5050` | Host port of the registry (loopback only). |
 | `POLYTRANSIT_AMQP_PORT`, `POLYTRANSIT_RABBITMQ_UI_PORT` | `5672`, `15672` | Host ports of RabbitMQ (loopback only). |
 
