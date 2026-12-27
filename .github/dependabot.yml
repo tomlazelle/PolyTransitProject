@@ -16,6 +16,9 @@ updates:
     ignore:
       - dependency-name: "Microsoft.*"
         update-types: ["version-update:semver-major"]
+      # System.* packages ship with the runtime and move with it (System.Security.Cryptography.Pkcs 11.x is .NET 11).
+      - dependency-name: "System.*"
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: github-actions
     directory: /

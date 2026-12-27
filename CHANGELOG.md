@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Fixed
+- Dependabot no longer proposes major bumps of `System.*` NuGet packages (it proposed `System.Security.Cryptography.Pkcs` 11.x, a .NET 11 package, on the .NET 10 line); only `Microsoft.*` was held back before.
 - `docs/releasing.md` step 9 says nuget.org can take an hour or more to serve a pushed package, so a 404 in the smoke test right after publishing is polled, not treated as a failed release.
 
 ## 0.1.0-alpha.4
