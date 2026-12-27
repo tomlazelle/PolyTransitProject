@@ -11,7 +11,7 @@ For every dispatcher language D (dotnet, python, typescript, go) and each scenar
                         the row. Y stalls too: D must not touch the row while Y's lease lasts, publishes it once afterwards, and the stale results are still
                         refused.
   poison_blocks_key     two rows share an ordering key and the first is poison (failed). D must not publish the second while the first is poison; after the
-                        operator requeues the first (polytransit_outbox_requeue_failed_v1) D publishes both, in key order.
+                        operator requeues the first (polytransit_outbox_requeue_failed_v1) D publishes both, in key order (sent_at; the received order too on RabbitMQ).
 
 The rows are written by D's own SDK writer where the scenario has no ordering key (crash_after_publish, stale_claim_fenced); the keyed rows are written
 through polytransit_outbox_enqueue_v1 directly, because only the .NET writer sets ordering keys. Needs the CLIs built (interop/outbox/README.md).
@@ -79,6 +79,9 @@ class Db:
 
     def state(self, mid: str) -> str:
         return self._run(lambda c: c.fetchval("SELECT state FROM polytransit_outbox WHERE message_id = $1::uuid", mid)) or "missing"
+
+    def sent_at(self, mid: str):
+        return self._run(lambda c: c.fetchval("SELECT sent_at FROM polytransit_outbox WHERE message_id = $1::uuid", mid))
 
     def enqueue(self, contract: str, key: str, text: str) -> str:
         from polytransit.envelope import H_CONTRACT_VERSION, H_MESSAGE_ID, H_MESSAGE_TYPE, H_PROTOCOL, H_SOURCE, PROTOCOL_VERSION
@@ -243,12 +246,22 @@ def scenario(name: str, dispatcher: str, timeout: float, pg: str) -> tuple[bool,
                 return False, f"{dispatcher} published past a poison row: {blocked}, second is {db.state(second)}"
             if not db.requeue(first):
                 return False, "requeue of the poison row was refused"
-            got = [m for m, _ in received(consumer, timeout, until=2, grace=1) if m in (first, second)]
-            if got[:2] != [first, second]:
-                return False, f"after the requeue expected {first} then {second}, got {got}; dispatcher: {d.tail()}"
+            got, end = [], time.time() + timeout
+            while {first, second} - set(got) and time.time() < end:  # a duplicate delivery of one id must not end the wait early
+                got += [m for m, _ in received(consumer, min(5, max(0.1, end - time.time()))) if m in (first, second)]
+            if set(got) != {first, second}:
+                return False, f"after the requeue expected both {first} and {second}, got {got}; dispatcher: {d.tail()}"
             for m in (first, second):
                 if wait_state(db, m, "sent", 15) != "sent":
                     return False, f"row {m} is {db.state(m)}"
+            # The dispatcher's own order is what the key rule controls: the second row is claimable only once the first is `sent`. The order a
+            # consumer *receives* them is the broker's: a standard SQS queue (SNS to SQS) and a topic subscription do not guarantee it
+            # (issue #461), so the received order is asserted only on RabbitMQ, whose queue is FIFO.
+            t1, t2 = db.sent_at(first), db.sent_at(second)
+            if t1 is None or t2 is None or t1 > t2:
+                return False, f"{dispatcher} recorded the second row as sent before the first: sent_at {t1} then {t2}"
+            if os.environ.get("POLYTRANSIT_TRANSPORT") == "rabbitmq" and got[:2] != [first, second]:
+                return False, f"after the requeue expected {first} then {second}, got {got}; dispatcher: {d.tail()}"
             return True, "blocked while poison, then both published in key order"
 
         raise AssertionError(f"unknown scenario {name}")
