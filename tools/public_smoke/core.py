@@ -22,7 +22,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 GITHUB = "tomlazelle/PolyTransitProject"
-DOCKER_IMAGE = "tomlazellegmail/polytransit-registry"
+DOCKER_IMAGE = "thomaslazelle/polytransit-registry"
 PASS, FAIL = "pass", "fail"
 
 _VERSION = re.compile(r"^(\d+)\.(\d+)\.(\d+)(?:-(alpha|beta|rc)\.(\d+))?$")

@@ -21,7 +21,8 @@ Follow logs with `docker compose -f docker-compose.registry.yml logs -f registry
 
 ## Pull the published image (Docker Hub)
 
-Each release publishes the registry image for linux/amd64 and linux/arm64 as `tomlazellegmail/polytransit-registry` (tags: the version, for example `0.1.0-alpha.1`, and `latest`). Development settings (no authentication, SQLite in a volume):
+Each release publishes the registry image for linux/amd64 and linux/arm64 as `thomaslazelle/polytransit-registry` (tags: the version, for example `0.1.0-alpha.1`, and `latest`). Development settings (no authentication, SQLite in a volume):
+
 
 ```sh
 docker volume create polytransit-registry-data
@@ -29,9 +30,11 @@ docker run -d --name polytransit-registry -p 127.0.0.1:5050:8080 \
   -e ASPNETCORE_ENVIRONMENT=Development -e Auth__Mode=Disabled \
   -e Registry__Storage__Provider=sqlite -e Registry__Storage__ConnectionString="Data Source=/data/contracts.db" \
   -v polytransit-registry-data:/data \
-  tomlazellegmail/polytransit-registry:latest
+  thomaslazelle/polytransit-registry:latest
 curl -f http://localhost:5050/health
 ```
+
+> Versions up to `0.1.0-alpha.3`, and the first `0.1.0-alpha.4`, were published as `tomlazellegmail/polytransit-registry`. That repository receives no new releases (Docker Hub cannot rename a repository); pull `thomaslazelle/polytransit-registry`.
 
 For anything shared, configure authentication and storage as described in [registry-security.md](registry-security.md); the image holds no storage or auth default. The image is published by the workflow `publish-registry-image.yml` (on every GitHub Release, or by hand from the Actions tab) after `packaging/verify-registry-image.sh` has passed; its Docker Hub overview page is [`DOCKERHUB.md`](../dotnet/src/PolyTransit.ContractRegistry.Api/DOCKERHUB.md), synced by the same workflow (that step needs a token with Read, Write & Delete; with a Read & Write token it warns and you can paste the file into the repository's Overview on hub.docker.com). It needs the `release` environment's secret `DOCKERHUB_PUSH_TOKEN` (a Docker Hub token with Read, Write & Delete; Read & Write is enough for the image alone) and variable `DOCKERHUB_USERNAME`.
 

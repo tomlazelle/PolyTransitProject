@@ -20,7 +20,8 @@ services:
 
   registry:
     # Pin a released version; the default is the release this fixture was written for.
-    image: tomlazellegmail/polytransit-registry:${POLYTRANSIT_VERSION:-0.1.0-alpha.4}
+    # Only 0.1.0-alpha.4 and later are on this name; earlier tags are in tomlazellegmail/polytransit-registry.
+    image: thomaslazelle/polytransit-registry:${POLYTRANSIT_VERSION:-0.1.0-alpha.4}
     environment:
       ASPNETCORE_ENVIRONMENT: Development
       Auth__Mode: Disabled
