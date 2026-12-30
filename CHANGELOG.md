@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Changed
+- Website: the new page "Azure Service Bus: entities and topology" (`/transports/azure-service-bus-topology`) says plainly that Service Bus gets one topic per contract and one subscription per application and contract, lists what creates each entity under `VerifyExisting` and `CreateIfMissing`, and holds the permissions, the subscription rule and the topology-change steps. The sections "How names map" and "Provisioning and permissions" moved there from `/transports/azure-service-bus`, so their anchors on that page no longer exist (#471, part of #474).
 - Website: the new page "RabbitMQ: queues and topology" (`/transports/rabbitmq-topology`) says plainly that RabbitMQ gets one queue per application and contract, lists when each exchange and queue is declared, and holds the queue-type, migration and prefetch sections that were on the Topology page. The Topology page now points to each transport's page (#470, part of #474).
 
 ### Fixed

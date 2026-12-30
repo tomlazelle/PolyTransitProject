@@ -1,6 +1,6 @@
 # RabbitMQ: queues and topology
 
-You can predict every exchange and queue PolyTransit creates on RabbitMQ, see when each one is created, find the queue a failed message sits in, choose the queue type, and change it safely later. For the connection settings see [RabbitMQ](/transports/rabbitmq). For the other transports see [Azure Service Bus](/transports/azure-service-bus#how-names-map) and [AWS SNS/SQS](/transports/aws-sns-sqs#how-names-map).
+You can predict every exchange and queue PolyTransit creates on RabbitMQ, see when each one is created, find the queue a failed message sits in, choose the queue type, and change it safely later. For the connection settings see [RabbitMQ](/transports/rabbitmq). For the other transports see [Azure Service Bus](/transports/azure-service-bus-topology) and [AWS SNS/SQS](/transports/aws-sns-sqs#how-names-map).
 
 ## At a glance
 

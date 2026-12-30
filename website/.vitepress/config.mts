@@ -70,6 +70,7 @@ export default defineConfig({
           { text: "RabbitMQ", link: "/transports/rabbitmq" },
           { text: "RabbitMQ: queues and topology", link: "/transports/rabbitmq-topology" },
           { text: "Azure Service Bus", link: "/transports/azure-service-bus" },
+          { text: "Azure Service Bus: entities and topology", link: "/transports/azure-service-bus-topology" },
           { text: "AWS SNS/SQS", link: "/transports/aws-sns-sqs" },
         ] },
       ],

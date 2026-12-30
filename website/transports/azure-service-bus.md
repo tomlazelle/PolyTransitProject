@@ -137,37 +137,9 @@ Frequently used options (defaults in parentheses):
 
 Set the lock renewal above your longest handler. A handler that outlives it loses the lock and the message is delivered again.
 
-## How names map
+## Entities and provisioning
 
-| PolyTransit | Service Bus |
-| --- | --- |
-| Event contract `orders.order-submitted` | topic `orders.order-submitted` |
-| Application `billing` consuming it | subscription `billing` on that topic |
-| Workers of one application | compete on that subscription |
-| Two applications | each gets its own copy |
-| Command `orders.cancel-order` to endpoint `billing` | queue `billing/orders.cancel-order._command` |
-
-Headers travel as application properties. The message id is the broker `MessageId` and the `x-message-id` property.
-
-## Provisioning and permissions
-
-| Mode | What happens | What the identity needs |
-| --- | --- | --- |
-| `VerifyExisting` (default) | Creates nothing. Startup fails and names a missing subscription or command queue. | Send on topics and command queues it sends to; Listen on its subscriptions and its own command queues (roles *Azure Service Bus Data Sender* and *Receiver*) |
-| `CreateIfMissing` | Creates missing topics, subscriptions and command queues. Never alters existing ones. Needs the management API. | Manage on the namespace |
-
-An application that consumes and retries needs both Sender and Receiver on its own entities, because a retry is a send. Use `CreateIfMissing` in development or in a provisioning job, not in production application identities.
-
-When you create entities yourself, add this rule to each subscription and remove the default rule, so retry copies reach only the application that failed:
-
-```
-rule name   polytransit-target
-SQL filter  [x-target-application] IS NULL OR [x-target-application] = '<application name>'
-```
-
-Recommended subscription settings: lock duration 30 to 60 seconds, max delivery count 10, dead-lettering on.
-
-The Service Bus emulator has no management API. Turn the management API off and use `VerifyExisting` there.
+Which topics, subscriptions and queues exist, who creates them, and which rights each identity needs are on [Azure Service Bus: entities and topology](/transports/azure-service-bus-topology).
 
 ## Commands
 
@@ -195,6 +167,7 @@ Request and response work in all four SDKs through a session-enabled reply queue
 
 ## Next
 
+- [Azure Service Bus: entities and topology](/transports/azure-service-bus-topology)
 - [Choosing a transport](/transports/overview)
 - [Commands](/guide/commands)
 - [Running in production](/operations/running)
