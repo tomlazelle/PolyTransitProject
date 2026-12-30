@@ -10,7 +10,7 @@ You can see which queues, topics and subscriptions PolyTransit uses, and which p
 ## Per transport
 
 - **RabbitMQ:** [queues and topology](/transports/rabbitmq-topology): names, when each exchange and queue is created, queue types, changing a type, prefetch checks.
-- **Azure Service Bus:** [how names map](/transports/azure-service-bus#how-names-map) and [provisioning](/transports/azure-service-bus#provisioning-and-permissions).
+- **Azure Service Bus:** [entities and topology](/transports/azure-service-bus-topology): names, who creates each entity, permissions.
 - **AWS SNS/SQS:** [how names map](/transports/aws-sns-sqs#how-names-map) and [provisioning](/transports/aws-sns-sqs#provisioning-and-permissions).
 
 ## Next
