@@ -81,7 +81,7 @@ Every application has an **application name** (for example `order-service`). It 
 | Command | `<endpoint>.<contract-name>._command` |
 
 Each consuming application gets its own copy of every event. Two processes that share an application name compete for one queue, which
-is how you scale out a consumer. Two different services must not share a name. See [Topology](/operations/topology).
+is how you scale out a consumer. Two different services must not share a name. See [RabbitMQ: queues and topology](/transports/rabbitmq-topology) and [Topology](/operations/topology).
 
 ## Settlement
 

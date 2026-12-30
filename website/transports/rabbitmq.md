@@ -113,11 +113,11 @@ polytransit.Config{ApplicationName: "orders-service", AMQPURL: url, QueueType: "
 
 :::
 
-A queue's type cannot change in place. If the configured type differs from the existing queue, startup fails with a topology conflict error that names the queue, and nothing is modified. See [Topology](/operations/topology) for the migration steps.
+A queue's type cannot change in place. If the configured type differs from the existing queue, startup fails with a topology conflict error that names the queue, and nothing is modified. See [RabbitMQ: queues and topology](/transports/rabbitmq-topology) for the migration steps.
 
 ## What it creates
 
-For each contract and application, the SDK declares an exchange `message.<contract>` and the queues `<application>.<contract>`, `._error`, `._invalid` and the retry wait queues. Commands use `<endpoint>.<contract>._command`. All of them are durable, and the SDK never deletes or alters a queue. The full list with properties is in [Topology](/operations/topology).
+For each contract and application, the SDK declares an exchange `message.<contract>` and the queues `<application>.<contract>`, `._error`, `._invalid` and the retry wait queues. Commands use `<endpoint>.<contract>._command`. All of them are durable, and the SDK never deletes or alters a queue. It is one queue per application and contract, created when the application starts. Names, creation, queue types and migration are on [RabbitMQ: queues and topology](/transports/rabbitmq-topology).
 
 The RabbitMQ user needs configure, write and read rights on those names. A dedicated operator user for [replaying failures](/operations/replay) needs far less.
 
@@ -151,7 +151,7 @@ RabbitMQ carries events, commands, [request and response](/guide/request-respons
 
 ## Next
 
-- [Topology](/operations/topology)
+- [RabbitMQ: queues and topology](/transports/rabbitmq-topology)
 - [Running in production](/operations/running)
 - [Inspecting and replaying failures](/operations/replay)
 

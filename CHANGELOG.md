@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Changed
+- Website: the new page "RabbitMQ: queues and topology" (`/transports/rabbitmq-topology`) says plainly that RabbitMQ gets one queue per application and contract, lists when each exchange and queue is declared, and holds the queue-type, migration and prefetch sections that were on the Topology page. The Topology page now points to each transport's page (#470, part of #474).
+
 ### Fixed
 - The cross-SDK outbox interop scenario `poison_blocks_key` asserted the order in which the consumer receives two keyed rows, which a standard SQS queue does not guarantee (it failed once in CI, #461). It now checks the dispatcher's own order (`sent_at`) on every transport and the received order on RabbitMQ only.
 - Dependabot no longer proposes major bumps of `System.*` NuGet packages (it proposed `System.Security.Cryptography.Pkcs` 11.x, a .NET 11 package, on the .NET 10 line); only `Microsoft.*` was held back before.
