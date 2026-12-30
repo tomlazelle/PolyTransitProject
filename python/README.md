@@ -4,7 +4,7 @@ Python SDK for [PolyTransit](https://github.com/tomlazelle/PolyTransitProject): 
 It speaks protocol v1 ([`docs/protocol.md`](../docs/protocol.md)) and passes the shared [`conformance/`](../conformance/README.md) suite,
 so it interoperates with the .NET SDK.
 
-> **Needs a running Contract Registry.** The SDK is one half of the setup: contracts are fetched from the Contract Registry, a separate service you run (a Docker image, `tomlazellegmail/polytransit-registry`; it is not a package), once at startup, and a service whose contract cannot be fetched does not start. Start it with the `docker run` command in the [installation guide](https://tomlazelle.github.io/PolyTransitProject/getting-started/installation#what-you-also-need-to-run), or from a clone with `docker compose up -d rabbitmq contract-registry`. A contract can opt out explicitly for prototypes (below).
+> **Needs a running Contract Registry.** The SDK is one half of the setup: contracts are fetched from the Contract Registry, a separate service you run (a Docker image, `thomaslazelle/polytransit-registry`; it is not a package), once at startup, and a service whose contract cannot be fetched does not start. Start it with the `docker run` command in the [installation guide](https://tomlazelle.github.io/PolyTransitProject/getting-started/installation#what-you-also-need-to-run), or from a clone with `docker compose up -d rabbitmq contract-registry`. A contract can opt out explicitly for prototypes (below).
 
 ```python
 import asyncio

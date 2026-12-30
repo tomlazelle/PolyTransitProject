@@ -16,7 +16,7 @@ docker run -d --name polytransit-registry -p 127.0.0.1:5050:8080 \
   -e ASPNETCORE_ENVIRONMENT=Development -e Auth__Mode=Disabled \
   -e Registry__Storage__Provider=sqlite -e Registry__Storage__ConnectionString="Data Source=/data/contracts.db" \
   -v polytransit-registry-data:/data \
-  tomlazellegmail/polytransit-registry:latest
+  thomaslazelle/polytransit-registry:latest
 curl -f http://localhost:5050/health
 ```
 
@@ -56,7 +56,7 @@ docker run -d --name polytransit-registry -p 8080:8080 \
   -e Auth__Mode=Jwt -e Auth__Jwt__Authority=https://idp.example -e Auth__Jwt__Audience=polytransit-registry \
   -e Registry__Storage__Provider=postgres \
   -e Registry__Storage__ConnectionString="Host=db;Database=registry;Username=registry;Password=..." \
-  tomlazellegmail/polytransit-registry:<version>   # an exact tag from the Tags tab
+  thomaslazelle/polytransit-registry:<version>   # an exact tag from the Tags tab
 ```
 
 Never run `Auth__Mode=Disabled` outside development; the registry refuses it in Production. Serve it over HTTPS behind a reverse proxy, supply passwords from a secret, and run one replica with `sqlite` or several with `postgres`.

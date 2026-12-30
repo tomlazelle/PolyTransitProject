@@ -52,7 +52,7 @@ class RunTests(unittest.TestCase):
         fixture["https://pypi.org/pypi/polytransit/0.1.0a4/json"] = (200, json.dumps({"urls": [{"filename": "x.whl", "digests": {"sha256": "ab"}}]}).encode())
         for mod in published.GO_MODULES:
             fixture[f"https://proxy.golang.org/{go_proxy_escape(mod)}/@v/v0.1.0-alpha.4.info"] = (200, json.dumps({"Version": "v0.1.0-alpha.4"}).encode())
-        fixture["https://hub.docker.com/v2/repositories/tomlazellegmail/polytransit-registry/tags/0.1.0-alpha.4"] = (200, json.dumps({"digest": "sha256:cd"}).encode())
+        fixture["https://hub.docker.com/v2/repositories/thomaslazelle/polytransit-registry/tags/0.1.0-alpha.4"] = (200, json.dumps({"digest": "sha256:cd"}).encode())
         code, doc, _ = self.run_with("0.1.0-alpha.4", fixture)
         self.assertEqual(code, 0)
         self.assertEqual(doc["overall"], "pass")

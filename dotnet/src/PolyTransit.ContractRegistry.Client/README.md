@@ -15,7 +15,7 @@ The HTTP client for the PolyTransit Contract Registry. It loads contracts once a
 ## Requirements
 
 - Runtime: .NET 10 (`net10.0`).
-- A reachable Contract Registry (the published Docker image `tomlazellegmail/polytransit-registry`).
+- A reachable Contract Registry (the published Docker image `thomaslazelle/polytransit-registry`).
 - Runnable example: the [.NET first-use sample](https://github.com/tomlazelle/PolyTransitProject/tree/main/examples/first-use/dotnet) (validated publish, consume and refusal, one command).
 
 ## Install
@@ -39,7 +39,7 @@ docker run -d --name polytransit-registry -p 127.0.0.1:5050:8080 \
   -e ASPNETCORE_ENVIRONMENT=Development -e Auth__Mode=Disabled \
   -e Registry__Storage__Provider=sqlite -e Registry__Storage__ConnectionString="Data Source=/data/contracts.db" \
   -v polytransit-registry-data:/data \
-  tomlazellegmail/polytransit-registry:latest
+  thomaslazelle/polytransit-registry:latest
 ```
 
 That is a development setup without authentication. Tell your application where it is and what it is called, in `appsettings.json` (or `Messaging__ContractRegistry__BaseUrl` and `Messaging__ApplicationName` as environment variables):

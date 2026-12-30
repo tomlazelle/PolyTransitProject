@@ -74,6 +74,7 @@ Settings, not files, so check them if the repository is ever recreated:
 * **`main`** is protected by the `main_branch` ruleset: a pull request, the 11 required status checks, resolved review threads and a code-owner review (`.github/CODEOWNERS` names the maintainer for every path), no direct pushes, deletion or force pushes.
 * **`v*` tags** are protected by the `release_tags` ruleset: only repository admins can create, move or delete one. Publishing a GitHub Release (which creates the tag and starts `release.yml`) is therefore a maintainer action.
 * **The `release` environment** (NuGet, PyPI, npm, Go, registry image) requires the maintainer's approval for each job and allows only `main` and `v*` refs.
+* **The image's Docker Hub namespace** is the variable `DOCKERHUB_USERNAME` (set on the repository and on the `release` environment), which also logs in. It is `thomaslazelle`, so the image is `thomaslazelle/polytransit-registry`, and the docs, `tools/public_smoke/core.py` and the first-use compose file name that repository. Change the variable, `DOCKERHUB_TOKEN` (repository) and `DOCKERHUB_PUSH_TOKEN` (`release` environment) together, or the image goes to another repository and every CI Docker login is refused.
 * **Outside contributors' workflow runs** need the maintainer's approval (`approval_policy: all_external_contributors`).
 * **Contributor access:** give contributors Read or Triage and let them work from forks. Write access lets someone publish a GitHub Release, which starts the release workflow (each job would still wait for approval).
 
