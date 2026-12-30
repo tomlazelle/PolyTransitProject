@@ -67,12 +67,18 @@ export default defineConfig({
       "/transports/": [
         { text: "Transports", items: [
           { text: "Overview", link: "/transports/overview" },
-          { text: "RabbitMQ", link: "/transports/rabbitmq" },
-          { text: "RabbitMQ: queues and topology", link: "/transports/rabbitmq-topology" },
-          { text: "Azure Service Bus", link: "/transports/azure-service-bus" },
-          { text: "Azure Service Bus: entities and topology", link: "/transports/azure-service-bus-topology" },
-          { text: "AWS SNS/SQS", link: "/transports/aws-sns-sqs" },
-          { text: "AWS SNS/SQS: queues and topology", link: "/transports/aws-sns-sqs-topology" },
+        ] },
+        { text: "RabbitMQ", items: [
+          { text: "Setup", link: "/transports/rabbitmq" },
+          { text: "Queues and topology", link: "/transports/rabbitmq-topology" },
+        ] },
+        { text: "Azure Service Bus", items: [
+          { text: "Setup", link: "/transports/azure-service-bus" },
+          { text: "Entities and topology", link: "/transports/azure-service-bus-topology" },
+        ] },
+        { text: "AWS SNS/SQS", items: [
+          { text: "Setup", link: "/transports/aws-sns-sqs" },
+          { text: "Queues and topology", link: "/transports/aws-sns-sqs-topology" },
         ] },
       ],
       "/operations/": [
