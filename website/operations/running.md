@@ -85,7 +85,7 @@ ready := m.IsReady()
 Use readiness for your load balancer or orchestrator. Do not restart a service just because readiness drops during a broker restart: the SDKs reconnect on their own. See [Health checks](/guide/health).
 
 ::: warning Support
-On RabbitMQ, a queue that someone recreated with a different type while the service runs does not make .NET or Python report not-ready. Only TypeScript's readiness changes. Alert on the logged error instead (see [Topology](/operations/topology)).
+On RabbitMQ, a queue that someone recreated with a different type while the service runs does not make .NET or Python report not-ready. Only TypeScript's readiness changes. Alert on the logged error instead (see [changing the type of an existing queue](/transports/rabbitmq-topology#changing-the-type-of-an-existing-queue)).
 :::
 
 ## Contracts and the registry
@@ -126,6 +126,7 @@ If you use the [outbox](/guide/outbox), also watch its dispatcher: in .NET add `
 ## Next
 
 - [Topology](/operations/topology)
+- [RabbitMQ: queues and topology](/transports/rabbitmq-topology)
 - [Inspecting and replaying failures](/operations/replay)
 - [Contract registry](/operations/registry)
 
