@@ -1,6 +1,6 @@
 # Azure Service Bus: entities and topology
 
-You can see which topics, subscriptions and queues PolyTransit uses on Azure Service Bus, decide whether the SDK creates them or your infrastructure code does, and give each identity only the rights it needs. For the connection settings see [Azure Service Bus](/transports/azure-service-bus). For the other transports see [RabbitMQ](/transports/rabbitmq-topology) and [AWS SNS/SQS](/transports/aws-sns-sqs#how-names-map).
+You can see which topics, subscriptions and queues PolyTransit uses on Azure Service Bus, decide whether the SDK creates them or your infrastructure code does, and give each identity only the rights it needs. For the connection settings see [Azure Service Bus](/transports/azure-service-bus). For the other transports see [RabbitMQ](/transports/rabbitmq-topology) and [AWS SNS/SQS](/transports/aws-sns-sqs-topology).
 
 ## At a glance
 

@@ -119,37 +119,9 @@ You pass the transport to `Messaging`; RabbitMQ options are refused together wit
 
 SQS has no lock renewal, so the transport extends the visibility timeout while a handler runs, up to the maximum extension. Set that above your longest handler.
 
-## How names map
+## Queues and provisioning
 
-| PolyTransit | AWS |
-| --- | --- |
-| Event contract `orders.order-submitted` | SNS topic `pt-orders_porder-submitted` |
-| Application `billing` consuming it | SQS queue `pt-billing__orders_porder-submitted`, subscribed with raw message delivery |
-| The queue's failures | parking queue `pt-billing__orders_porder-submitted__dlq` |
-| Command `orders.cancel-order` to endpoint `billing` | SQS queue `pt-billing__orders_pcancel-order__cmd` (no SNS) |
-
-AWS names allow only letters, digits, `-` and `_`, so `.` becomes `_p`, `/` becomes `_s` and `_` becomes `_u`. Use one prefix per environment and scope IAM with `arn:aws:sns:*:*:pt-*`. A topic name can be 256 characters and a queue name 80, including the parking suffix. A name that does not fit fails at startup.
-
-All headers travel in one message attribute, `polytransit-headers`, because AWS allows only ten attributes per message. The message body is the canonical JSON.
-
-## Provisioning and permissions
-
-| Mode | What happens | IAM needs |
-| --- | --- | --- |
-| `VerifyExisting` (default) | Creates nothing. Startup fails and names a missing queue, parking queue or subscription (or one without raw delivery). | Consumers: `sqs:GetQueueUrl`, `GetQueueAttributes`, `ReceiveMessage`, `DeleteMessage`, `ChangeMessageVisibility`, `SendMessage` on their queues, and `sns:ListSubscriptionsByTopic`, `GetSubscriptionAttributes`, `GetTopicAttributes` on the topics. Publishers: `sns:Publish` and `sns:GetTopicAttributes`. |
-| `CreateIfMissing` | Creates the topic, parking queue, queue and subscription. Never alters existing ones. | Also `sns:CreateTopic`, `sns:Subscribe`, `sqs:CreateQueue`, `sqs:SetQueueAttributes` |
-
-When you create resources in CloudFormation, Terraform or CDK, make them like this:
-
-```
-SNS topic            pt-orders_porder-submitted
-SQS parking queue    pt-billing__orders_porder-submitted__dlq    (retention 14 days)
-SQS queue            pt-billing__orders_porder-submitted         RedrivePolicy {deadLetterTargetArn: <parking queue>, maxReceiveCount: 10}
-SQS queue policy     Allow Service sns.amazonaws.com sqs:SendMessage on the queue, Condition ArnEquals aws:SourceArn = <topic ARN>
-SNS subscription     protocol sqs, endpoint <queue ARN>, attribute RawMessageDelivery=true
-```
-
-A topic and its queues must be in the same region. Topics can live in another account: set the topic owner's account id and let the topic policy allow your account to subscribe.
+Which topics and queues exist, who creates them, the name escaping and the IAM each identity needs are on [AWS SNS/SQS: queues and topology](/transports/aws-sns-sqs-topology).
 
 ## Commands
 
@@ -178,6 +150,7 @@ Request and response work in all four SDKs through a short-lived reply queue per
 
 ## Next
 
+- [AWS SNS/SQS: queues and topology](/transports/aws-sns-sqs-topology)
 - [Choosing a transport](/transports/overview)
 - [Commands](/guide/commands)
 - [Running in production](/operations/running)
