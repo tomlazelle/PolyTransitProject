@@ -154,6 +154,8 @@ The application name is the identity of a consumer. On RabbitMQ every consuming 
 
 An event is copied to every application's queue, so a new consumer sees every message from the moment its queue exists, and adding one changes nothing for the others. Set the name in `Messaging:ApplicationName` (.NET), the first argument to `Messaging(...)` (Python), `applicationName` (TypeScript) or `ApplicationName` (Go). It is also the `source` on everything the application publishes. Queue names on Azure Service Bus and AWS SNS/SQS differ; see [Transports](/transports/overview).
 
+This is one queue per contract, not one per domain: `commerce-accounting.commerce.procurement.supplier-invoice-received` is the application `commerce-accounting` consuming the contract `commerce.procurement.supplier-invoice-received`, and the dots inside a contract name are only part of it. RabbitMQ declares these queues when the application starts. On Azure Service Bus (a subscription per application on the contract's topic) and AWS SNS/SQS the transport checks them by default and creates them only when you ask it to; each transport page says how and what rights that needs. See [Topology](/operations/topology) for the three transports side by side.
+
 Queues outlive the application. The SDK never deletes, purges or alters a queue, and a queue of another type that already exists fails startup with a topology conflict rather than being changed. See [changing the type of an existing queue](/transports/rabbitmq-topology#changing-the-type-of-an-existing-queue).
 
 ## Competing workers
