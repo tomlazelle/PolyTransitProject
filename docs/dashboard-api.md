@@ -31,6 +31,10 @@ Secrets come from environment variables or mounted secret files, never from file
 | `Dashboard:Environments:<n>:Providers:<m>:Type` | `rabbitmq`, `azureservicebus` or `awssnssqs` |
 | `...:AllowReplay` | Default `false`: a read-only identity. Set `true` only for an environment whose broker identity may replay |
 | `...:Destinations:<k>` | The allowlist: `Id`, `Kind` (`event` or `command`), `Source` (default `consumerParking`), and `Queue` (RabbitMQ) or `Contract` and `Application` (cloud) |
+| `Dashboard:Environments:<n>:Registry:BaseUrl` | Optional. The Contract Registry for this environment (US-011), an `https` URL with no credentials, query or fragment. Without it the environment has no contract views |
+| `...:Registry:Token` | The dashboard's own registry credential, a bearer token (a JWT with the scopes `contracts:read` and, to publish, `contracts:publish`, and the namespaces needed). A secret: from the environment or a mounted secret, never from a file in the repository. Sent only to `BaseUrl`; redirects are never followed |
+| `...:Registry:AllowInsecureHttp` | Default `false`. `http` addresses are refused because the token travels with every request; `true` is for local development only |
+| `...:Registry:Timeout` | Default `00:00:15` (1 second to 2 minutes), for each call to the registry |
 | `...:AmqpUri` / `ConnectionString` or `FullyQualifiedNamespace` / `Region`, `ServiceUrl`, `NamePrefix`, `SubscriptionDeadLetterQueue` | The provider's connection. Azure uses the connection string or, with a namespace, the default Azure credential. AWS uses the default credential chain |
 
 ```json
@@ -50,6 +54,12 @@ Secrets come from environment variables or mounted secret files, never from file
 ```
 
 `ClientSecret` and `AmqpUri` come from the environment (`Dashboard__Auth__ClientSecret`, ...), not from this file.
+
+## Contracts and the registry (US-011)
+
+`GET /api/environments/{environment}/contracts` (list, `?q=` name or version, `?namespace=`), `.../contracts/{name}/{version}`, `.../contracts/{name}/changes` need the `read` policy. `POST .../contracts/preview` and `POST .../contracts` need `contract-publisher`, which no other role implies, and a refusal is recorded as a denied `contract-publish`. Publishing first records its intent in the audit store (no record, no publish: 503), re-runs the registry's checks, compares the hash with the preview, then writes once. The audit record names the actor, the environment, `name:version` and the result (`accepted`, `rejected`, `failed` or `unknown`) with a fixed code, never the registry's words. A write whose answer never arrives is `unknown`, never `failed`, and is not cancelled when the browser goes away.
+
+The host calls the registry with the environment's own token. Names and versions are validated against the contract-identity rules before they are placed in a request path; answers are read within 16 MiB and the configured timeout; a registry 401 is reported to the browser as 502 (a 401 would sign the user out), a 403 as the dashboard's own limit, and an answer for a different contract than the one asked for is not believed.
 
 ## Roles
 

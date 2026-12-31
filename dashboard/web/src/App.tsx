@@ -4,7 +4,10 @@ import { Navigate, Route, Routes, useLocation, useMatch, useParams } from 'react
 import { createApiClient, NotFoundError, UnauthorizedError, UnexpectedResponseError, type ApiClient } from './api/client';
 import { ApiProvider, useApi } from './api/context';
 import { Layout } from './components/Layout';
+import { ContractDetailPage } from './pages/ContractDetail';
+import { ContractsPage } from './pages/Contracts';
 import { OverviewPage, ErrorNotice } from './pages/Overview';
+import { PublishPage } from './pages/Publish';
 import { PlaceholderPage } from './pages/Placeholder';
 
 export const signInUrl = (returnPath: string): string => `/auth/login?returnUrl=${encodeURIComponent(returnPath)}`;
@@ -80,13 +83,14 @@ function Shell({ onSignedOut }: { onSignedOut: () => void }) {
   );
 }
 
-function EnvironmentPage({ render }: { render: (environment: string) => React.ReactNode }) {
-  const { environment } = useParams();
+function EnvironmentPage({ render }: { render: (environment: string, params: Readonly<Record<string, string | undefined>>) => React.ReactNode }) {
+  const params = useParams();
+  const { environment } = params;
   const api = useApi();
   const session = useQuery({ queryKey: ['session'], queryFn: () => api.getSession() });
   const visible = session.data?.environments.some((e) => e.name === environment) ?? false;
   if (!environment || !visible) return <p className="text-slate-700">This environment is not available to you.</p>;
-  return <>{render(environment)}</>;
+  return <>{render(environment, params)}</>;
 }
 
 function Home() {
@@ -127,7 +131,9 @@ export function App({ fetch: fetchImpl, goToSignIn = defaultGoToSignIn, queryCli
           <Route path="/" element={<Shell onSignedOut={() => { queryClient.clear(); setEnded('signedOut'); }} />}>
             <Route index element={<Home />} />
             <Route path="e/:environment/overview" element={<EnvironmentPage render={(env) => <OverviewPage environment={env} />} />} />
-            <Route path="e/:environment/contracts" element={<EnvironmentPage render={() => <PlaceholderPage title="Contracts" story="US-011" />} />} />
+            <Route path="e/:environment/contracts" element={<EnvironmentPage render={(env) => <ContractsPage key={env} environment={env} />} />} />
+            <Route path="e/:environment/contracts/publish" element={<EnvironmentPage render={(env) => <PublishPage key={env} environment={env} />} />} />
+            <Route path="e/:environment/contracts/:name/:version" element={<EnvironmentPage render={(env, params) => <ContractDetailPage environment={env} name={params['name'] ?? ''} version={params['version'] ?? ''} />} />} />
             <Route path="e/:environment/failed" element={<EnvironmentPage render={() => <PlaceholderPage title="Failed messages" story="US-012" />} />} />
             <Route path="*" element={<p className="text-slate-700">This page does not exist.</p>} />
           </Route>

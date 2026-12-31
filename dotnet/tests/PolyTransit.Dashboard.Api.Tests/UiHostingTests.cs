@@ -47,6 +47,22 @@ public sealed class UiHostingTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task A_contract_page_can_be_reloaded_or_bookmarked_although_contract_names_and_versions_contain_dots()
+    {
+        await using var app = DashApp.Create(_idp, webRoot: _webRoot);
+        foreach (var path in new[] { "/e/prod/contracts/orders.order-submitted/1.9", "/e/prod/contracts/orders.order-submitted/1.10", "/e/prod/contracts/publish" })
+        {
+            var page = await app.Client.GetAsync(path);
+            Assert.Equal(HttpStatusCode.OK, page.StatusCode);
+            Assert.Equal("text/html", page.Content.Headers.ContentType!.MediaType);
+            Assert.Contains("id=\"root\"", await page.Content.ReadAsStringAsync());
+        }
+        // The relaxation is for the app's own routes only: a file outside them is still a file.
+        Assert.NotEqual(HttpStatusCode.OK, (await app.Client.GetAsync("/assets/missing.js")).StatusCode);
+        Assert.NotEqual(HttpStatusCode.OK, (await app.Client.GetAsync("/other.v1/page")).StatusCode);
+    }
+
+    [Fact]
     public async Task A_missing_script_or_style_is_refused_and_never_answered_with_the_page()
     {
         await using var app = DashApp.Create(_idp, webRoot: _webRoot);

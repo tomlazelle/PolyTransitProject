@@ -9,11 +9,45 @@ export type Handler = (request: { path: string; init: RequestInit | undefined })
 export const json = (body: unknown, status = 200): Response =>
   new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 
-export const session = (names: string[] = ['prod', 'staging']) => ({
+export const session = (names: string[] = ['prod', 'staging'], roles: string[] = ['viewer'], registryIn: string[] = names) => ({
   user: { subject: 'user-1', name: 'Ada Operator' },
-  roles: ['viewer'],
-  environments: names.map((name) => ({ name, providers: [] })),
+  roles,
+  environments: names.map((name) => ({ name, registryConfigured: registryIn.includes(name), providers: [] })),
   csrfToken: 'csrf-token-1',
+});
+
+const hash = (n: number) => `sha256:${n.toString(16).padStart(64, '0')}`;
+const version = (v: string, n: number) => ({ version: v, schemaType: 'json-schema', schemaVersion: '2020-12', hash: hash(n) });
+
+export const catalog = () => ({
+  contracts: [
+    { name: 'orders.order-submitted', namespace: 'orders', latest: '1.10', versions: [version('1.0', 1), version('1.9', 2), version('1.10', 3)] },
+    { name: 'payments.invoice-paid', namespace: 'payments', latest: '1.0', versions: [version('1.0', 4)] },
+  ],
+  namespaces: ['orders', 'payments'],
+  total: 2,
+  truncated: false,
+});
+
+const compatible = (against: string) => ({ mode: 'full', against, verdict: 'compatible', findings: [] });
+
+export const contractDetail = (name = 'orders.order-submitted', v = '1.9', schema: unknown = { type: 'object', properties: { orderId: { type: 'string' } } }) => ({
+  contract: { name, version: v, schemaType: 'json-schema', schemaVersion: '2020-12', hash: hash(2), schema },
+  example: { example: { orderId: 'text' }, source: 'schema', verified: true },
+  exampleAvailable: true,
+});
+
+export const changes = (name = 'orders.order-submitted') => ({
+  name,
+  versions: [
+    { version: '1.0', hash: hash(1), previous: null, summary: null, compatibility: null },
+    { version: '1.9', hash: hash(2), previous: '1.0', summary: { propertiesAdded: ['note'], propertiesRemoved: [], requiredAdded: [], requiredRemoved: [] }, compatibility: compatible('1.0') },
+    { version: '1.10', hash: hash(3), previous: '1.9', summary: { propertiesAdded: ['channel'], propertiesRemoved: [], requiredAdded: [], requiredRemoved: [] }, compatibility: compatible('1.9') },
+  ],
+});
+
+export const previewed = (outcome: 'created' | 'alreadyRegistered' = 'created') => ({
+  name: 'orders.order-submitted', version: '1.11', outcome, hash: hash(9), comparedWithPrevious: true, compatibility: compatible('1.10'),
 });
 
 const sampledAt = '2026-12-31T10:00:00+00:00';

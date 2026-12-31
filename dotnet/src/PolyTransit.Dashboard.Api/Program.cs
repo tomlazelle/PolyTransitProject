@@ -3,6 +3,7 @@ using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.HttpOverrides;
 using PolyTransit.Dashboard.Api.Audit;
 using PolyTransit.Dashboard.Api.Configuration;
+using PolyTransit.Dashboard.Api.Contracts;
 using PolyTransit.Dashboard.Api.Endpoints;
 using PolyTransit.Dashboard.Api.Environments;
 using PolyTransit.Dashboard.Api.Security;
@@ -20,6 +21,7 @@ builder.Services.AddSingleton(sp => DashboardOptions.From(sp.GetRequiredService<
 builder.Services.AddSingleton<IFailedMessageProviderFactory, FailedMessageProviderFactory>();
 builder.Services.AddSingleton<EnvironmentCatalog>();
 builder.Services.AddSingleton<OverviewService>();
+ContractEndpoints.AddServices(builder.Services);
 DashboardAudit.AddServices(builder.Services);
 DashboardAuthentication.Add(builder.Services);
 RequestProtection.AddServices(builder.Services);
@@ -82,7 +84,12 @@ app.MapDashboardEndpoints();
 app.MapAuditEndpoints();
 foreach (var module in app.Services.GetServices<IDashboardEndpointModule>()) module.Map(app);   // the endpoint groups later stories add
 // A path with a dot is a file: a missing script or style is refused, never answered with the page. Anything else under the app (an address a person typed or bookmarked) gets the page.
-if (hasUi) app.MapFallbackToFile("{*path:regex(^(?!(?:api|auth)(?:/|$))[^.]*$)}", "index.html", staticFiles).AllowAnonymous().WithMetadata(new HttpMethodMetadata(["GET", "HEAD"]));
+if (hasUi)
+{
+    app.MapFallbackToFile("{*path:regex(^(?!(?:api|auth)(?:/|$))[^.]*$)}", "index.html", staticFiles).AllowAnonymous().WithMetadata(new HttpMethodMetadata(["GET", "HEAD"]));
+    // The app's own addresses may contain dots (a contract is orders.order-submitted, a version 1.9) and must open when reloaded or bookmarked. No file lives under /e/, so nothing real is shadowed.
+    app.MapFallbackToFile("/e/{*path}", "index.html", staticFiles).AllowAnonymous().WithMetadata(new HttpMethodMetadata(["GET", "HEAD"]));
+}
 
 app.Run();
 

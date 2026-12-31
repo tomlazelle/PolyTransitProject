@@ -46,7 +46,7 @@ public sealed class FailedMessageProviderFactory : IFailedMessageProviderFactory
 }
 
 /// <summary>One environment as the API serves it.</summary>
-public sealed record EnvironmentEntry(string Name, IReadOnlyList<string> VisibleToRoles, IReadOnlyList<IFailedMessageProvider> Providers)
+public sealed record EnvironmentEntry(string Name, IReadOnlyList<string> VisibleToRoles, IReadOnlyList<IFailedMessageProvider> Providers, DashboardRegistryConfig? Registry = null)
 {
     /// <summary>Visible to a user holding at least one reader role, and, when the environment lists roles, at least one of those.</summary>
     public bool IsVisibleTo(IReadOnlyCollection<string> roles) =>
@@ -83,7 +83,7 @@ public sealed class EnvironmentCatalog : IAsyncDisposable
                     throw new InvalidOperationException($"Dashboard:Environments:{env.Name}: provider {i} ({env.Providers[i].Type}) is not configured correctly: {ex.Message}", ex);
                 }
             }
-            _environments[env.Name] = new EnvironmentEntry(env.Name, env.VisibleToRoles, providers);
+            _environments[env.Name] = new EnvironmentEntry(env.Name, env.VisibleToRoles, providers, env.Registry);
         }
     }
 

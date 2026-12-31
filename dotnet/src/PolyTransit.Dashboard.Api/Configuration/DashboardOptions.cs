@@ -57,8 +57,22 @@ public sealed record DashboardProviderConfig(
     public const string AwsSnsSqs = "awssnssqs";
 }
 
-/// <summary>A named environment, the roles that may see it (empty: every reader) and its providers.</summary>
-public sealed record DashboardEnvironment(string Name, IReadOnlyList<string> VisibleToRoles, IReadOnlyList<DashboardProviderConfig> Providers);
+/// <summary>
+/// The Contract Registry an environment's contract pages read and publish through (US-011): its address and the dashboard's own credential, a bearer token kept on the server and never sent to a browser.
+/// <see cref="Token"/> is optional only because a development registry may run with authentication disabled.
+/// </summary>
+public sealed record DashboardRegistryConfig(Uri BaseUrl, string? Token, TimeSpan Timeout)
+{
+    // The generated ToString would print every member, token included, into any log or message that formats the record.
+    private bool PrintMembers(System.Text.StringBuilder builder)
+    {
+        builder.Append("BaseUrl = ").Append(BaseUrl).Append(", Token = ").Append(Token is null ? "(none)" : "(set)").Append(", Timeout = ").Append(Timeout);
+        return true;
+    }
+}
+
+/// <summary>A named environment, the roles that may see it (empty: every reader), its providers and, when contracts are managed there, its registry.</summary>
+public sealed record DashboardEnvironment(string Name, IReadOnlyList<string> VisibleToRoles, IReadOnlyList<DashboardProviderConfig> Providers, DashboardRegistryConfig? Registry = null);
 
 /// <summary>
 /// The dashboard's whole configuration, read once at startup. There are no defaults for anything that decides who may do what: a missing or malformed setting fails startup with a message that names the setting
@@ -220,7 +234,29 @@ public sealed class DashboardOptions
                 providers.Add(config);
             }
             if (providers.Count == 0) errors.Add($"{path}:Providers needs at least one provider.");
-            if (name is not null) environments.Add(new DashboardEnvironment(name, visible, providers));
+
+            DashboardRegistryConfig? registry = null;
+            var registrySection = env.GetSection("Registry");
+            if (registrySection.GetChildren().Any())
+            {
+                var rpath = $"{path}:Registry";
+                var baseUrl = Required(registrySection, "BaseUrl", rpath);
+                var allowHttp = Flag(registrySection, "AllowInsecureHttp", rpath, false);
+                var token = registrySection["Token"] is { Length: > 0 } t ? t : null;
+                var timeout = Span(registrySection, "Timeout", rpath, TimeSpan.FromSeconds(15), TimeSpan.FromSeconds(1), TimeSpan.FromMinutes(2));
+                if (baseUrl is not null)
+                {
+                    if (!Uri.TryCreate(baseUrl, UriKind.Absolute, out var uri) || (uri.Scheme != Uri.UriSchemeHttps && uri.Scheme != Uri.UriSchemeHttp))
+                        errors.Add($"{rpath}:BaseUrl must be an absolute http(s) URL.");
+                    else if (uri.UserInfo.Length > 0 || uri.Query.Length > 0 || uri.Fragment.Length > 0)
+                        errors.Add($"{rpath}:BaseUrl must not contain credentials, a query or a fragment (the token is a separate setting).");
+                    else if (uri.Scheme == Uri.UriSchemeHttp && !allowHttp)
+                        errors.Add($"{rpath}:BaseUrl must use https, because the registry token travels with every request (set {rpath}:AllowInsecureHttp=true for local development only).");
+                    else
+                        registry = new DashboardRegistryConfig(new Uri(uri.AbsoluteUri.EndsWith('/') ? uri.AbsoluteUri : uri.AbsoluteUri + "/"), token, timeout);
+                }
+            }
+            if (name is not null) environments.Add(new DashboardEnvironment(name, visible, providers, registry));
         }
         if (!root.GetSection("Environments").GetChildren().Any()) errors.Add("Dashboard:Environments is required: configure at least one environment.");
 

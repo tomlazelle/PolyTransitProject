@@ -1,5 +1,8 @@
 import type { z } from 'zod';
-import { overviewSchema, sessionSchema, type Overview, type Session } from './schemas';
+import {
+  catalogSchema, changesSchema, contractDetailSchema, overviewSchema, previewSchema, problemSchema, publishedSchema, sessionSchema,
+  type Catalog, type Changes, type ContractDetail, type Overview, type Preview, type Problem, type Published, type Session,
+} from './schemas';
 
 /** The session is gone or was never there (401). The UI returns to sign-in and shows no data. */
 export class UnauthorizedError extends Error {
@@ -27,11 +30,26 @@ export class UnexpectedResponseError extends Error {
 
 export class RequestFailedError extends Error {
   readonly status: number;
-  constructor(status: number) {
+  /** What the host said about the refusal, when it said it in the expected form. */
+  readonly problem: Problem | null;
+  constructor(status: number, problem: Problem | null = null) {
     super(`The request failed (${status.toString()}).`);
     this.name = 'RequestFailedError';
     this.status = status;
+    this.problem = problem;
   }
+}
+
+/** A candidate contract: what is previewed and, with the hash the preview returned, published. */
+export interface ContractCandidate {
+  name: string;
+  version: string;
+  schema: unknown;
+}
+
+export interface CatalogSearch {
+  q?: string;
+  namespace?: string;
 }
 
 export interface ApiClient {
@@ -39,6 +57,13 @@ export interface ApiClient {
   /** `refresh` asks the host for new figures; it may still answer with a shared one that is a few seconds old. */
   getOverview(environment: string, refresh?: boolean): Promise<Overview>;
   signOut(csrfToken: string): Promise<void>;
+  getContracts(environment: string, search?: CatalogSearch): Promise<Catalog>;
+  getContract(environment: string, name: string, version: string): Promise<ContractDetail>;
+  getChanges(environment: string, name: string): Promise<Changes>;
+  /** Everything the registry would check, with nothing stored. */
+  previewContract(environment: string, candidate: ContractCandidate, csrfToken: string): Promise<Preview>;
+  /** Publishes what was previewed: `expectedHash` is the hash the preview returned. */
+  publishContract(environment: string, candidate: ContractCandidate, expectedHash: string, csrfToken: string): Promise<Published>;
 }
 
 export interface ApiClientOptions {
@@ -48,6 +73,14 @@ export interface ApiClientOptions {
 }
 
 const CSRF_HEADER = 'X-CSRF-TOKEN';
+
+const contractsPath = (environment: string): string => `/api/environments/${encodeURIComponent(environment)}/contracts`;
+
+const jsonPost = (body: unknown, csrfToken: string): RequestInit => ({
+  method: 'POST',
+  headers: { [CSRF_HEADER]: csrfToken, 'Content-Type': 'application/json' },
+  body: JSON.stringify(body),
+});
 
 export function createApiClient({ fetch: fetchImpl = (input, init) => fetch(input, init), onUnauthorized }: ApiClientOptions): ApiClient {
   async function send(path: string, init: RequestInit = {}): Promise<Response> {
@@ -65,8 +98,17 @@ export function createApiClient({ fetch: fetchImpl = (input, init) => fetch(inpu
       throw new UnauthorizedError();
     }
     if (response.status === 404) throw new NotFoundError();
-    if (!response.ok) throw new RequestFailedError(response.status);
+    if (!response.ok) throw new RequestFailedError(response.status, await readProblem(response));
     return response;
+  }
+
+  async function readProblem(response: Response): Promise<Problem | null> {
+    try {
+      const parsed = problemSchema.safeParse(await response.json());
+      return parsed.success ? parsed.data : null;
+    } catch {
+      return null;
+    }
   }
 
   async function readJson<S extends z.ZodType>(response: Response, schema: S): Promise<z.output<S>> {
@@ -88,6 +130,25 @@ export function createApiClient({ fetch: fetchImpl = (input, init) => fetch(inpu
     async getOverview(environment, refresh = false) {
       const query = refresh ? '?refresh=true' : '';
       return readJson(await send(`/api/environments/${encodeURIComponent(environment)}/overview${query}`), overviewSchema);
+    },
+    async getContracts(environment, search = {}) {
+      const query = new URLSearchParams();
+      if (search.q) query.set('q', search.q);
+      if (search.namespace) query.set('namespace', search.namespace);
+      const suffix = query.size > 0 ? `?${query.toString()}` : '';
+      return readJson(await send(`${contractsPath(environment)}${suffix}`), catalogSchema);
+    },
+    async getContract(environment, name, version) {
+      return readJson(await send(`${contractsPath(environment)}/${encodeURIComponent(name)}/${encodeURIComponent(version)}`), contractDetailSchema);
+    },
+    async getChanges(environment, name) {
+      return readJson(await send(`${contractsPath(environment)}/${encodeURIComponent(name)}/changes`), changesSchema);
+    },
+    async previewContract(environment, candidate, csrfToken) {
+      return readJson(await send(`${contractsPath(environment)}/preview`, jsonPost(candidate, csrfToken)), previewSchema);
+    },
+    async publishContract(environment, candidate, expectedHash, csrfToken) {
+      return readJson(await send(contractsPath(environment), jsonPost({ ...candidate, expectedHash }, csrfToken)), publishedSchema);
     },
     async signOut(csrfToken) {
       try {
