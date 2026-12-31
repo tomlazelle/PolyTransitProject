@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.Hosting;
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
@@ -23,12 +24,13 @@ public sealed class DashApp : IAsyncDisposable
     public InMemoryAuditTrail Audit { get; } = new();
     public TestSensitiveEndpoints Sensitive { get; } = new();
 
-    private DashApp(FakeIdp idp, Dictionary<string, string?> settings, TimeProvider? clock)
+    private DashApp(FakeIdp idp, Dictionary<string, string?> settings, TimeProvider? clock, Action<IServiceCollection>? configureServices, string? webRoot)
     {
         Idp = idp;
         _factory = new WebApplicationFactory<Program>().WithWebHostBuilder(b =>
         {
             foreach (var (k, v) in settings) if (v is not null) b.UseSetting(k, v);
+            if (webRoot is not null) b.UseWebRoot(webRoot);
             b.ConfigureTestServices(services =>
             {
                 if (clock is not null) services.AddSingleton(clock);
@@ -37,6 +39,7 @@ public sealed class DashApp : IAsyncDisposable
                 services.AddSingleton<IAuditTrail>(Audit);
                 services.AddSingleton<IAuditRetention>(Audit);
                 services.AddSingleton<IDashboardEndpointModule>(Sensitive);
+                configureServices?.Invoke(services);
             });
         });
         Client = _factory.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false, BaseAddress = Base, HandleCookies = true });
@@ -78,11 +81,11 @@ public sealed class DashApp : IAsyncDisposable
         ["Dashboard:Environments:1:Providers:0:Destinations:0:Queue"] = "billing.OrderPlaced._invalid",
     };
 
-    public static DashApp Create(FakeIdp idp, Action<Dictionary<string, string?>>? tune = null, TimeProvider? clock = null)
+    public static DashApp Create(FakeIdp idp, Action<Dictionary<string, string?>>? tune = null, TimeProvider? clock = null, Action<IServiceCollection>? configureServices = null, string? webRoot = null)
     {
         var settings = Settings(idp);
         tune?.Invoke(settings);
-        return new DashApp(idp, settings, clock);
+        return new DashApp(idp, settings, clock, configureServices, webRoot);
     }
 
     /// <summary>Runs the whole authorization-code flow with PKCE against the fake provider and returns the dashboard's reply to the callback.</summary>

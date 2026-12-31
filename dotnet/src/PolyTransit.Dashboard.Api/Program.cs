@@ -19,6 +19,7 @@ builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton(sp => DashboardOptions.From(sp.GetRequiredService<IConfiguration>()));
 builder.Services.AddSingleton<IFailedMessageProviderFactory, FailedMessageProviderFactory>();
 builder.Services.AddSingleton<EnvironmentCatalog>();
+builder.Services.AddSingleton<OverviewService>();
 DashboardAudit.AddServices(builder.Services);
 DashboardAuthentication.Add(builder.Services);
 RequestProtection.AddServices(builder.Services);
@@ -62,7 +63,15 @@ app.UseExceptionHandler(handler => handler.Run(async context =>
 
 var webRoot = app.Environment.WebRootPath;
 var hasUi = webRoot is not null && Directory.Exists(webRoot);
-if (hasUi) { app.UseDefaultFiles(); app.UseStaticFiles(); }   // the built React app (US-010), served from the same origin
+// The built React app (US-010), served from the same origin. Its scripts and styles have content-hashed names and never change, so they are cached for good; the page that names them is
+// checked on every load, so a new build is picked up at once instead of a cached page pointing at files that no longer exist.
+var staticFiles = new StaticFileOptions
+{
+    OnPrepareResponse = ctx => ctx.Context.Response.Headers.CacheControl = ctx.Context.Request.Path.StartsWithSegments("/assets") ? "public, max-age=31536000, immutable" : "no-cache",
+};
+if (hasUi) { app.UseDefaultFiles(); app.UseStaticFiles(staticFiles); }
+// Routing is added here, after the static files. Left to the web application it would run first, select the fallback route for every path, and make the static-file middleware skip all of them.
+app.UseRouting();
 
 app.UseAuthentication();
 app.UseRateLimiter();
@@ -72,7 +81,8 @@ app.UseCsrfProtection();
 app.MapDashboardEndpoints();
 app.MapAuditEndpoints();
 foreach (var module in app.Services.GetServices<IDashboardEndpointModule>()) module.Map(app);   // the endpoint groups later stories add
-if (hasUi) app.MapFallbackToFile("{*path:regex(^(?!api/|auth/).*$)}", "index.html").AllowAnonymous();
+// A path with a dot is a file: a missing script or style is refused, never answered with the page. Anything else under the app (an address a person typed or bookmarked) gets the page.
+if (hasUi) app.MapFallbackToFile("{*path:regex(^(?!(?:api|auth)(?:/|$))[^.]*$)}", "index.html", staticFiles).AllowAnonymous().WithMetadata(new HttpMethodMetadata(["GET", "HEAD"]));
 
 app.Run();
 
