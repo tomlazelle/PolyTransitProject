@@ -84,6 +84,53 @@ export const overview = (environment = 'prod') => ({
   ],
 });
 
+export type Effect = 'none' | 'getAndRequeue' | 'receiveAndRelease';
+
+/** The configured destinations. Default: one Azure destination, which peeks and so needs no disclosure. */
+export const destinations = (list: [provider: string, id: string, effect: Effect][] = [['azure-service-bus', 'billing-dlq', 'none']]) => ({
+  environment: 'prod',
+  destinations: list.map(([provider, id, effect]) => ({
+    provider, id, kind: 'event', source: 'consumerParking', contract: null, application: null, inspectionEffect: effect,
+    capabilities: { inspect: { allowed: true, reason: null }, count: { allowed: true, reason: null } },
+  })),
+});
+
+export const failedRow = (over: Record<string, unknown> = {}) => ({
+  provider: 'azure-service-bus', destination: 'billing-dlq', nativeAddress: 'orders.order-submitted/billing/$deadletterqueue', kind: 'event', source: 'consumerParking',
+  messageId: 'm-1', contract: 'orders.order-submitted', contractVersion: '1.0', stage: 'consumerProcessing', consumerApplication: 'billing', sourceApplication: 'orders',
+  reason: 'handler threw', lastFailedAt: '2026-12-31T09:00:00+00:00', attempts: 3, replayCount: 0, payloadRetrievable: true, sizeBytes: 120, effect: 'none', ...over,
+});
+
+export const failedList = (items: unknown[] = [failedRow()], over: Record<string, unknown> = {}, scan: Record<string, unknown> = {}) => ({
+  environment: 'prod',
+  items,
+  nextToken: null,
+  total: items.length,
+  textWithheld: false,
+  scan: {
+    takenAt: '2026-12-31T10:00:00+00:00', examined: items.length, incomplete: false, limit: 500,
+    destinations: [{ provider: 'azure-service-bus', destination: 'billing-dlq', nativeAddress: 'x', effect: 'none', examined: items.length, incomplete: false, notExamined: false, errorKind: null, error: null }],
+    ...scan,
+  },
+  ...over,
+});
+
+export const failedDetail = (over: Record<string, unknown> = {}, registration: Record<string, unknown> = { state: 'registered', contract: 'orders.order-submitted', version: '1.0' }) => ({
+  item: {
+    provider: 'azure-service-bus', destination: 'billing-dlq', nativeAddress: 'orders.order-submitted/billing/$deadletterqueue', originalDestination: 'orders.order-submitted',
+    messageId: 'm-1', contract: 'orders.order-submitted', contractVersion: '1.0', kind: 'event', source: 'consumerParking', stage: 'consumerProcessing',
+    sourceApplication: 'orders', consumerApplication: 'billing', textWithheld: false, reason: 'handler threw', description: 'NullReferenceException in the handler', diagnostics: null,
+    firstFailedAt: '2026-12-31T08:00:00+00:00', lastFailedAt: '2026-12-31T09:00:00+00:00', attempts: 3, correlationId: 'corr-1', causationId: null, traceParent: null,
+    replayCount: 0, lastReplayedAt: null, replayedFrom: null, payloadRetrievable: true, sizeBytes: 120, inspectionEffect: 'none', ...over,
+  },
+  registration,
+  incomplete: false,
+});
+
+export const revealed = (payload = '{"orderId":"o-1"}', over: Record<string, unknown> = {}) => ({
+  messageId: 'm-1', payload, sizeBytes: payload.length, redactions: 1, redactionConfigured: true, diagnostics: null, ...over,
+});
+
 const pathOf = (input: RequestInfo | URL): string => (typeof input === 'string' ? input : input instanceof URL ? input.pathname : input.url);
 
 export interface Harness {

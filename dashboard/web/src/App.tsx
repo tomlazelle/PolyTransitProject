@@ -8,7 +8,9 @@ import { ContractDetailPage } from './pages/ContractDetail';
 import { ContractsPage } from './pages/Contracts';
 import { OverviewPage, ErrorNotice } from './pages/Overview';
 import { PublishPage } from './pages/Publish';
-import { PlaceholderPage } from './pages/Placeholder';
+import { FailedMessageDetailPage } from './pages/FailedMessageDetail';
+import { FailedMessagesPage } from './pages/FailedMessages';
+import { DisclosureProvider } from './disclosure';
 
 export const signInUrl = (returnPath: string): string => `/auth/login?returnUrl=${encodeURIComponent(returnPath)}`;
 
@@ -127,17 +129,20 @@ export function App({ fetch: fetchImpl, goToSignIn = defaultGoToSignIn, queryCli
   return (
     <QueryClientProvider client={queryClient}>
       <ApiProvider value={api}>
-        <Routes>
-          <Route path="/" element={<Shell onSignedOut={() => { queryClient.clear(); setEnded('signedOut'); }} />}>
-            <Route index element={<Home />} />
-            <Route path="e/:environment/overview" element={<EnvironmentPage render={(env) => <OverviewPage environment={env} />} />} />
-            <Route path="e/:environment/contracts" element={<EnvironmentPage render={(env) => <ContractsPage key={env} environment={env} />} />} />
-            <Route path="e/:environment/contracts/publish" element={<EnvironmentPage render={(env) => <PublishPage key={env} environment={env} />} />} />
-            <Route path="e/:environment/contracts/:name/:version" element={<EnvironmentPage render={(env, params) => <ContractDetailPage environment={env} name={params['name'] ?? ''} version={params['version'] ?? ''} />} />} />
-            <Route path="e/:environment/failed" element={<EnvironmentPage render={() => <PlaceholderPage title="Failed messages" story="US-012" />} />} />
-            <Route path="*" element={<p className="text-slate-700">This page does not exist.</p>} />
-          </Route>
-        </Routes>
+        <DisclosureProvider>
+          <Routes>
+            <Route path="/" element={<Shell onSignedOut={() => { queryClient.clear(); setEnded('signedOut'); }} />}>
+              <Route index element={<Home />} />
+              <Route path="e/:environment/overview" element={<EnvironmentPage render={(env) => <OverviewPage environment={env} />} />} />
+              <Route path="e/:environment/contracts" element={<EnvironmentPage render={(env) => <ContractsPage key={env} environment={env} />} />} />
+              <Route path="e/:environment/contracts/publish" element={<EnvironmentPage render={(env) => <PublishPage key={env} environment={env} />} />} />
+              <Route path="e/:environment/contracts/:name/:version" element={<EnvironmentPage render={(env, params) => <ContractDetailPage environment={env} name={params['name'] ?? ''} version={params['version'] ?? ''} />} />} />
+              <Route path="e/:environment/failed" element={<EnvironmentPage render={(env) => <FailedMessagesPage key={env} environment={env} />} />} />
+              <Route path="e/:environment/failed/:provider/:destination/:messageId" element={<EnvironmentPage render={(env, params) => <FailedMessageDetailPage key={`${env}/${params['provider'] ?? ''}/${params['destination'] ?? ''}/${params['messageId'] ?? ''}`} environment={env} provider={params['provider'] ?? ''} destination={params['destination'] ?? ''} messageId={params['messageId'] ?? ''} />} />} />
+              <Route path="*" element={<p className="text-slate-700">This page does not exist.</p>} />
+            </Route>
+          </Routes>
+        </DisclosureProvider>
       </ApiProvider>
     </QueryClientProvider>
   );

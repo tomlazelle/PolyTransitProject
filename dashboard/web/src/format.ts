@@ -1,4 +1,4 @@
-import type { CountQuality, FailureSource } from './api/schemas';
+import type { CountQuality, FailureSource, InspectionEffect, StageName } from './api/schemas';
 
 const knownProviders: Record<string, string> = {
   rabbitmq: 'RabbitMQ',
@@ -32,3 +32,24 @@ export const countText = (value: number, quality: CountQuality): string =>
 
 export const formatTime = (iso: string): string =>
   new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'medium' }).format(new Date(iso));
+
+/** The failure stage in words. `unknown` is a message whose stage could not be told: it is never guessed. */
+export const failureStageName: Record<StageName, string> = {
+  publishToSubscription: 'Delivery to a subscription',
+  consumerProcessing: 'Consumer processing',
+  validation: 'Contract validation',
+  forwarding: 'Forwarding between entities',
+  unknown: 'Unknown',
+};
+
+/** What looking at a message does on each broker. Shown (and acknowledged) before the first look in a session when it is anything but nothing. */
+export const effectNotice: Record<Exclude<InspectionEffect, 'none'>, { title: string; text: string }> = {
+  receiveAndRelease: {
+    title: 'AWS SNS/SQS: looking receives and releases messages',
+    text: 'SQS has no way to peek. To show these messages the dashboard receives them and releases them straight away. That raises each message\'s receive count and hides it from other readers for a short time. Nothing is deleted or settled.',
+  },
+  getAndRequeue: {
+    title: 'RabbitMQ: looking takes messages and puts them back',
+    text: 'RabbitMQ has no way to peek. To show these messages the dashboard takes them from the queue and puts them back straight away. They may change place in the queue and are briefly unavailable. Nothing is deleted or settled.',
+  },
+};

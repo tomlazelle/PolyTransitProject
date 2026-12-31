@@ -143,3 +143,137 @@ export const problemSchema = z.object({
   compatibility: compatibilitySchema.optional(),
 });
 export type Problem = z.infer<typeof problemSchema>;
+
+// ---- failed messages (US-012) --------------------------------------------------------------------------------------------------------------------
+
+export const inspectionEffectSchema = z.enum(['none', 'getAndRequeue', 'receiveAndRelease']);
+export type InspectionEffect = z.infer<typeof inspectionEffectSchema>;
+
+export const stageNameSchema = z.enum(['publishToSubscription', 'consumerProcessing', 'validation', 'forwarding', 'unknown']);
+export type StageName = z.infer<typeof stageNameSchema>;
+
+const capability = z.object({ allowed: z.boolean(), reason: text.nullish() });
+
+/** The configured destinations: config only, no broker is asked. The page uses them to know what looking will do before it looks. */
+export const destinationsSchema = z.object({
+  environment: z.string(),
+  destinations: z.array(z.object({
+    provider: z.string().min(1).max(100),
+    id: z.string().min(1).max(256),
+    kind: z.enum(['event', 'command']),
+    source: failureSourceSchema,
+    contract: z.string().max(256).nullish(),
+    application: z.string().max(256).nullish(),
+    inspectionEffect: inspectionEffectSchema,
+    capabilities: z.object({ inspect: capability }),
+  })),
+});
+export type Destinations = z.infer<typeof destinationsSchema>;
+
+const idText = z.string().max(2000);
+
+/** One row of the list. There is no payload here, by design: the host never sends one in a list. */
+export const failedRowSchema = z.object({
+  provider: z.string().min(1).max(100),
+  destination: idText,
+  nativeAddress: idText,
+  kind: z.enum(['event', 'command']),
+  source: failureSourceSchema,
+  messageId: idText.nullable(),
+  contract: idText.nullable(),
+  contractVersion: z.string().max(50).nullable(),
+  stage: stageNameSchema,
+  consumerApplication: idText.nullable(),
+  sourceApplication: idText.nullable(),
+  reason: z.string().max(2000).nullable(),
+  lastFailedAt: z.iso.datetime({ offset: true }).nullable(),
+  attempts: count.nullable(),
+  replayCount: count,
+  payloadRetrievable: z.boolean(),
+  sizeBytes: count,
+  effect: inspectionEffectSchema,
+});
+export type FailedRow = z.infer<typeof failedRowSchema>;
+
+export const destinationScanSchema = z.object({
+  provider: z.string().max(100),
+  destination: idText,
+  nativeAddress: idText,
+  effect: inspectionEffectSchema,
+  examined: count,
+  incomplete: z.boolean(),
+  notExamined: z.boolean(),
+  errorKind: z.string().max(100).nullable(),
+  error: text.nullable(),
+});
+export type DestinationScan = z.infer<typeof destinationScanSchema>;
+
+export const failedListSchema = z.object({
+  environment: z.string(),
+  items: z.array(failedRowSchema),
+  nextToken: z.string().max(100).nullable(),
+  total: count,
+  /** True when the caller is not a payload-reader: the free-text reason is not sent. */
+  textWithheld: z.boolean(),
+  scan: z.object({
+    takenAt: z.iso.datetime({ offset: true }),
+    examined: count,
+    incomplete: z.boolean(),
+    limit: count,
+    destinations: z.array(destinationScanSchema),
+  }),
+});
+export type FailedList = z.infer<typeof failedListSchema>;
+
+const long = z.string().max(20_000);
+
+export const failedDetailSchema = z.object({
+  item: z.object({
+    provider: z.string().min(1).max(100),
+    destination: idText,
+    nativeAddress: idText,
+    originalDestination: idText,
+    messageId: idText.nullable(),
+    contract: idText.nullable(),
+    contractVersion: z.string().max(50).nullable(),
+    kind: z.enum(['event', 'command']),
+    source: failureSourceSchema,
+    stage: stageNameSchema,
+    sourceApplication: idText.nullable(),
+    consumerApplication: idText.nullable(),
+    textWithheld: z.boolean(),
+    reason: long.nullable(),
+    description: long.nullable(),
+    diagnostics: long.nullable(),
+    firstFailedAt: z.iso.datetime({ offset: true }).nullable(),
+    lastFailedAt: z.iso.datetime({ offset: true }).nullable(),
+    attempts: count.nullable(),
+    correlationId: idText.nullable(),
+    causationId: idText.nullable(),
+    traceParent: idText.nullable(),
+    replayCount: count,
+    lastReplayedAt: z.iso.datetime({ offset: true }).nullable(),
+    replayedFrom: idText.nullable(),
+    payloadRetrievable: z.boolean(),
+    sizeBytes: count,
+    inspectionEffect: inspectionEffectSchema,
+  }),
+  registration: z.object({
+    state: z.enum(['registered', 'not-registered', 'unknown', 'registry-not-configured', 'no-contract']),
+    contract: z.string().max(256).nullish(),
+    version: z.string().max(50).nullish(),
+  }),
+  incomplete: z.boolean(),
+});
+export type FailedDetail = z.infer<typeof failedDetailSchema>;
+
+/** A revealed payload. It lives in one component's state while its detail view is open and nowhere else. */
+export const revealedSchema = z.object({
+  messageId: idText,
+  payload: z.string().max(2_000_000),
+  sizeBytes: count,
+  redactions: count,
+  redactionConfigured: z.boolean(),
+  diagnostics: long.nullable(),
+});
+export type Revealed = z.infer<typeof revealedSchema>;
