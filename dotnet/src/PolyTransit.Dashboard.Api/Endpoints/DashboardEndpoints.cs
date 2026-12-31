@@ -79,6 +79,15 @@ public static class DashboardEndpoints
             }
             catch (FailedMessageProviderException ex) { return ProviderError(ex); }
         }).RequireAuthorization(DashboardPolicies.Read);
+
+        // The Overview (US-010): counts per provider and failure stage, each with its quality and method. Shared and briefly cached, so many readers do not multiply broker calls.
+        app.MapGet("/api/environments/{environment}/overview", async (string environment, bool? refresh, HttpContext context, EnvironmentCatalog catalog, OverviewService overview) =>
+        {
+            var entry = EnvironmentName.IsMatch(environment) ? catalog.Find(environment, SessionIdentity.RolesOf(context.User)) : null;
+            if (entry is null) return Results.NotFound();
+            try { return Results.Ok(await overview.GetAsync(entry, refresh ?? false)); }
+            catch (FailedMessageProviderException ex) { return ProviderError(ex); }
+        }).RequireAuthorization(DashboardPolicies.Read);
     }
 
     /// <summary>The facade's failure as an HTTP answer. The text is the facade's own (never broker text), so it is safe to return.</summary>

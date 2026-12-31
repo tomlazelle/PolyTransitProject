@@ -60,6 +60,32 @@ jobs:
       - name: Catalog UI script tests (node's built-in runner)
         run: node --test "dotnet/tests/PolyTransit.ContractRegistry.Tests/ui/*.test.mjs"
 
+  # The operations dashboard's web app (US-010, dashboard/web): lint (which bans markup injection), types, tests, the production build and the bundle scan, and an audit of the pinned dependencies.
+  dashboard-web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: dashboard/web
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: dashboard/web/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - name: Component, accessibility and API-contract tests
+        run: npm test
+      - name: Bundle and source scan tests
+        run: npm run test:scan
+      - name: Production build (writes the host's web root) and bundle scan
+        run: npm run build
+      - name: Dependency audit (high and above)
+        run: npm run audit:deps
+
   # PT-906: what a user actually installs. Packs every library and builds clean external consumers against ONLY the packed output (see docs/releasing.md).
   packages:
     runs-on: ubuntu-latest

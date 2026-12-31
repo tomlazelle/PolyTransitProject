@@ -31,3 +31,6 @@ docs/adr/
 # Public-feed smoke reports (tools/public-smoke)
 /public-smoke-reports/
 /interop-version-reports/
+
+# The built dashboard web app (dashboard/web, US-010)
+/dotnet/src/PolyTransit.Dashboard.Api/wwwroot/
