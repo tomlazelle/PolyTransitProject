@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Added
+- `PolyTransit.Dashboard.Providers` (not a published package; US-007, issue #481): the provider-neutral failed-message facade the operations dashboard will use, over the existing RabbitMQ, Azure Service Bus and AWS SNS/SQS admins. One record, count quality (`exact`, `approximate`, `bounded scan`), per-provider capabilities (transfer dead letters and SNS subscription-delivery DLQs as separate sources, repair declared and unsupported, no purge) and one outcome per message for a replay. It adds no replay logic. `docs/failed-messages-design.md` is marked as a partly superseded historical design.
+
 ### Changed
 - The Contract Registry image moved to Docker Hub as `thomaslazelle/polytransit-registry` (same tags: the version and `latest`; the release workflow takes the namespace from the variable `DOCKERHUB_USERNAME`). Docker Hub cannot rename a repository, so `0.1.0-alpha.1` to `0.1.0-alpha.3` and the original `0.1.0-alpha.4` stay in `tomlazellegmail/polytransit-registry`, which receives no new releases; `0.1.0-alpha.4` was published again to the new repository (a rebuild, signed with Cosign, a different digest). Pull from the new name from now on.
 - Website: the Topology page (`/operations/topology`) is now the cross-transport view: the one-queue-per-contract rule, why, and RabbitMQ, Azure Service Bus and AWS SNS/SQS side by side for one example contract. The Transports sidebar has a group for each transport with its setup page and its topology page, and the consuming guide says that queues are per contract, not per domain (#473, part of #474).

@@ -1,5 +1,9 @@
 # Failed-message management: capability model and normalized record
 
+> **Historical design, partly superseded (2026-12-30).** This document is the proposal the work was approved against. The "today" columns of the capability table below, and every statement that cloud inspect, count or replay is "none" or "recipe only", describe the state when it was written and are **no longer true**: the .NET, Python, TypeScript and Go cloud admins now implement inspect, count and replay for Azure Service Bus and AWS SNS/SQS parking queues, and RabbitMQ has the `polytransit-admin` tool. For what exists today read [Failed-message operations (cloud)](../website/operations/failed-messages-cloud.md), the [RabbitMQ replay tool](../website/operations/replay.md) and the `net-cloud-admin` row of [docs/feature-matrix.json](feature-matrix.json); the principles, the capability meanings and the record shape below still hold.
+>
+> Known gaps, stated so nobody assumes parity: the Go Azure admin cannot open the Azure **transfer dead-letter** queue (only its management-API count); the AWS **SNS subscription-delivery DLQ** (`<queue>__sdl`) is inspectable and countable only in .NET, only when `SubscriptionDeadLetterQueue` is enabled, and has no replay; SQS counts are approximate and its inspect receives and releases. The operations dashboard (`dotnet/src/PolyTransit.Dashboard.Providers`) reports transfer and subscription-delivery sources as separate capabilities, with an explicit unsupported state where a deployment or SDK lacks them. It adds no replay logic of its own.
+
 **Status: approved by the maintainer on 2026-12-17.** Adapter work (inspect, count, replay) follows the issues listed below; purge stays reserved. It builds on the [audit of what exists today](failed-messages.md). It changes no code, the wire protocol, or the canonical envelope.
 
 ## Principles
