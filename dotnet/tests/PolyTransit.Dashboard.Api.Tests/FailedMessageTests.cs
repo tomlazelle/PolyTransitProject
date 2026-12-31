@@ -275,7 +275,7 @@ public sealed class FailedMessageTests : IAsyncLifetime
     public async Task The_detail_shows_every_field_and_says_which_the_broker_did_not_give()
     {
         var m = InspectableProvider.Msg("rabbitmq", "prod", "errors", "r-1", at: At, diagnostics: "{\"errors\":[\"x\"]}") with { Attempts = null, ReplayCount = 2 };
-        await using var app = await AppAsync(["ops-viewers"], (_, _) => Rabbit("prod", m));
+        await using var app = await AppAsync(["ops-viewers", "ops-payload"], (_, _) => Rabbit("prod", m));
         var detail = (await Json(await app.Client.GetAsync("/api/environments/prod/failed/rabbitmq/errors?messageId=r-1"))).GetProperty("item");
         Assert.Equal("orders.order-submitted", detail.GetProperty("contract").GetString());
         Assert.Equal("1.0", detail.GetProperty("contractVersion").GetString());
@@ -366,10 +366,40 @@ public sealed class FailedMessageTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Free_text_is_for_a_payload_reader_only_a_viewer_gets_structure_not_prose()
+    {
+        const string Quoted = "ssn 123-45-6789";
+        var plain = InspectableProvider.Msg("rabbitmq", "prod", "errors", "t-1", at: At, reason: "Cannot parse " + Quoted, diagnostics: "Handler failed: {\"ssn\":\"123-45-6789\"}");
+        var structured = InspectableProvider.Msg("rabbitmq", "prod", "errors", "t-2", at: At, reason: "bad", diagnostics: "{\"errors\":[\"x\"]}");
+        await using var viewer = await AppAsync(["ops-viewers"], (_, _) => Rabbit("prod", plain, structured));
+        var list = await Json(await viewer.Client.GetAsync("/api/environments/prod/failed"));
+        Assert.True(list.GetProperty("textWithheld").GetBoolean());
+        Assert.All(list.GetProperty("items").EnumerateArray(), i => Assert.Equal(JsonValueKind.Null, i.GetProperty("reason").ValueKind));
+        var raw = await viewer.Client.GetStringAsync("/api/environments/prod/failed/rabbitmq/errors?messageId=t-1");
+        Assert.DoesNotContain("123-45-6789", raw);
+        var item = JsonDocument.Parse(raw).RootElement.GetProperty("item");
+        Assert.True(item.GetProperty("textWithheld").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, item.GetProperty("reason").ValueKind);
+        Assert.Equal(JsonValueKind.Null, item.GetProperty("description").ValueKind);
+        Assert.Equal(JsonValueKind.Null, item.GetProperty("diagnostics").ValueKind);
+        // A diagnostic that is one JSON document stays visible (redacted by RedactPaths).
+        var s = (await Json(await viewer.Client.GetAsync("/api/environments/prod/failed/rabbitmq/errors?messageId=t-2"))).GetProperty("item");
+        Assert.Contains("errors", s.GetProperty("diagnostics").GetString());
+        Assert.Equal(JsonValueKind.Null, s.GetProperty("reason").ValueKind);
+
+        await using var reader = await AppAsync(["ops-viewers", "ops-payload"], (_, _) => Rabbit("prod", plain));
+        var readerList = await Json(await reader.Client.GetAsync("/api/environments/prod/failed"));
+        Assert.False(readerList.GetProperty("textWithheld").GetBoolean());
+        Assert.Contains(Quoted, readerList.GetProperty("items")[0].GetProperty("reason").GetString());
+        var full = (await Json(await reader.Client.GetAsync("/api/environments/prod/failed/rabbitmq/errors?messageId=t-1"))).GetProperty("item");
+        Assert.Contains("Handler failed", full.GetProperty("diagnostics").GetString());
+    }
+
+    [Fact]
     public async Task A_long_reason_is_cut_and_marked_so_it_cannot_break_a_page()
     {
         var m = InspectableProvider.Msg("rabbitmq", "prod", "errors", "r-1", at: At, reason: new string('x', 6000));
-        await using var app = await AppAsync(["ops-viewers"], (_, _) => Rabbit("prod", m));
+        await using var app = await AppAsync(["ops-viewers", "ops-payload"], (_, _) => Rabbit("prod", m));
         var row = (await Json(await app.Client.GetAsync("/api/environments/prod/failed"))).GetProperty("items")[0].GetProperty("reason").GetString()!;
         Assert.Equal(501, row.Length);
         Assert.EndsWith("…", row);

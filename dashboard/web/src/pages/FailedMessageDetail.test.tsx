@@ -36,6 +36,13 @@ describe('one message (AC 8, 9)', () => {
     expect(within(causation as HTMLElement).getByText('Not reported')).toBeInTheDocument();
   });
 
+  it('says free text is restricted to payload readers when the host withholds it', async () => {
+    renderApp(messagePath, signedIn(['viewer'], { [DETAIL]: () => json(failedDetail({ textWithheld: true, reason: null, description: null, diagnostics: null })) }));
+    await screen.findByRole('heading', { name: 'What failed' });
+    expect(screen.getAllByText('Restricted to payload readers')).toHaveLength(2);
+    expect(screen.getByText(/Free-text diagnostics are restricted/)).toBeInTheDocument();
+  });
+
   it('links the registered contract version to the catalog', async () => {
     renderApp(messagePath, signedIn());
     expect(await screen.findByRole('link', { name: 'Open this version in the contract catalog' })).toHaveAttribute('href', '/e/prod/contracts/orders.order-submitted/1.0');

@@ -213,6 +213,8 @@ export const failedListSchema = z.object({
   items: z.array(failedRowSchema),
   nextToken: z.string().max(100).nullable(),
   total: count,
+  /** True when the caller is not a payload-reader: the free-text reason is not sent. */
+  textWithheld: z.boolean(),
   scan: z.object({
     takenAt: z.iso.datetime({ offset: true }),
     examined: count,
@@ -239,6 +241,7 @@ export const failedDetailSchema = z.object({
     stage: stageNameSchema,
     sourceApplication: idText.nullable(),
     consumerApplication: idText.nullable(),
+    textWithheld: z.boolean(),
     reason: long.nullable(),
     description: long.nullable(),
     diagnostics: long.nullable(),

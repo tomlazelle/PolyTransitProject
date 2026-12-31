@@ -42,6 +42,14 @@ describe('the failed-message list (AC 1, 2)', () => {
     expect(screen.getByText(/Looked at 3 messages in 1 destination/)).toBeInTheDocument();
   });
 
+  it('says the reason is restricted, not missing, when the host withholds free text', async () => {
+    renderApp('/e/prod/failed', signedIn(['viewer'], {
+      'GET /api/environments/prod/failed': () => json(failedList([failedRow({ reason: null })], { textWithheld: true })),
+    }));
+    await screen.findByRole('link', { name: 'm-1' });
+    expect(within(screen.getByRole('table')).getByText('Restricted to payload readers')).toBeInTheDocument();
+  });
+
   it('links a message whose id holds a slash so that it opens', async () => {
     renderApp('/e/prod/failed', signedIn(['viewer'], { 'GET /api/environments/prod/failed': () => json(failedList([failedRow({ messageId: 'order/123' })])) }));
     expect(await screen.findByRole('link', { name: 'order/123' })).toHaveAttribute('href', '/e/prod/failed/azure-service-bus/billing-dlq/order%2F123');

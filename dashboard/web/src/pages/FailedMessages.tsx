@@ -78,6 +78,7 @@ function FailedMessagesView({ environment }: { environment: string }) {
   const pages = failedFirst ? [] : (list.data?.pages ?? []);
   const rows = pages.flatMap((p) => p.items);
   const scan = pages[0]?.scan;
+  const textWithheld = pages[0]?.textWithheld ?? false;
   const lookup = applied.messageId !== '';
 
   return (
@@ -172,7 +173,7 @@ function FailedMessagesView({ environment }: { environment: string }) {
                   <td className="px-3 py-2 align-top">{r.contract === null ? <span className="text-slate-700">Not reported</span> : `${r.contract}${r.contractVersion === null ? '' : ` v${r.contractVersion}`}`}</td>
                   <td className="px-3 py-2 align-top">{failureStageName[r.stage]}<span className="block text-xs text-slate-700">{stageName[r.source]}</span></td>
                   <td className="px-3 py-2 align-top">{destinationName(r)}</td>
-                  <td className="max-w-xs break-words px-3 py-2 align-top">{r.reason ?? <span className="text-slate-700">Not reported</span>}</td>
+                  <td className="max-w-xs break-words px-3 py-2 align-top">{r.reason ?? <span className="text-slate-700">{textWithheld ? 'Restricted to payload readers' : 'Not reported'}</span>}</td>
                   <td className="px-3 py-2 align-top">{r.lastFailedAt === null ? <span className="text-slate-700">Not reported</span> : formatTime(r.lastFailedAt)}</td>
                   <td className="px-3 py-2 align-top">{r.attempts === null ? <span className="text-slate-700">Not reported</span> : r.attempts}</td>
                   <td className="px-3 py-2 align-top">{r.replayCount}</td>

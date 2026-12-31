@@ -106,6 +106,7 @@ export const failedList = (items: unknown[] = [failedRow()], over: Record<string
   items,
   nextToken: null,
   total: items.length,
+  textWithheld: false,
   scan: {
     takenAt: '2026-12-31T10:00:00+00:00', examined: items.length, incomplete: false, limit: 500,
     destinations: [{ provider: 'azure-service-bus', destination: 'billing-dlq', nativeAddress: 'x', effect: 'none', examined: items.length, incomplete: false, notExamined: false, errorKind: null, error: null }],
@@ -118,7 +119,7 @@ export const failedDetail = (over: Record<string, unknown> = {}, registration: R
   item: {
     provider: 'azure-service-bus', destination: 'billing-dlq', nativeAddress: 'orders.order-submitted/billing/$deadletterqueue', originalDestination: 'orders.order-submitted',
     messageId: 'm-1', contract: 'orders.order-submitted', contractVersion: '1.0', kind: 'event', source: 'consumerParking', stage: 'consumerProcessing',
-    sourceApplication: 'orders', consumerApplication: 'billing', reason: 'handler threw', description: 'NullReferenceException in the handler', diagnostics: null,
+    sourceApplication: 'orders', consumerApplication: 'billing', textWithheld: false, reason: 'handler threw', description: 'NullReferenceException in the handler', diagnostics: null,
     firstFailedAt: '2026-12-31T08:00:00+00:00', lastFailedAt: '2026-12-31T09:00:00+00:00', attempts: 3, correlationId: 'corr-1', causationId: null, traceParent: null,
     replayCount: 0, lastReplayedAt: null, replayedFrom: null, payloadRetrievable: true, sizeBytes: 120, inspectionEffect: 'none', ...over,
   },

@@ -76,6 +76,7 @@ export function FailedMessageDetailPage(key: MessageKey) {
   );
 }
 
+const restricted = <span className="text-slate-700">Restricted to payload readers</span>;
 const notReported = <span className="text-slate-700">Not reported</span>;
 
 function Field({ label, children }: { label: string; children: React.ReactNode }) {
@@ -100,14 +101,15 @@ function Body({ environment, data, canReveal, csrfToken }: { environment: string
         <h2 id="what-failed" className="text-lg font-semibold text-slate-900">What failed</h2>
         <dl className="mt-2 divide-y divide-slate-200 rounded-lg border border-slate-300 bg-white px-4">
           <Field label="Stage">{failureStageName[m.stage]}<span className="block text-slate-700">{stageName[m.source]}</span></Field>
-          <Field label="Reason">{m.reason === null ? notReported : <span className="whitespace-pre-wrap">{m.reason}</span>}</Field>
-          <Field label="Description">{m.description === null ? notReported : <span className="whitespace-pre-wrap">{m.description}</span>}</Field>
+          <Field label="Reason">{m.reason === null ? (m.textWithheld ? restricted : notReported) : <span className="whitespace-pre-wrap">{m.reason}</span>}</Field>
+          <Field label="Description">{m.description === null ? (m.textWithheld ? restricted : notReported) : <span className="whitespace-pre-wrap">{m.description}</span>}</Field>
           <Field label="Attempts">{orNotReported(m.attempts)}</Field>
           <Field label="First failed">{time(m.firstFailedAt)}</Field>
           <Field label="Last failed">{time(m.lastFailedAt)}</Field>
           <Field label="Failing consumer">{orNotReported(m.consumerApplication)}</Field>
           <Field label="Sent by">{orNotReported(m.sourceApplication)}</Field>
         </dl>
+        {m.textWithheld && m.diagnostics === null ? <p className="mt-3 text-sm text-slate-700">Free-text diagnostics are restricted to payload readers.</p> : null}
         {m.diagnostics === null ? null : (
           <div className="mt-3">
             <h3 className="text-sm font-medium text-slate-900">Diagnostics</h3>

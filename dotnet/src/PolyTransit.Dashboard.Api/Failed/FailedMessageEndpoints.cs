@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using PolyTransit.Dashboard.Api.Audit;
 using PolyTransit.Dashboard.Api.Configuration;
@@ -80,11 +81,14 @@ public sealed class FailedMessageEndpoints : IDashboardEndpointModule
                 catch (FailedMessageProviderException ex) { return DashboardEndpoints.ProviderError(ex); }
             }
 
-            var page = snapshot.Rows.Skip(offset).Take(size).ToList();
+            var readsText = http.User.IsInRole(DashboardRoles.PayloadReader);
+            // A failure reason is free text and may quote message content: only a payload-reader sees it, like the payload itself.
+            var page = snapshot.Rows.Skip(offset).Take(size).Select(r => readsText ? r : r with { Reason = null }).ToList();
             return Results.Ok(new
             {
                 environment = entry.Name,
                 items = page,
+                textWithheld = !readsText,
                 nextToken = offset + size < snapshot.Rows.Count ? FailedMessageSnapshots.Cursor(snapshot, offset + size) : null,
                 total = snapshot.Rows.Count,
                 scan = new { takenAt = snapshot.CreatedAt, snapshot.Examined, snapshot.Incomplete, limit = TotalScanLimit, destinations = snapshot.Destinations },
@@ -104,7 +108,7 @@ public sealed class FailedMessageEndpoints : IDashboardEndpointModule
                 if (inspected.Records.FirstOrDefault(r => r.MessageId == messageId) is not { } record) return Results.NotFound();
                 return Results.Ok(new
                 {
-                    item = Detail(record, entry.Redactor),
+                    item = Detail(record, entry.Redactor, http.User.IsInRole(DashboardRoles.PayloadReader)),
                     registration = await RegistrationAsync(entry, record, registry, http.RequestAborted),
                     incomplete = inspected.Incomplete,
                 });
@@ -267,7 +271,7 @@ public sealed class FailedMessageEndpoints : IDashboardEndpointModule
         m.Provider, m.DestinationId, m.NativeAddress, m.MessageKind, m.FailureSource, Clip(m.MessageId, MaxIdentifier), Clip(m.Contract, MaxIdentifier), Clip(m.ContractVersion, MaxVersion), StageOf(m.FailureStage),
         Clip(m.ConsumerApplication, MaxIdentifier), Clip(m.SourceApplication, MaxIdentifier), Clip(m.NativeReason, MaxReasonInList), m.LastFailedAt, m.Attempts, m.ReplayCount, m.PayloadRetrievable, m.SizeBytes, m.InspectionEffect);
 
-    private static object Detail(DashboardFailedMessage m, PayloadRedactor redactor) => new
+    private static object Detail(DashboardFailedMessage m, PayloadRedactor redactor, bool readsText) => new
     {
         provider = m.Provider,
         environment = m.Environment,
@@ -282,9 +286,11 @@ public sealed class FailedMessageEndpoints : IDashboardEndpointModule
         stage = StageOf(m.FailureStage),
         sourceApplication = Clip(m.SourceApplication, MaxIdentifier),
         consumerApplication = Clip(m.ConsumerApplication, MaxIdentifier),
-        reason = Clip(m.NativeReason, MaxText),
-        description = Clip(m.NativeDescription, MaxText),
-        diagnostics = Clip(redactor.RedactDiagnostics(m.Diagnostics), MaxDiagnostics),
+        // Free text (a reason, a description, diagnostics that are not a JSON document) may quote message content, so only a payload-reader gets it. Other readers still get structured diagnostics, redacted.
+        textWithheld = !readsText,
+        reason = readsText ? Clip(m.NativeReason, MaxText) : null,
+        description = readsText ? Clip(m.NativeDescription, MaxText) : null,
+        diagnostics = Clip(readsText ? redactor.RedactDiagnostics(m.Diagnostics) : StructuredOnly(redactor, m.Diagnostics), MaxDiagnostics),
         firstFailedAt = m.FirstFailedAt,
         lastFailedAt = m.LastFailedAt,
         attempts = m.Attempts,
@@ -312,6 +318,16 @@ public sealed class FailedMessageEndpoints : IDashboardEndpointModule
     }
 
     /// <summary>Broker text of unbounded length is cut so that one long reason cannot make a page unreadable. A cut is marked.</summary>
+    private static string? StructuredOnly(PayloadRedactor redactor, string? diagnostics) =>
+        diagnostics?.TrimStart() is { Length: > 0 } t && (t[0] == '{' || t[0] == '[') && IsWholeJson(t) ? redactor.RedactDiagnostics(diagnostics) : null;
+
+    /// <summary>True only when the whole text is one JSON document: "Handler failed: {...}" is free text and is not.</summary>
+    private static bool IsWholeJson(string text)
+    {
+        try { using var _ = JsonDocument.Parse(text, new JsonDocumentOptions { MaxDepth = 64 }); return true; }
+        catch (JsonException) { return false; }
+    }
+
     private static string? Clip(string? value, int max) => value is not null && value.Length > max ? value[..max] + "…" : value;
 
     private static string StageOf(FailureStage? stage) => stage is { } s ? Camel(s.ToString()) : "unknown";
