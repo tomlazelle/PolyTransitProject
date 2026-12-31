@@ -20,6 +20,8 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\PolyTransit.Dashboard.Api\PolyTransit.Dashboard.Api.csproj" />
+    <!-- The real Contract Registry, run in-process (US-011): the dashboard's requests are tested against the registry's own answers, not against a guess of them. Aliased because both hosts have a Program. -->
+    <ProjectReference Include="..\..\src\PolyTransit.ContractRegistry.Api\PolyTransit.ContractRegistry.Api.csproj" Aliases="registry" />
   </ItemGroup>
 
 </Project>

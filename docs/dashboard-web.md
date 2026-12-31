@@ -11,16 +11,33 @@ After sign-in the **Overview** shows, for the selected environment, one card per
 - **Every count carries its quality**, in the same place: *Exact* (the broker's own number), *Approximate* (a broker estimate, such as SQS attributes) or *Bounded scan (at least)*, shown as "at least 9". Hover, keyboard focus or a click shows the method and the time it was sampled; Escape closes it.
 - **When the figures were taken**, and a Refresh button. The server shares one answer per environment for 15 seconds, so many readers do not multiply broker calls; the page refreshes itself every 30 seconds. The Refresh button asks for new figures (`?refresh=true`), which the host honours when the shared answer is more than five seconds old, so a stream of refreshes still cannot multiply broker calls; the time shown is when the figures were taken.
 
-The oldest failure is not shown: finding it means reading messages, which the Overview does not do. The Contracts and Failed messages entries in the navigation are placeholders until US-011 and US-012.
+The oldest failure is not shown: finding it means reading messages, which the Overview does not do. The Failed messages entry in the navigation is a placeholder until US-012.
 
 The environment switcher lists only the environments `/api/session` returns. An address for any other environment is "not available to you" and the app does not ask the API about it.
+
+## Contracts (US-011)
+
+**Contracts** shows the environment's Contract Registry, read through the registry's own HTTP API with the dashboard's credential (never the signed-in user's, and never the registry's storage).
+
+- **List:** every contract with its versions in numeric order (1.9 before 1.10), searchable by name or version and filterable by namespace (the part of the name before the first dot). The list carries no schemas.
+- **A version:** its schema and an example built from it (as text), schema type and version, content hash, what changed since the version before, and the registry's **compatibility result against that version** with every finding, in words (Compatible, Incompatible, Could not be decided), not colour alone. A link leads to the failed messages for the contract (the page behind it is US-012). The registry reports no publisher or publication date, so none is shown.
+- **Publish a new version** (role `contract-publisher`, offered only to it; the host refuses everyone else with 403 and records the refusal). Name, version and a schema (pasted or loaded from a file). **Check with the registry** runs everything the registry would check with nothing stored: validity, immutability and the compatibility with the highest earlier version. Only then is **Confirm and publish** offered, and it sends the content hash of the check, so what is published is exactly what was checked; changing any field discards the check. An incompatible schema, a version number that exists with other content, or an invalid schema shows the reasons and offers no way to publish. The dashboard blocks on an **incompatible** result **even when the registry itself is set to `none`** (its default), because the operator should be told before they confirm; to publish a deliberately breaking change use the registry's own API. A contract identical to a published one is "already published": nothing to do. If the registry never answers a publish, the page says the outcome is **not known** and to check the catalog before trying again.
+- **Inert text:** schemas, examples and the registry's messages are rendered as text in `<pre>` and list items. Markup in them is characters on screen.
+- **A registry that cannot be reached** shows an error and none of what was shown before. A registry that answers 401 to the dashboard's own token shows "renew the credential", never a sign-out: the user's session is fine.
+
+An environment with no `Registry` section shows "no contract registry is configured" and offers nothing.
 
 ## The API the app uses
 
 | Request | Used for |
 | --- | --- |
-| `GET /api/session` | Who is signed in, which environments they can see, and the CSRF token (kept in memory only) |
+| `GET /api/session` | Who is signed in, their roles, which environments they can see (and whether each has a registry), and the CSRF token (kept in memory only) |
 | `GET /api/environments/{environment}/overview` | The Overview (below) |
+| `GET /api/environments/{environment}/contracts?q=&namespace=` | The contract list (`read`) |
+| `GET …/contracts/{name}/{version}` | A version: schema, example, metadata (`read`) |
+| `GET …/contracts/{name}/changes` | Every version with its change summary and compatibility with the one before (`read`) |
+| `POST …/contracts/preview` | The registry's checks with nothing stored (`contract-publisher`) |
+| `POST …/contracts` | Publishes what was previewed; the body carries the previewed `expectedHash` (`contract-publisher`, audited) |
 | `POST /auth/logout` | Sign out, with the CSRF token in `X-CSRF-TOKEN` |
 | `GET /auth/login?returnUrl=…` | Sign-in (the app goes there whenever the API answers 401) |
 
@@ -57,6 +74,8 @@ On the exFAT drive, install with `npm install --no-bin-links` and run the tools 
 
 ## Limits
 
+- Publishing needs the registry to accept the dashboard's token with the `contracts:publish` scope (and read for checks), for the namespaces concerned. The token is one configured secret per environment: it is not refreshed, so use a long-lived service token or renew it with the deployment.
+- The contract list reads every contract the registry holds (schemas included) to build the summary and is capped at 16 MiB; a registry whose list is larger than that shows an error rather than a partial list. Every search reads the registry again (the answer is not cached, so what is shown is never older than the request); the per-user rate limit and the search box's short pause are what keep that cheap.
 - The Overview needs the host's providers to answer counts; it reads no messages.
 - Contrast is checked by the palette choice and a check in a real browser; the automated axe run in jsdom cannot measure it.
 - There is no end-to-end browser test in CI yet: the host and the app are tested separately (the host serves the real files, the app runs against a scripted API), and the full path was exercised by hand in a browser.

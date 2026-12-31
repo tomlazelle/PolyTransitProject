@@ -2,11 +2,12 @@ import { act, cleanup, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { json, overview, renderApp, session } from './test/helpers';
+import { catalog, json, overview, renderApp, session } from './test/helpers';
 
 const signedIn = (extra: Record<string, () => Response> = {}) => ({
   'GET /api/session': () => json(session()),
   'GET /api/environments/prod/overview': () => json(overview()),
+  'GET /api/environments/prod/contracts': () => json(catalog()),
   ...extra,
 });
 
@@ -91,12 +92,12 @@ describe('environments', () => {
     expect(screen.queryByRole('combobox')).not.toBeInTheDocument();
   });
 
-  it('navigates to the contracts and failed-message views, which are not built yet', async () => {
+  it('navigates to the Contracts view, and to the failed-message view, which is not built yet (US-012)', async () => {
     const user = userEvent.setup();
     renderApp('/e/prod/overview', signedIn());
     await screen.findByText('12');
     await user.click(screen.getByRole('link', { name: 'Contracts' }));
-    expect(await screen.findByRole('heading', { name: 'Contracts' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Contracts: prod' })).toBeInTheDocument();
     await user.click(screen.getByRole('link', { name: 'Failed messages' }));
     expect(await screen.findByRole('heading', { name: 'Failed messages' })).toBeInTheDocument();
   });
@@ -260,6 +261,6 @@ describe('accessibility (AC 7)', () => {
     const link = screen.getByRole('link', { name: 'Contracts' });
     link.focus();
     await user.keyboard('{Enter}');
-    expect(await screen.findByRole('heading', { name: 'Contracts' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Contracts: prod' })).toBeInTheDocument();
   });
 });

@@ -15,7 +15,8 @@ export function Layout({ session, environment, onSignOut }: { session: Session; 
   const navigate = useNavigate();
   const location = useLocation();
   const [signOutFailed, setSignOutFailed] = useState(false);
-  const section = sections.find((s) => location.pathname.endsWith(`/${s.path}`))?.path ?? 'overview';
+  // /e/<environment>/<section>/…: the section is the third segment, so a contract's own page still counts as Contracts.
+  const section = sections.find((s) => s.path === location.pathname.split('/')[3])?.path ?? 'overview';
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">

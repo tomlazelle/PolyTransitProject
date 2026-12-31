@@ -38,6 +38,7 @@ public static class DashboardEndpoints
                 environments = catalog.VisibleTo(roles).Select(e => new
                 {
                     name = e.Name,
+                    registryConfigured = e.Registry is not null,
                     providers = e.Providers.Select(p => new { provider = p.Provider, capabilities = p.GetCapabilities(new FailedMessageScope(e.Name)) }),
                 }),
                 csrfToken = antiforgery.GetAndStoreTokens(context).RequestToken,
