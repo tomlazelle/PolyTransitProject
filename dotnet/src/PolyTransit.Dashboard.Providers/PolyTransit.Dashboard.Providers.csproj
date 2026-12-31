@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <RootNamespace>PolyTransit.Dashboard.Providers</RootNamespace>
+    <!-- An application-side library for the operations dashboard (US-007); deliberately not a published package. -->
+    <IsPackable>false</IsPackable>
+    <Description>Provider-neutral failed-message facade over the RabbitMQ, Azure Service Bus and AWS SNS/SQS admins, for the operations dashboard.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="PolyTransit.Dashboard.Providers.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\PolyTransit.Abstractions\PolyTransit.Abstractions.csproj" />
+    <ProjectReference Include="..\PolyTransit.RabbitMQ\PolyTransit.RabbitMQ.csproj" />
+    <ProjectReference Include="..\PolyTransit.AzureServiceBus\PolyTransit.AzureServiceBus.csproj" />
+    <ProjectReference Include="..\PolyTransit.AwsSnsSqs\PolyTransit.AwsSnsSqs.csproj" />
+  </ItemGroup>
+
+</Project>

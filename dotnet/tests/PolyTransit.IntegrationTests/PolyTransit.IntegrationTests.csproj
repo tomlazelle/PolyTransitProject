@@ -39,6 +39,7 @@
     <ProjectReference Include="..\..\src\PolyTransit.ContractRegistry.Api\PolyTransit.ContractRegistry.Api.csproj" />
     <ProjectReference Include="..\..\src\PolyTransit.Abstractions\PolyTransit.Abstractions.csproj" />
     <ProjectReference Include="..\..\src\PolyTransit.RabbitMQ\PolyTransit.RabbitMQ.csproj" />
+    <ProjectReference Include="..\..\src\PolyTransit.Dashboard.Providers\PolyTransit.Dashboard.Providers.csproj" />
     <ProjectReference Include="..\..\src\PolyTransit.Inbox.Postgres\PolyTransit.Inbox.Postgres.csproj" />
     <ProjectReference Include="..\..\src\PolyTransit.Outbox.Postgres\PolyTransit.Outbox.Postgres.csproj" />
     <ProjectReference Include="..\..\src\PolyTransit.Outbox.SqlServer\PolyTransit.Outbox.SqlServer.csproj" />
