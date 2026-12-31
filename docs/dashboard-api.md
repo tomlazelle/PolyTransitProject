@@ -2,7 +2,7 @@
 
 `dotnet/src/PolyTransit.Dashboard.Api` is the host behind the operations dashboard (US-008). It signs operators in through your OpenID Connect provider, enforces roles on the server, and reaches brokers only through the failed-message facade (`PolyTransit.Dashboard.Providers`). The browser holds one opaque cookie: no access token, no ID token, no broker credential. It is an application, not a published package.
 
-This page covers what exists today: sign-in, roles, environment scoping and request protection. The failed-message list, replay, repair, contract and audit endpoints are later stories.
+This page covers what exists today: sign-in, roles, environment scoping and request protection. The audit store (US-009) is in `docs/dashboard-audit.md`. The failed-message list, replay, repair and contract endpoints are later stories.
 
 ## Start-up is fail-closed
 
@@ -25,6 +25,7 @@ Secrets come from environment variables or mounted secret files, never from file
 | `Dashboard:Limits:RequestsPerMinute` | Default 120 per signed-in user (per client address before sign-in). Over it: 429 |
 | `Dashboard:TrustForwardedHeaders` | Default `false`. Set `true` only behind a TLS-terminating proxy; then `Dashboard:TrustedProxies` is required and `X-Forwarded-For`/`X-Forwarded-Proto` are honoured from those addresses only |
 | `Dashboard:TrustedProxies:0…` | IP addresses of the proxies to trust. Required when `TrustForwardedHeaders` is `true`; each must be a valid IP address |
+| `Dashboard:Audit:*` | **Required.** The audit store: two database logins, a retention period and encryption keys. See `docs/dashboard-audit.md` |
 | `Dashboard:Environments:<n>:Name` | **Required.** Lower-case letters, digits and hyphens |
 | `Dashboard:Environments:<n>:Roles` | Optional list of dashboard roles that may see the environment. Empty: every reader |
 | `Dashboard:Environments:<n>:Providers:<m>:Type` | `rabbitmq`, `azureservicebus` or `awssnssqs` |
@@ -73,7 +74,7 @@ Every `RoleRefreshInterval` the host asks the provider (user info, using the ses
 - **Sessions are in memory, for one instance.** A restart signs everyone out and a second instance does not share sessions. Run one instance until a shared store exists.
 - ASP.NET Core data protection keys are not persisted by this host. Persist them (a shared key ring) if you run more than one instance or want cookies and CSRF tokens to survive a restart.
 - The host must be served over HTTPS (the cookies are `Secure`). Behind a TLS-terminating proxy set `Dashboard:TrustForwardedHeaders` and `Dashboard:TrustedProxies` so the sign-in callback address is `https`.
-- The audit store (US-009) does not exist yet: nothing here writes audit records, and no sensitive action exists to audit.
+- The audit store (US-009) is in place (`docs/dashboard-audit.md`), but no sensitive action exists yet to write to it: US-012 to US-014 add them. Until then the log holds only the retention job's own runs.
 - The browser-side checks (what is in local and session storage) are not covered by an automated browser test; the tests check cookies, headers and bodies.
 
 Tests: `dotnet/tests/PolyTransit.Dashboard.Api.Tests`. They run the real sign-in flow (authorization code with PKCE, token exchange, user info, refresh) against a small in-process identity provider; no external service is needed.

@@ -21,6 +21,7 @@
     <Project Path="src/PolyTransit.Admin/PolyTransit.Admin.csproj" />
     <Project Path="src/PolyTransit.ContractCli/PolyTransit.ContractCli.csproj" />
     <Project Path="src/PolyTransit.Dashboard.Providers/PolyTransit.Dashboard.Providers.csproj" />
+    <Project Path="src/PolyTransit.Dashboard.Audit/PolyTransit.Dashboard.Audit.csproj" />
     <Project Path="src/PolyTransit.Dashboard.Api/PolyTransit.Dashboard.Api.csproj" />
     <Project Path="src/PolyTransit.Client/PolyTransit.Client.csproj" />
     <Project Path="src/PolyTransit.Inbox.Postgres/PolyTransit.Inbox.Postgres.csproj" />
@@ -53,5 +54,6 @@
     <Project Path="tests/PolyTransit.RabbitMQ.Tests/PolyTransit.RabbitMQ.Tests.csproj" />
     <Project Path="tests/PolyTransit.Dashboard.Providers.Tests/PolyTransit.Dashboard.Providers.Tests.csproj" />
     <Project Path="tests/PolyTransit.Dashboard.Api.Tests/PolyTransit.Dashboard.Api.Tests.csproj" />
+    <Project Path="tests/PolyTransit.Dashboard.Audit.Tests/PolyTransit.Dashboard.Audit.Tests.csproj" />
   </Folder>
 </Solution>

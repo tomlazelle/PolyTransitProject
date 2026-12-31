@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <RootNamespace>PolyTransit.Dashboard.Audit</RootNamespace>
+    <!-- An application-side library for the operations dashboard (US-009); deliberately not a published package. -->
+    <IsPackable>false</IsPackable>
+    <Description>Append-only audit store for the operations dashboard: who did what to which failed message, with the outcome.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Npgsql" Version="11.0.0" />
+    <PackageReference Include="Microsoft.Extensions.Hosting.Abstractions" Version="10.0.16" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="..\..\..\docs\dashboard-audit-postgres.sql" LogicalName="dashboard-audit-postgres.sql" />
+  </ItemGroup>
+
+</Project>

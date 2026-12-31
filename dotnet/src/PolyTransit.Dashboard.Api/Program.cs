@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.HttpOverrides;
+using PolyTransit.Dashboard.Api.Audit;
 using PolyTransit.Dashboard.Api.Configuration;
 using PolyTransit.Dashboard.Api.Endpoints;
 using PolyTransit.Dashboard.Api.Environments;
@@ -18,11 +19,13 @@ builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton(sp => DashboardOptions.From(sp.GetRequiredService<IConfiguration>()));
 builder.Services.AddSingleton<IFailedMessageProviderFactory, FailedMessageProviderFactory>();
 builder.Services.AddSingleton<EnvironmentCatalog>();
+DashboardAudit.AddServices(builder.Services);
 DashboardAuthentication.Add(builder.Services);
 RequestProtection.AddServices(builder.Services);
 
 var app = builder.Build();
 var options = app.Services.GetRequiredService<DashboardOptions>();           // a missing or malformed setting fails startup, naming the setting
+_ = app.Services.GetRequiredService<PolyTransit.Dashboard.Audit.IAuditTrail>();         // the audit keys and connection settings are checked now too (no database is contacted)
 _ = app.Services.GetRequiredService<EnvironmentCatalog>();                    // so does a destination that does not fit its provider (no broker is contacted)
 _ = app.Services.GetRequiredService<Microsoft.Extensions.Options.IOptionsMonitor<Microsoft.AspNetCore.Authentication.OpenIdConnect.OpenIdConnectOptions>>()
     .Get(Microsoft.AspNetCore.Authentication.OpenIdConnect.OpenIdConnectDefaults.AuthenticationScheme);   // initialises the sign-in options now
@@ -44,9 +47,17 @@ app.UseExceptionHandler(handler => handler.Run(async context =>
     // Never the exception text: it can quote a broker's reply.
     var failure = context.Features.Get<Microsoft.AspNetCore.Diagnostics.IExceptionHandlerFeature>()?.Error;
     // A body over the limit that Kestrel meets while reading is the client's fault (413), not the server's.
-    var status = failure is BadHttpRequestException bad ? bad.StatusCode : StatusCodes.Status500InternalServerError;
+    var status = failure switch
+    {
+        BadHttpRequestException bad => bad.StatusCode,
+        PolyTransit.Dashboard.Audit.AuditUnavailableException => StatusCodes.Status503ServiceUnavailable,
+        _ => StatusCodes.Status500InternalServerError,
+    };
     context.Response.StatusCode = status;
-    await context.Response.WriteAsJsonAsync(new { title = status == 500 ? "The request failed." : "The request was refused.", status });
+    // An action whose intent cannot be recorded does not run: say so, without the database's own words.
+    var title = failure is PolyTransit.Dashboard.Audit.AuditUnavailableException ? "The audit store is unavailable, so this action was not run."
+        : status == 500 ? "The request failed." : "The request was refused.";
+    await context.Response.WriteAsJsonAsync(new { title, status });
 }));
 
 var webRoot = app.Environment.WebRootPath;
@@ -59,6 +70,8 @@ app.UseAuthorization();
 app.UseCsrfProtection();
 
 app.MapDashboardEndpoints();
+app.MapAuditEndpoints();
+foreach (var module in app.Services.GetServices<IDashboardEndpointModule>()) module.Map(app);   // the endpoint groups later stories add
 if (hasUi) app.MapFallbackToFile("{*path:regex(^(?!api/|auth/).*$)}", "index.html").AllowAnonymous();
 
 app.Run();
