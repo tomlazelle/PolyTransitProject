@@ -113,6 +113,28 @@ public sealed class ConfigurationTests
     }
 
     [Fact]
+    public void Redaction_paths_are_per_environment_and_none_are_set_by_default()
+    {
+        Assert.Empty(Parse(Valid()).Environments[0].RedactPaths!);   // nothing is assumed to be sensitive
+        var settings = Valid();
+        settings["Dashboard:Environments:0:RedactPaths:0"] = "$.card.number";
+        settings["Dashboard:Environments:0:RedactPaths:1"] = " $.items[*].secret ";
+        Assert.Equal(["$.card.number", "$.items[*].secret"], Parse(settings).Environments[0].RedactPaths);
+    }
+
+    [Fact]
+    public void A_redaction_path_that_is_not_valid_fails_startup_naming_the_setting_not_its_value()
+    {
+        var settings = Valid();
+        settings["Dashboard:Environments:0:RedactPaths:0"] = "$..hunter2-secret";
+        settings["Dashboard:Environments:0:RedactPaths:1"] = "$";
+        var message = Assert.Throws<InvalidOperationException>(() => Parse(settings)).Message;
+        Assert.Contains("RedactPaths:0", message);
+        Assert.Contains("RedactPaths:1", message);
+        Assert.DoesNotContain("hunter2-secret", message);
+    }
+
+    [Fact]
     public void The_audit_store_is_configured_with_two_logins_a_retention_period_and_a_current_key()
     {
         var o = Parse(Valid());

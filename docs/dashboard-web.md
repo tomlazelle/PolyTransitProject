@@ -11,7 +11,7 @@ After sign-in the **Overview** shows, for the selected environment, one card per
 - **Every count carries its quality**, in the same place: *Exact* (the broker's own number), *Approximate* (a broker estimate, such as SQS attributes) or *Bounded scan (at least)*, shown as "at least 9". Hover, keyboard focus or a click shows the method and the time it was sampled; Escape closes it.
 - **When the figures were taken**, and a Refresh button. The server shares one answer per environment for 15 seconds, so many readers do not multiply broker calls; the page refreshes itself every 30 seconds. The Refresh button asks for new figures (`?refresh=true`), which the host honours when the shared answer is more than five seconds old, so a stream of refreshes still cannot multiply broker calls; the time shown is when the figures were taken.
 
-The oldest failure is not shown: finding it means reading messages, which the Overview does not do. The Failed messages entry in the navigation is a placeholder until US-012.
+The oldest failure is not shown: finding it means reading messages, which the Overview does not do.
 
 The environment switcher lists only the environments `/api/session` returns. An address for any other environment is "not available to you" and the app does not ask the API about it.
 
@@ -20,12 +20,22 @@ The environment switcher lists only the environments `/api/session` returns. An 
 **Contracts** shows the environment's Contract Registry, read through the registry's own HTTP API with the dashboard's credential (never the signed-in user's, and never the registry's storage).
 
 - **List:** every contract with its versions in numeric order (1.9 before 1.10), searchable by name or version and filterable by namespace (the part of the name before the first dot). The list carries no schemas.
-- **A version:** its schema and an example built from it (as text), schema type and version, content hash, what changed since the version before, and the registry's **compatibility result against that version** with every finding, in words (Compatible, Incompatible, Could not be decided), not colour alone. A link leads to the failed messages for the contract (the page behind it is US-012). The registry reports no publisher or publication date, so none is shown.
+- **A version:** its schema and an example built from it (as text), schema type and version, content hash, what changed since the version before, and the registry's **compatibility result against that version** with every finding, in words (Compatible, Incompatible, Could not be decided), not colour alone. A link leads to the failed messages for the contract. The registry reports no publisher or publication date, so none is shown.
 - **Publish a new version** (role `contract-publisher`, offered only to it; the host refuses everyone else with 403 and records the refusal). Name, version and a schema (pasted or loaded from a file). **Check with the registry** runs everything the registry would check with nothing stored: validity, immutability and the compatibility with the highest earlier version. Only then is **Confirm and publish** offered, and it sends the content hash of the check, so what is published is exactly what was checked; changing any field discards the check. An incompatible schema, a version number that exists with other content, or an invalid schema shows the reasons and offers no way to publish. The dashboard blocks on an **incompatible** result **even when the registry itself is set to `none`** (its default), because the operator should be told before they confirm; to publish a deliberately breaking change use the registry's own API. A contract identical to a published one is "already published": nothing to do. If the registry never answers a publish, the page says the outcome is **not known** and to check the catalog before trying again.
 - **Inert text:** schemas, examples and the registry's messages are rendered as text in `<pre>` and list items. Markup in them is characters on screen.
 - **A registry that cannot be reached** shows an error and none of what was shown before. A registry that answers 401 to the dashboard's own token shows "renew the credential", never a sign-out: the user's session is fine.
 
 An environment with no `Registry` section shows "no contract registry is configured" and offers nothing.
+
+## Failed messages (US-012)
+
+**Failed messages** looks at the environment's configured failure destinations (consumer parking queues, Azure transfer dead letters, SNS subscription-delivery DLQs) and shows them in one shape, with the failure stage and source in words (a stage that cannot be told is **Unknown**, never guessed) and **Not reported** for anything the broker did not give.
+
+- **Looking is a deliberate act.** The page does nothing until you press **Search** (and on first opening), because on SQS and RabbitMQ looking touches the messages. Before the first look at either in a session a notice says what it does (SQS receives and releases, raising the receive count and hiding the message briefly; RabbitMQ takes the message and puts it back) and asks you to continue. It is remembered in memory for the session, so a reload asks again. The page never looks again by itself, not even when the window gets focus.
+- **Filters:** provider, destination, failure stage, contract, application and an exact message id (searched only in this environment's destinations). They are kept in the address, so a link or a reload opens the same search; the link from a contract page opens it filtered by that contract. **Load more** continues the same look.
+- **A list that is not the whole story says so:** how many messages were examined, that the scan stopped at its limit (200 per destination, 500 in all), which destination could not be read and why (it does not hide the others), and which were not reached.
+- **One message** shows what failed, the diagnostics, the contract (linked to the catalog when that version is registered, with a plain sentence when it is not or there is no registry), the correlation ids, the replay history and where it is. A message that was replayed by someone else meanwhile is "no longer in the failure destination", not an error.
+- **The payload is hidden.** Only a `payload-reader` is offered **Reveal payload**; everyone else is told the role is needed. Revealing is its own request, recorded in the audit log with the person's name and the message id, for that one message; the sensitive values the environment configures (`RedactPaths`) are replaced on the server. The payload exists only in that view's state: it is not in the query cache, not in storage, and gone when you hide it or leave. It is shown as text: markup in a payload, a reason or diagnostics is characters on the screen.
 
 ## The API the app uses
 
@@ -38,6 +48,10 @@ An environment with no `Registry` section shows "no contract registry is configu
 | `GET …/contracts/{name}/changes` | Every version with its change summary and compatibility with the one before (`read`) |
 | `POST …/contracts/preview` | The registry's checks with nothing stored (`contract-publisher`) |
 | `POST …/contracts` | Publishes what was previewed; the body carries the previewed `expectedHash` (`contract-publisher`, audited) |
+| `GET /api/environments/{environment}/destinations` | The configured destinations and what looking at each does (no broker is asked) (`read`) |
+| `GET …/failed?provider=&destination=&application=&contract=&stage=&messageId=&token=` | A page of failed messages, no payloads (`read`); the first call looks, `token` continues it |
+| `GET …/failed/{provider}/{destination}?messageId=` | One message without its payload (`read`) |
+| `POST …/failed/{provider}/{destination}/reveal?messageId=` | One message's payload, redacted (`payload-reader`, audited) |
 | `POST /auth/logout` | Sign out, with the CSRF token in `X-CSRF-TOKEN` |
 | `GET /auth/login?returnUrl=…` | Sign-in (the app goes there whenever the API answers 401) |
 
@@ -77,5 +91,7 @@ On the exFAT drive, install with `npm install --no-bin-links` and run the tools 
 - Publishing needs the registry to accept the dashboard's token with the `contracts:publish` scope (and read for checks), for the namespaces concerned. The token is one configured secret per environment: it is not refreshed, so use a long-lived service token or renew it with the deployment.
 - The contract list reads every contract the registry holds (schemas included) to build the summary and is capped at 16 MiB; a registry whose list is larger than that shows an error rather than a partial list. Every search reads the registry again (the answer is not cached, so what is shown is never older than the request); the per-user rate limit and the search box's short pause are what keep that cheap.
 - The Overview needs the host's providers to answer counts; it reads no messages.
+- Reasons, descriptions and free-text diagnostics are shown as the consumer wrote them to every reader, redaction only covers the payload and JSON diagnostics (see `docs/dashboard-api.md`).
+- The failed-message list shows what one look found, up to the scan limit; it does not say how many messages a destination holds beyond that (the Overview has the counts). There is no selection for replay yet (US-013).
 - Contrast is checked by the palette choice and a check in a real browser; the automated axe run in jsdom cannot measure it.
 - There is no end-to-end browser test in CI yet: the host and the app are tested separately (the host serves the real files, the app runs against a scripted API), and the full path was exercised by hand in a browser.

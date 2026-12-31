@@ -157,7 +157,7 @@ public sealed class ContractEndpoints : IDashboardEndpointModule
 
     private static bool ValidName(string name) => name.Length <= 200 && PlainAscii(name) && ContractIdentity.TryParse(name + ":1.0", out _);
 
-    private static bool TryIdentity(string name, string version, out ContractIdentity? identity)
+    internal static bool TryIdentity(string name, string version, out ContractIdentity? identity)
     {
         identity = null;
         // The identity rules end their patterns with $ and use \d, which let a trailing newline and non-ASCII digits through; neither belongs in a path, an audit record or a registry body.

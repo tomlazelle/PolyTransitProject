@@ -71,8 +71,8 @@ public sealed record DashboardRegistryConfig(Uri BaseUrl, string? Token, TimeSpa
     }
 }
 
-/// <summary>A named environment, the roles that may see it (empty: every reader), its providers and, when contracts are managed there, its registry.</summary>
-public sealed record DashboardEnvironment(string Name, IReadOnlyList<string> VisibleToRoles, IReadOnlyList<DashboardProviderConfig> Providers, DashboardRegistryConfig? Registry = null);
+/// <summary>A named environment, the roles that may see it (empty: every reader), its providers, when contracts are managed there its registry, and the JSON paths whose values are redacted from revealed payloads (US-012).</summary>
+public sealed record DashboardEnvironment(string Name, IReadOnlyList<string> VisibleToRoles, IReadOnlyList<DashboardProviderConfig> Providers, DashboardRegistryConfig? Registry = null, IReadOnlyList<string>? RedactPaths = null);
 
 /// <summary>
 /// The dashboard's whole configuration, read once at startup. There are no defaults for anything that decides who may do what: a missing or malformed setting fails startup with a message that names the setting
@@ -256,7 +256,14 @@ public sealed class DashboardOptions
                         registry = new DashboardRegistryConfig(new Uri(uri.AbsoluteUri.EndsWith('/') ? uri.AbsoluteUri : uri.AbsoluteUri + "/"), token, timeout);
                 }
             }
-            if (name is not null) environments.Add(new DashboardEnvironment(name, visible, providers, registry));
+            var redact = new List<string>();
+            foreach (var r in env.GetSection("RedactPaths").GetChildren())
+            {
+                if (Failed.RedactionPath.TryParse(r.Value, out _, out var why)) redact.Add(r.Value!.Trim());
+                else errors.Add($"{path}:RedactPaths:{r.Key} {why}.");
+            }
+            if (redact.Count > 200) errors.Add($"{path}:RedactPaths lists more than 200 paths.");
+            if (name is not null) environments.Add(new DashboardEnvironment(name, visible, providers, registry, redact));
         }
         if (!root.GetSection("Environments").GetChildren().Any()) errors.Add("Dashboard:Environments is required: configure at least one environment.");
 

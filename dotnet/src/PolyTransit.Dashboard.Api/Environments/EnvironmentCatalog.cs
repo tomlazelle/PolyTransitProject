@@ -46,8 +46,11 @@ public sealed class FailedMessageProviderFactory : IFailedMessageProviderFactory
 }
 
 /// <summary>One environment as the API serves it.</summary>
-public sealed record EnvironmentEntry(string Name, IReadOnlyList<string> VisibleToRoles, IReadOnlyList<IFailedMessageProvider> Providers, DashboardRegistryConfig? Registry = null)
+public sealed record EnvironmentEntry(string Name, IReadOnlyList<string> VisibleToRoles, IReadOnlyList<IFailedMessageProvider> Providers, DashboardRegistryConfig? Registry = null, Failed.PayloadRedactor? Redaction = null)
 {
+    /// <summary>What is redacted from payloads revealed in this environment (nothing when no path is configured).</summary>
+    public Failed.PayloadRedactor Redactor => Redaction ?? Failed.PayloadRedactor.None;
+
     /// <summary>Visible to a user holding at least one reader role, and, when the environment lists roles, at least one of those.</summary>
     public bool IsVisibleTo(IReadOnlyCollection<string> roles) =>
         roles.Any(r => DashboardRoles.Readers.Contains(r)) && (VisibleToRoles.Count == 0 || VisibleToRoles.Any(roles.Contains));
@@ -83,9 +86,12 @@ public sealed class EnvironmentCatalog : IAsyncDisposable
                     throw new InvalidOperationException($"Dashboard:Environments:{env.Name}: provider {i} ({env.Providers[i].Type}) is not configured correctly: {ex.Message}", ex);
                 }
             }
-            _environments[env.Name] = new EnvironmentEntry(env.Name, env.VisibleToRoles, providers, env.Registry);
+            _environments[env.Name] = new EnvironmentEntry(env.Name, env.VisibleToRoles, providers, env.Registry, RedactorFor(env));
         }
     }
+
+    private static Failed.PayloadRedactor RedactorFor(DashboardEnvironment env) =>
+        new(env.RedactPaths is { Count: > 0 } paths ? [.. paths.Select(p => Failed.RedactionPath.TryParse(p, out var path, out _) ? path! : throw new InvalidOperationException("A redaction path is not valid."))] : []);
 
     public IEnumerable<EnvironmentEntry> VisibleTo(IReadOnlyCollection<string> roles) => _environments.Values.Where(e => e.IsVisibleTo(roles)).OrderBy(e => e.Name, StringComparer.Ordinal);
 

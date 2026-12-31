@@ -114,7 +114,7 @@ public sealed class CatalogApp : IAsyncDisposable
     public required RegistryTap Tap { get; init; }
     public HttpClient Client => App.Client;
 
-    public static async Task<CatalogApp> StartAsync(FakeIdp idp, string[] groups, bool registryJwt = false, string? token = null, Action<Dictionary<string, string?>>? tune = null, string? registryMode = null)
+    public static async Task<CatalogApp> StartAsync(FakeIdp idp, string[] groups, bool registryJwt = false, string? token = null, Action<Dictionary<string, string?>>? tune = null, string? registryMode = null, Action<IServiceCollection>? more = null)
     {
         idp.Groups = [.. groups];
         var registry = new RegistryHost(registryJwt, registryMode);
@@ -126,7 +126,11 @@ public sealed class CatalogApp : IAsyncDisposable
             settings["Dashboard:Environments:0:Registry:AllowInsecureHttp"] = "true";
             settings["Dashboard:Environments:0:Registry:Token"] = token ?? DashboardToken;
             tune?.Invoke(settings);
-        }, configureServices: services => services.AddHttpClient(RegistryGateway.ClientName).ConfigurePrimaryHttpMessageHandler(() => tap));
+        }, configureServices: services =>
+        {
+            services.AddHttpClient(RegistryGateway.ClientName).ConfigurePrimaryHttpMessageHandler(() => tap);
+            more?.Invoke(services);
+        });
         await app.SignInAsync();
         return new CatalogApp { App = app, Registry = registry, Tap = tap };
     }

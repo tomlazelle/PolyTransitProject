@@ -1,7 +1,7 @@
 import type { z } from 'zod';
 import {
-  catalogSchema, changesSchema, contractDetailSchema, overviewSchema, previewSchema, problemSchema, publishedSchema, sessionSchema,
-  type Catalog, type Changes, type ContractDetail, type Overview, type Preview, type Problem, type Published, type Session,
+  catalogSchema, changesSchema, contractDetailSchema, destinationsSchema, failedDetailSchema, failedListSchema, overviewSchema, previewSchema, problemSchema, publishedSchema, revealedSchema, sessionSchema,
+  type Catalog, type Changes, type ContractDetail, type Destinations, type FailedDetail, type FailedList, type Overview, type Preview, type Problem, type Published, type Revealed, type Session,
 } from './schemas';
 
 /** The session is gone or was never there (401). The UI returns to sign-in and shows no data. */
@@ -52,6 +52,17 @@ export interface CatalogSearch {
   namespace?: string;
 }
 
+/** What narrows the failed-message list. Each is optional; `token` continues a list the host already took (the other fields are then ignored). */
+export interface FailedSearch {
+  provider?: string;
+  destination?: string;
+  application?: string;
+  contract?: string;
+  stage?: string;
+  messageId?: string;
+  token?: string;
+}
+
 export interface ApiClient {
   getSession(): Promise<Session>;
   /** `refresh` asks the host for new figures; it may still answer with a shared one that is a few seconds old. */
@@ -60,6 +71,13 @@ export interface ApiClient {
   getContracts(environment: string, search?: CatalogSearch): Promise<Catalog>;
   getContract(environment: string, name: string, version: string): Promise<ContractDetail>;
   getChanges(environment: string, name: string): Promise<Changes>;
+  /** The configured destinations and what looking at each one does. No broker is asked. */
+  getDestinations(environment: string): Promise<Destinations>;
+  /** Looks at the failure destinations (this touches messages on SQS and RabbitMQ). A page carries no payloads. */
+  getFailed(environment: string, search?: FailedSearch): Promise<FailedList>;
+  getFailedMessage(environment: string, provider: string, destination: string, messageId: string): Promise<FailedDetail>;
+  /** One message's payload, with sensitive values replaced. The host records it; only a payload-reader may. */
+  revealPayload(environment: string, provider: string, destination: string, messageId: string, csrfToken: string): Promise<Revealed>;
   /** Everything the registry would check, with nothing stored. */
   previewContract(environment: string, candidate: ContractCandidate, csrfToken: string): Promise<Preview>;
   /** Publishes what was previewed: `expectedHash` is the hash the preview returned. */
@@ -75,6 +93,12 @@ export interface ApiClientOptions {
 const CSRF_HEADER = 'X-CSRF-TOKEN';
 
 const contractsPath = (environment: string): string => `/api/environments/${encodeURIComponent(environment)}/contracts`;
+
+const failedPath = (environment: string): string => `/api/environments/${encodeURIComponent(environment)}/failed`;
+
+/** The message id is in the query: an id may hold a slash, which a path segment cannot carry safely. */
+const messagePath = (environment: string, provider: string, destination: string, messageId: string, action = ''): string =>
+  `${failedPath(environment)}/${encodeURIComponent(provider)}/${encodeURIComponent(destination)}${action}?messageId=${encodeURIComponent(messageId)}`;
 
 const jsonPost = (body: unknown, csrfToken: string): RequestInit => ({
   method: 'POST',
@@ -149,6 +173,24 @@ export function createApiClient({ fetch: fetchImpl = (input, init) => fetch(inpu
     },
     async publishContract(environment, candidate, expectedHash, csrfToken) {
       return readJson(await send(contractsPath(environment), jsonPost({ ...candidate, expectedHash }, csrfToken)), publishedSchema);
+    },
+    async getDestinations(environment) {
+      return readJson(await send(`/api/environments/${encodeURIComponent(environment)}/destinations`), destinationsSchema);
+    },
+    async getFailed(environment, search = {}) {
+      const query = new URLSearchParams();
+      for (const key of ['provider', 'destination', 'application', 'contract', 'stage', 'messageId', 'token'] as const) {
+        const value = search[key];
+        if (value) query.set(key, value);
+      }
+      const suffix = query.size > 0 ? `?${query.toString()}` : '';
+      return readJson(await send(`${failedPath(environment)}${suffix}`), failedListSchema);
+    },
+    async getFailedMessage(environment, provider, destination, messageId) {
+      return readJson(await send(messagePath(environment, provider, destination, messageId)), failedDetailSchema);
+    },
+    async revealPayload(environment, provider, destination, messageId, csrfToken) {
+      return readJson(await send(messagePath(environment, provider, destination, messageId, '/reveal'), { method: 'POST', headers: { [CSRF_HEADER]: csrfToken } }), revealedSchema);
     },
     async signOut(csrfToken) {
       try {

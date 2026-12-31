@@ -22,6 +22,7 @@ builder.Services.AddSingleton<IFailedMessageProviderFactory, FailedMessageProvid
 builder.Services.AddSingleton<EnvironmentCatalog>();
 builder.Services.AddSingleton<OverviewService>();
 ContractEndpoints.AddServices(builder.Services);
+PolyTransit.Dashboard.Api.Failed.FailedMessageEndpoints.AddServices(builder.Services);
 DashboardAudit.AddServices(builder.Services);
 DashboardAuthentication.Add(builder.Services);
 RequestProtection.AddServices(builder.Services);
