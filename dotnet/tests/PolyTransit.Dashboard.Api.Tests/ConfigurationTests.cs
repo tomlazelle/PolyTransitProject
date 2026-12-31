@@ -16,6 +16,11 @@ public sealed class ConfigurationTests
         ["Dashboard:Auth:ClientSecret"] = Secret,
         ["Dashboard:Auth:RoleClaim"] = "groups",
         ["Dashboard:Auth:RoleMap:viewer:0"] = "ops-viewers",
+        ["Dashboard:Audit:ConnectionString"] = "Host=h;Database=a;Username=dashboard;Password=audit-db-password",
+        ["Dashboard:Audit:RetentionConnectionString"] = "Host=h;Database=a;Username=retention;Password=audit-retention-password",
+        ["Dashboard:Audit:RetentionDays"] = "365",
+        ["Dashboard:Audit:Keys:k1"] = Convert.ToBase64String(Enumerable.Range(1, 32).Select(i => (byte)i).ToArray()),
+        ["Dashboard:Audit:CurrentKeyId"] = "k1",
         ["Dashboard:Environments:0:Name"] = "prod",
         ["Dashboard:Environments:0:Providers:0:Type"] = "rabbitmq",
         ["Dashboard:Environments:0:Providers:0:AmqpUri"] = "amqp://u:amqp-password@host/",
@@ -45,6 +50,11 @@ public sealed class ConfigurationTests
     [InlineData("Dashboard:Auth:ClientSecret", "Dashboard:Auth:ClientSecret is required")]
     [InlineData("Dashboard:Auth:RoleClaim", "Dashboard:Auth:RoleClaim is required")]
     [InlineData("Dashboard:Auth:RoleMap:viewer:0", "Dashboard:Auth:RoleMap is required")]
+    [InlineData("Dashboard:Audit:ConnectionString", "Dashboard:Audit:ConnectionString is required")]
+    [InlineData("Dashboard:Audit:RetentionConnectionString", "Dashboard:Audit:RetentionConnectionString is required")]
+    [InlineData("Dashboard:Audit:RetentionDays", "Dashboard:Audit:RetentionDays is required")]
+    [InlineData("Dashboard:Audit:CurrentKeyId", "Dashboard:Audit:CurrentKeyId is required")]
+    [InlineData("Dashboard:Audit:Keys:k1", "Dashboard:Audit:Keys is required")]
     [InlineData("Dashboard:Environments:0:Name", "Dashboard:Environments")]
     [InlineData("Dashboard:Environments:0:Providers:0:Type", "Providers:0:Type is required")]
     [InlineData("Dashboard:Environments:0:Providers:0:AmqpUri", "Providers:0:AmqpUri is required")]
@@ -93,9 +103,46 @@ public sealed class ConfigurationTests
         settings["Dashboard:Auth:Authority"] = "http://secret-host.internal";   // invalid: not https
         settings["Dashboard:Auth:SessionLifetime"] = "not-a-time-secret";
         settings["Dashboard:Environments:0:Providers:0:Type"] = "kafka-secret-type";
+        settings["Dashboard:Audit:ConnectionString"] = "audit-db-password";
+        settings["Dashboard:Audit:RetentionConnectionString"] = "audit-db-password";   // invalid: the same login
+        settings["Dashboard:Audit:Keys:k1"] = "not-base64-key-material";
+        settings["Dashboard:Audit:RetentionDays"] = "never-days";
         var message = Assert.Throws<InvalidOperationException>(() => Parse(settings)).Message;
-        foreach (var value in new[] { Secret, "amqp-password", "secret-host", "not-a-time-secret", "kafka-secret-type" })
+        foreach (var value in new[] { Secret, "amqp-password", "secret-host", "not-a-time-secret", "kafka-secret-type", "audit-db-password", "not-base64-key-material", "never-days" })
             Assert.DoesNotContain(value, message);
+    }
+
+    [Fact]
+    public void The_audit_store_is_configured_with_two_logins_a_retention_period_and_a_current_key()
+    {
+        var o = Parse(Valid());
+        Assert.Equal(365, o.Audit.RetentionDays);
+        Assert.Equal(TimeSpan.FromHours(1), o.Audit.RetentionRunInterval);
+        Assert.Equal("k1", o.Audit.CurrentKeyId);
+        Assert.Equal(32, o.Audit.Keys["k1"].Length);
+
+        // There is no default retention: it is the organisation's choice, so the host does not start without it.
+        var settings = Valid();
+        settings["Dashboard:Audit:RetentionDays"] = "0";
+        Assert.Contains("RetentionDays must be between 1 and 36500", Assert.Throws<InvalidOperationException>(() => Parse(settings)).Message);
+        settings["Dashboard:Audit:RetentionDays"] = "36501";
+        Assert.Contains("RetentionDays must be between", Assert.Throws<InvalidOperationException>(() => Parse(settings)).Message);
+
+        settings = Valid();
+        settings["Dashboard:Audit:RetentionConnectionString"] = settings["Dashboard:Audit:ConnectionString"];
+        Assert.Contains("must be a different login", Assert.Throws<InvalidOperationException>(() => Parse(settings)).Message);
+
+        settings = Valid();
+        settings["Dashboard:Audit:Keys:k1"] = Convert.ToBase64String(new byte[16]);
+        Assert.Contains("Keys:k1 must be 32 bytes", Assert.Throws<InvalidOperationException>(() => Parse(settings)).Message);
+
+        settings = Valid();
+        settings["Dashboard:Audit:CurrentKeyId"] = "k2";
+        Assert.Contains("CurrentKeyId must name one of", Assert.Throws<InvalidOperationException>(() => Parse(settings)).Message);
+
+        settings = Valid();   // an older key stays so old records remain readable
+        settings["Dashboard:Audit:Keys:k0"] = Convert.ToBase64String(Enumerable.Repeat((byte)9, 32).ToArray());
+        Assert.Equal(2, Parse(settings).Audit.Keys.Count);
     }
 
     [Fact]

@@ -10,6 +10,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\PolyTransit.Dashboard.Providers\PolyTransit.Dashboard.Providers.csproj" />
+    <ProjectReference Include="..\PolyTransit.Dashboard.Audit\PolyTransit.Dashboard.Audit.csproj" />
   </ItemGroup>
 
   <ItemGroup>

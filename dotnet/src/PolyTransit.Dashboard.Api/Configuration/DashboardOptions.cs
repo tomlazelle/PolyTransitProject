@@ -27,6 +27,18 @@ public sealed record DashboardAuthOptions(
 
 public sealed record DashboardLimits(long MaxBodyBytes, int RequestsPerMinute);
 
+/// <summary>
+/// The audit store (US-009): the dashboard's database login, the separate login of the retention job, how long records are kept and the keys that protect stored repair diffs.
+/// Keys are 32 random bytes, base64 encoded; several may be listed so old records stay readable after <see cref="CurrentKeyId"/> changes.
+/// </summary>
+public sealed record DashboardAuditOptions(
+    string ConnectionString,
+    string RetentionConnectionString,
+    int RetentionDays,
+    TimeSpan RetentionRunInterval,
+    IReadOnlyDictionary<string, byte[]> Keys,
+    string CurrentKeyId);
+
 public sealed record DashboardProviderConfig(
     string Type,
     bool AllowReplay,
@@ -58,6 +70,7 @@ public sealed class DashboardOptions
 
     public required DashboardAuthOptions Auth { get; init; }
     public required DashboardLimits Limits { get; init; }
+    public required DashboardAuditOptions Audit { get; init; }
     public required IReadOnlyList<DashboardEnvironment> Environments { get; init; }
 
     /// <summary>Honour <c>X-Forwarded-For</c> and <c>X-Forwarded-Proto</c>, but only from <see cref="TrustedProxies"/>. Off by default.</summary>
@@ -140,6 +153,27 @@ public sealed class DashboardOptions
         if (limits["RequestsPerMinute"] is { Length: > 0 } rawRate && (!int.TryParse(rawRate, out perMinute) || perMinute is < 1 or > 100_000))
             errors.Add("Dashboard:Limits:RequestsPerMinute must be between 1 and 100000.");
 
+        // ---- audit store ----
+        var audit = root.GetSection("Audit");
+        var auditConnection = Required(audit, "ConnectionString", "Dashboard:Audit");
+        var retentionConnection = Required(audit, "RetentionConnectionString", "Dashboard:Audit");
+        if (auditConnection is not null && auditConnection == retentionConnection)
+            errors.Add("Dashboard:Audit:RetentionConnectionString must be a different login from Dashboard:Audit:ConnectionString (only the retention login may delete records).");
+        var retentionDays = 0;
+        if (Required(audit, "RetentionDays", "Dashboard:Audit") is { } rawDays && (!int.TryParse(rawDays, out retentionDays) || retentionDays is < 1 or > 36500))
+            errors.Add("Dashboard:Audit:RetentionDays must be between 1 and 36500.");
+        var retentionInterval = Span(audit, "RetentionRunInterval", "Dashboard:Audit", TimeSpan.FromHours(1), TimeSpan.FromSeconds(1), TimeSpan.FromDays(7));
+        var keys = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+        foreach (var k in audit.GetSection("Keys").GetChildren())
+        {
+            var buffer = new byte[64];
+            if (k.Value is { Length: > 0 } b64 && Convert.TryFromBase64String(b64, buffer, out var written) && written == PolyTransit.Dashboard.Audit.AuditCipher.KeyBytes) keys[k.Key] = buffer[..written];
+            else errors.Add($"Dashboard:Audit:Keys:{k.Key} must be 32 bytes, base64 encoded.");
+        }
+        var currentKey = Required(audit, "CurrentKeyId", "Dashboard:Audit");
+        if (currentKey is not null && !audit.GetSection("Keys").GetChildren().Any(k => k.Key == currentKey)) errors.Add("Dashboard:Audit:CurrentKeyId must name one of Dashboard:Audit:Keys.");
+        if (!audit.GetSection("Keys").GetChildren().Any()) errors.Add("Dashboard:Audit:Keys is required: at least one encryption key.");
+
         // ---- environments ----
         var environments = new List<DashboardEnvironment>();
         var names = new HashSet<string>(StringComparer.Ordinal);
@@ -206,6 +240,7 @@ public sealed class DashboardOptions
         {
             Auth = new DashboardAuthOptions(authority!, clientId!, clientSecret!, requireHttps, roleClaim!, roleMap, scopes, session, refresh),
             Limits = new DashboardLimits(maxBody, perMinute),
+            Audit = new DashboardAuditOptions(auditConnection!, retentionConnection!, retentionDays, retentionInterval, keys, currentKey!),
             Environments = environments,
             TrustForwardedHeaders = trustForwarded,
             TrustedProxies = proxies,
