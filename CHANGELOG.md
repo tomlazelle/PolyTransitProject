@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Added
+- `PolyTransit.Dashboard.Api` (not a published package; US-008, issue #482): the host behind the operations dashboard. OpenID Connect sign-in (authorization code with PKCE) with a server-side session so the browser holds one opaque `HttpOnly`, `Secure`, `SameSite=Strict` cookie and no token; roles mapped from an identity-provider claim and re-checked every five minutes (a session whose roles cannot be confirmed ends; the eight-hour session lifetime is absolute and a refresh does not extend it); deny-by-default authorization; environments and destinations only from configuration (an unknown or invisible one is an empty 404); CSRF tokens, body-size and per-user rate limits, a strict Content-Security-Policy and no CORS; forwarded headers are trusted only from the configured `TrustedProxies`. Start-up fails with the name of the offending setting, never its value. See `docs/dashboard-api.md`.
 - `PolyTransit.Dashboard.Providers` (not a published package; US-007, issue #481): the provider-neutral failed-message facade the operations dashboard will use, over the existing RabbitMQ, Azure Service Bus and AWS SNS/SQS admins. One record, count quality (`exact`, `approximate`, `bounded scan`), per-provider capabilities (transfer dead letters and SNS subscription-delivery DLQs as separate sources, repair declared and unsupported, no purge) and one outcome per message for a replay. It adds no replay logic. `docs/failed-messages-design.md` is marked as a partly superseded historical design.
 
 ### Changed

@@ -1,0 +1,214 @@
+using System.Text.RegularExpressions;
+using PolyTransit.Dashboard.Providers;
+
+namespace PolyTransit.Dashboard.Api.Configuration;
+
+public sealed record DashboardAuthOptions(
+    string Authority,
+    string ClientId,
+    string ClientSecret,
+    bool RequireHttpsMetadata,
+    string RoleClaim,
+    IReadOnlyDictionary<string, IReadOnlyList<string>> RoleMap,
+    IReadOnlyList<string> Scopes,
+    TimeSpan SessionLifetime,
+    TimeSpan RoleRefreshInterval)
+{
+    /// <summary>The application roles an identity-provider claim value grants (the inverse of <see cref="RoleMap"/>).</summary>
+    public IReadOnlyList<string> RolesFor(IEnumerable<string> claimValues)
+    {
+        var granted = new SortedSet<string>(StringComparer.Ordinal);
+        var values = new HashSet<string>(claimValues, StringComparer.Ordinal);
+        foreach (var (role, idpValues) in RoleMap)
+            if (idpValues.Any(values.Contains)) granted.Add(role);
+        return [.. granted];
+    }
+}
+
+public sealed record DashboardLimits(long MaxBodyBytes, int RequestsPerMinute);
+
+public sealed record DashboardProviderConfig(
+    string Type,
+    bool AllowReplay,
+    IReadOnlyList<FailedMessageDestination> Destinations,
+    string? AmqpUri = null,
+    string? ConnectionString = null,
+    string? FullyQualifiedNamespace = null,
+    bool UseManagementApi = true,
+    string? Region = null,
+    string? ServiceUrl = null,
+    string NamePrefix = "pt-",
+    bool SubscriptionDeadLetterQueue = false)
+{
+    public const string RabbitMq = "rabbitmq";
+    public const string AzureServiceBus = "azureservicebus";
+    public const string AwsSnsSqs = "awssnssqs";
+}
+
+/// <summary>A named environment, the roles that may see it (empty: every reader) and its providers.</summary>
+public sealed record DashboardEnvironment(string Name, IReadOnlyList<string> VisibleToRoles, IReadOnlyList<DashboardProviderConfig> Providers);
+
+/// <summary>
+/// The dashboard's whole configuration, read once at startup. There are no defaults for anything that decides who may do what: a missing or malformed setting fails startup with a message that names the setting
+/// (never its value). Secrets (the client secret, connection strings) come from mounted secrets or environment variables, never from files in the repository.
+/// </summary>
+public sealed class DashboardOptions
+{
+    private static readonly Regex EnvironmentName = new("^[a-z0-9][a-z0-9-]{0,62}$", RegexOptions.Compiled);
+
+    public required DashboardAuthOptions Auth { get; init; }
+    public required DashboardLimits Limits { get; init; }
+    public required IReadOnlyList<DashboardEnvironment> Environments { get; init; }
+
+    /// <summary>Honour <c>X-Forwarded-For</c> and <c>X-Forwarded-Proto</c>, but only from <see cref="TrustedProxies"/>. Off by default.</summary>
+    public bool TrustForwardedHeaders { get; init; }
+
+    /// <summary>The proxies whose forwarded headers are honoured (required when <see cref="TrustForwardedHeaders"/> is on). Anyone else's are ignored.</summary>
+    public IReadOnlyList<System.Net.IPAddress> TrustedProxies { get; init; } = [];
+
+    public static DashboardOptions From(IConfiguration configuration)
+    {
+        var errors = new List<string>();
+        var root = configuration.GetSection("Dashboard");
+
+        string? Required(IConfigurationSection s, string key, string path)
+        {
+            var v = s[key];
+            if (string.IsNullOrWhiteSpace(v)) { errors.Add($"{path}:{key} is required."); return null; }
+            return v;
+        }
+
+        TimeSpan Span(IConfigurationSection s, string key, string path, TimeSpan fallback, TimeSpan min, TimeSpan max)
+        {
+            if (s[key] is not { Length: > 0 } raw) return fallback;
+            if (!TimeSpan.TryParse(raw, System.Globalization.CultureInfo.InvariantCulture, out var t) || t < min || t > max)
+            {
+                errors.Add($"{path}:{key} must be a time span between {min} and {max}.");
+                return fallback;
+            }
+            return t;
+        }
+
+        bool Flag(IConfigurationSection s, string key, string path, bool fallback)
+        {
+            if (s[key] is not { Length: > 0 } raw) return fallback;
+            if (!bool.TryParse(raw, out var b)) { errors.Add($"{path}:{key} must be true or false."); return fallback; }
+            return b;
+        }
+
+        // ---- authentication ----
+        var auth = root.GetSection("Auth");
+        var authority = Required(auth, "Authority", "Dashboard:Auth");
+        var clientId = Required(auth, "ClientId", "Dashboard:Auth");
+        var clientSecret = Required(auth, "ClientSecret", "Dashboard:Auth");
+        var roleClaim = Required(auth, "RoleClaim", "Dashboard:Auth");
+        var requireHttps = Flag(auth, "RequireHttpsMetadata", "Dashboard:Auth", true);
+        if (authority is not null)
+        {
+            if (!Uri.TryCreate(authority, UriKind.Absolute, out var uri) || (uri.Scheme != Uri.UriSchemeHttps && uri.Scheme != Uri.UriSchemeHttp))
+                errors.Add("Dashboard:Auth:Authority must be an absolute http(s) URL.");
+            else if (uri.Scheme == Uri.UriSchemeHttp && requireHttps)
+                errors.Add("Dashboard:Auth:Authority must use https (set Dashboard:Auth:RequireHttpsMetadata=false for local development only).");
+        }
+
+        var roleMap = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
+        foreach (var entry in auth.GetSection("RoleMap").GetChildren())
+        {
+            if (!DashboardRoles.All.Contains(entry.Key, StringComparer.Ordinal))
+            {
+                errors.Add($"Dashboard:Auth:RoleMap:{entry.Key} is not a dashboard role (one of {string.Join(", ", DashboardRoles.All)}).");
+                continue;
+            }
+            var values = entry.Value is { Length: > 0 } single ? [single] : entry.GetChildren().Select(c => c.Value).Where(v => !string.IsNullOrWhiteSpace(v)).Select(v => v!).ToList();
+            if (values.Count == 0) errors.Add($"Dashboard:Auth:RoleMap:{entry.Key} needs at least one identity-provider value.");
+            else roleMap[entry.Key] = values;
+        }
+        if (roleMap.Count == 0) errors.Add("Dashboard:Auth:RoleMap is required: map identity-provider claim values to dashboard roles.");
+
+        var scopes = auth.GetSection("Scopes").GetChildren().Select(c => c.Value).Where(v => !string.IsNullOrWhiteSpace(v)).Select(v => v!).ToList();
+        if (scopes.Count == 0) scopes = ["openid", "profile"];
+        if (!scopes.Contains("openid")) errors.Add("Dashboard:Auth:Scopes must include openid.");
+        var session = Span(auth, "SessionLifetime", "Dashboard:Auth", TimeSpan.FromHours(8), TimeSpan.FromMinutes(5), TimeSpan.FromHours(24));
+        var refresh = Span(auth, "RoleRefreshInterval", "Dashboard:Auth", TimeSpan.FromMinutes(5), TimeSpan.FromSeconds(1), TimeSpan.FromHours(1));
+
+        // ---- limits ----
+        var limits = root.GetSection("Limits");
+        long maxBody = 64 * 1024;
+        if (limits["MaxBodyBytes"] is { Length: > 0 } rawBody && (!long.TryParse(rawBody, out maxBody) || maxBody is < 1 or > 10 * 1024 * 1024))
+            errors.Add("Dashboard:Limits:MaxBodyBytes must be between 1 and 10485760.");
+        var perMinute = 120;
+        if (limits["RequestsPerMinute"] is { Length: > 0 } rawRate && (!int.TryParse(rawRate, out perMinute) || perMinute is < 1 or > 100_000))
+            errors.Add("Dashboard:Limits:RequestsPerMinute must be between 1 and 100000.");
+
+        // ---- environments ----
+        var environments = new List<DashboardEnvironment>();
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var env in root.GetSection("Environments").GetChildren())
+        {
+            var path = $"Dashboard:Environments:{env.Key}";
+            var name = Required(env, "Name", path);
+            if (name is not null && !EnvironmentName.IsMatch(name)) { errors.Add($"{path}:Name must be lower-case letters, digits and hyphens (at most 63 characters)."); name = null; }
+            if (name is not null && !names.Add(name)) errors.Add($"{path}:Name is used by another environment.");
+            var visible = env.GetSection("Roles").GetChildren().Select(c => c.Value).Where(v => !string.IsNullOrWhiteSpace(v)).Select(v => v!).ToList();
+            foreach (var r in visible.Where(r => !DashboardRoles.All.Contains(r, StringComparer.Ordinal))) errors.Add($"{path}:Roles lists an unknown dashboard role.");
+            if (visible.Count > 0 && !visible.Any(r => DashboardRoles.Readers.Contains(r, StringComparer.Ordinal))) errors.Add($"{path}:Roles lists no role that may read failed messages, so nobody could see this environment.");
+            var providers = new List<DashboardProviderConfig>();
+            foreach (var p in env.GetSection("Providers").GetChildren())
+            {
+                var ppath = $"{path}:Providers:{p.Key}";
+                var type = Required(p, "Type", ppath)?.ToLowerInvariant();
+                if (type is not (DashboardProviderConfig.RabbitMq or DashboardProviderConfig.AzureServiceBus or DashboardProviderConfig.AwsSnsSqs))
+                {
+                    if (type is not null) errors.Add($"{ppath}:Type must be one of rabbitmq, azureservicebus, awssnssqs.");
+                    continue;
+                }
+                var destinations = new List<FailedMessageDestination>();
+                foreach (var d in p.GetSection("Destinations").GetChildren())
+                {
+                    var dpath = $"{ppath}:Destinations:{d.Key}";
+                    var id = Required(d, "Id", dpath);
+                    if (!Enum.TryParse<MessageKind>(d["Kind"], ignoreCase: true, out var kind) || !Enum.IsDefined(kind)) { errors.Add($"{dpath}:Kind must be event or command."); continue; }
+                    var source = FailureSource.ConsumerParking;
+                    if (d["Source"] is { Length: > 0 } rawSource && (!Enum.TryParse(rawSource, ignoreCase: true, out source) || !Enum.IsDefined(source))) { errors.Add($"{dpath}:Source must be consumerParking, transferDeadLetter or subscriptionDeliveryDeadLetter."); continue; }
+                    if (id is not null) destinations.Add(new FailedMessageDestination(id, kind, source, d["Contract"], d["Application"], d["Queue"]));
+                }
+                if (destinations.Count == 0) errors.Add($"{ppath}:Destinations needs at least one destination.");
+                if (type == DashboardProviderConfig.RabbitMq) Required(p, "AmqpUri", ppath);
+                var config = new DashboardProviderConfig(
+                    type, Flag(p, "AllowReplay", ppath, false), destinations,
+                    AmqpUri: p["AmqpUri"], ConnectionString: p["ConnectionString"], FullyQualifiedNamespace: p["FullyQualifiedNamespace"],
+                    UseManagementApi: Flag(p, "UseManagementApi", ppath, true), Region: p["Region"], ServiceUrl: p["ServiceUrl"],
+                    NamePrefix: p["NamePrefix"] ?? "pt-", SubscriptionDeadLetterQueue: Flag(p, "SubscriptionDeadLetterQueue", ppath, false));
+                if (type == DashboardProviderConfig.AzureServiceBus && string.IsNullOrWhiteSpace(config.ConnectionString) == string.IsNullOrWhiteSpace(config.FullyQualifiedNamespace))
+                    errors.Add($"{ppath}: set exactly one of ConnectionString or FullyQualifiedNamespace.");
+                if (type == DashboardProviderConfig.AwsSnsSqs && string.IsNullOrWhiteSpace(config.Region) && string.IsNullOrWhiteSpace(config.ServiceUrl))
+                    errors.Add($"{ppath}:Region is required.");
+                providers.Add(config);
+            }
+            if (providers.Count == 0) errors.Add($"{path}:Providers needs at least one provider.");
+            if (name is not null) environments.Add(new DashboardEnvironment(name, visible, providers));
+        }
+        if (!root.GetSection("Environments").GetChildren().Any()) errors.Add("Dashboard:Environments is required: configure at least one environment.");
+
+        var trustForwarded = Flag(root, "TrustForwardedHeaders", "Dashboard", false);
+        var proxies = new List<System.Net.IPAddress>();
+        foreach (var c in root.GetSection("TrustedProxies").GetChildren())
+        {
+            if (System.Net.IPAddress.TryParse(c.Value, out var ip)) proxies.Add(ip);
+            else errors.Add($"Dashboard:TrustedProxies:{c.Key} must be an IP address.");
+        }
+        if (trustForwarded && proxies.Count == 0) errors.Add("Dashboard:TrustedProxies is required when Dashboard:TrustForwardedHeaders is true: name the proxy addresses.");
+
+        if (errors.Count > 0)
+            throw new InvalidOperationException("The dashboard is not configured correctly (values are never shown): " + string.Join(" ", errors));
+
+        return new DashboardOptions
+        {
+            Auth = new DashboardAuthOptions(authority!, clientId!, clientSecret!, requireHttps, roleClaim!, roleMap, scopes, session, refresh),
+            Limits = new DashboardLimits(maxBody, perMinute),
+            Environments = environments,
+            TrustForwardedHeaders = trustForwarded,
+            TrustedProxies = proxies,
+        };
+    }
+}

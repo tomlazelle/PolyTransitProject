@@ -1,0 +1,93 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Text.Json;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace PolyTransit.Dashboard.Api.Tests;
+
+/// <summary>The dashboard host under test, wired to a <see cref="FakeIdp"/>. Cookies are kept by the client, so a signed-in client stays signed in.</summary>
+public sealed class DashApp : IAsyncDisposable
+{
+    public static readonly Uri Base = new("https://localhost");
+
+    private readonly WebApplicationFactory<Program> _factory;
+
+    public HttpClient Client { get; }
+    public FakeIdp Idp { get; }
+    public IServiceProvider Services => _factory.Services;
+
+    private DashApp(FakeIdp idp, Dictionary<string, string?> settings, TimeProvider? clock)
+    {
+        Idp = idp;
+        _factory = new WebApplicationFactory<Program>().WithWebHostBuilder(b =>
+        {
+            foreach (var (k, v) in settings) if (v is not null) b.UseSetting(k, v);
+            if (clock is not null) b.ConfigureTestServices(services => services.AddSingleton(clock));
+        });
+        Client = _factory.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false, BaseAddress = Base, HandleCookies = true });
+    }
+
+    public static Dictionary<string, string?> Settings(FakeIdp idp, string? refresh = null, string? requestsPerMinute = null) => new()
+    {
+        ["Dashboard:Auth:Authority"] = idp.Authority,
+        ["Dashboard:Auth:RequireHttpsMetadata"] = "false",
+        ["Dashboard:Auth:ClientId"] = FakeIdp.ClientId,
+        ["Dashboard:Auth:ClientSecret"] = FakeIdp.ClientSecret,
+        ["Dashboard:Auth:RoleClaim"] = "groups",
+        ["Dashboard:Auth:RoleMap:viewer:0"] = "ops-viewers",
+        ["Dashboard:Auth:RoleMap:payload-reader:0"] = "ops-payload",
+        ["Dashboard:Auth:RoleMap:replayer:0"] = "ops-replayers",
+        ["Dashboard:Auth:RoleMap:contract-publisher:0"] = "ops-publishers",
+        ["Dashboard:Auth:RoleMap:audit-reader:0"] = "ops-audit",
+        ["Dashboard:Auth:RoleRefreshInterval"] = refresh,
+        ["Dashboard:Limits:RequestsPerMinute"] = requestsPerMinute,
+        ["Dashboard:Environments:0:Name"] = "prod",
+        ["Dashboard:Environments:0:Providers:0:Type"] = "rabbitmq",
+        ["Dashboard:Environments:0:Providers:0:AmqpUri"] = "amqp://user:amqp-secret-value@localhost:5672/",
+        ["Dashboard:Environments:0:Providers:0:Destinations:0:Id"] = "orders-error",
+        ["Dashboard:Environments:0:Providers:0:Destinations:0:Kind"] = "event",
+        ["Dashboard:Environments:0:Providers:0:Destinations:0:Queue"] = "billing.OrderPlaced._error",
+        ["Dashboard:Environments:1:Name"] = "staging",
+        ["Dashboard:Environments:1:Roles:0"] = "replayer",
+        ["Dashboard:Environments:1:Providers:0:Type"] = "rabbitmq",
+        ["Dashboard:Environments:1:Providers:0:AmqpUri"] = "amqp://user:amqp-secret-value@localhost:5672/",
+        ["Dashboard:Environments:1:Providers:0:AllowReplay"] = "true",
+        ["Dashboard:Environments:1:Providers:0:Destinations:0:Id"] = "orders-invalid",
+        ["Dashboard:Environments:1:Providers:0:Destinations:0:Kind"] = "event",
+        ["Dashboard:Environments:1:Providers:0:Destinations:0:Queue"] = "billing.OrderPlaced._invalid",
+    };
+
+    public static DashApp Create(FakeIdp idp, Action<Dictionary<string, string?>>? tune = null, TimeProvider? clock = null)
+    {
+        var settings = Settings(idp);
+        tune?.Invoke(settings);
+        return new DashApp(idp, settings, clock);
+    }
+
+    /// <summary>Runs the whole authorization-code flow with PKCE against the fake provider and returns the dashboard's reply to the callback.</summary>
+    public async Task<HttpResponseMessage> SignInAsync(string returnUrl = "/")
+    {
+        var login = await Client.GetAsync("/auth/login?returnUrl=" + Uri.EscapeDataString(returnUrl));
+        Assert.Equal(HttpStatusCode.Redirect, login.StatusCode);
+        using var idpClient = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false });
+        var authorize = await idpClient.GetAsync(login.Headers.Location!);
+        Assert.Equal(HttpStatusCode.Redirect, authorize.StatusCode);
+        var callback = authorize.Headers.Location!;
+        return await Client.GetAsync(callback.PathAndQuery);
+    }
+
+    public async Task<JsonElement> SessionAsync()
+    {
+        var response = await Client.GetAsync("/api/session");
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        return (await response.Content.ReadFromJsonAsync<JsonElement>());
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        Client.Dispose();
+        await _factory.DisposeAsync();
+    }
+}
