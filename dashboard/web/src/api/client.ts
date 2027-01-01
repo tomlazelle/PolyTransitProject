@@ -1,7 +1,7 @@
 import type { z } from 'zod';
 import {
-  catalogSchema, changesSchema, contractDetailSchema, destinationsSchema, failedDetailSchema, failedListSchema, overviewSchema, previewSchema, problemSchema, publishedSchema, replayPreviewSchema, replayRunSchema, replayStartedSchema, revealedSchema, sessionSchema,
-  type Catalog, type Changes, type ContractDetail, type Destinations, type FailedDetail, type FailedList, type Overview, type Preview, type Problem, type Published, type ReplayPreview, type ReplayRun, type Revealed, type Session,
+  catalogSchema, changesSchema, contractDetailSchema, destinationsSchema, failedDetailSchema, failedListSchema, overviewSchema, previewSchema, problemSchema, publishedSchema, replayPreviewSchema, repairCheckSchema, repairResultSchema, replayRunSchema, replayStartedSchema, revealedSchema, sessionSchema,
+  type Catalog, type Changes, type ContractDetail, type Destinations, type FailedDetail, type FailedList, type Overview, type Preview, type Problem, type Published, type RepairCheck, type RepairResult, type ReplayPreview, type ReplayRun, type Revealed, type Session,
 } from './schemas';
 
 /** The session is gone or was never there (401). The UI returns to sign-in and shows no data. */
@@ -78,6 +78,10 @@ export interface ApiClient {
   getFailedMessage(environment: string, provider: string, destination: string, messageId: string): Promise<FailedDetail>;
   /** One message's payload, with sensitive values replaced. The host records it; only a payload-reader may. */
   revealPayload(environment: string, provider: string, destination: string, messageId: string, csrfToken: string): Promise<Revealed>;
+  /** Checks an edited payload against a contract version and says what changed and where it would go. Nothing is sent. The host records it like a reveal; needs repairer and payload-reader. */
+  checkRepair(environment: string, provider: string, destination: string, request: RepairRequest, csrfToken: string): Promise<RepairCheck>;
+  /** Sends the repaired payload as a new message. `idempotencyKey` makes a repeated submission send once. */
+  sendRepair(environment: string, provider: string, destination: string, request: RepairRequest, csrfToken: string): Promise<RepairResult>;
   /** What a replay of these messages would do, with nothing sent or settled. The host records it; only a replayer may. */
   previewReplay(environment: string, provider: string, destination: string, messageIds: string[], csrfToken: string): Promise<ReplayPreview>;
   /** Starts a replay in the background and returns its id; `acknowledgeValidation` says the operator read the warning about validation failures. */
@@ -89,6 +93,14 @@ export interface ApiClient {
   previewContract(environment: string, candidate: ContractCandidate, csrfToken: string): Promise<Preview>;
   /** Publishes what was previewed: `expectedHash` is the hash the preview returned. */
   publishContract(environment: string, candidate: ContractCandidate, expectedHash: string, csrfToken: string): Promise<Published>;
+}
+
+/** What is submitted for a repair: the message, the contract version to check against (no default), the edited payload as the JSON text the operator wrote (sent as it is: a number is never re-written by the browser) and, to send, a key that makes a repeat send once. */
+export interface RepairRequest {
+  originalMessageId: string;
+  contractVersion: string;
+  payload: string;
+  idempotencyKey?: string;
 }
 
 export interface ApiClientOptions {
@@ -110,7 +122,25 @@ const messagePath = (environment: string, provider: string, destination: string,
 const replayPath = (environment: string, provider: string, destination: string): string =>
   `${failedPath(environment)}/${encodeURIComponent(provider)}/${encodeURIComponent(destination)}/replay`;
 
+const repairPath = (environment: string, provider: string, destination: string): string =>
+  `${failedPath(environment)}/${encodeURIComponent(provider)}/${encodeURIComponent(destination)}/repair`;
+
 const runPath = (environment: string, runId: string): string => `/api/environments/${encodeURIComponent(environment)}/replay-runs/${encodeURIComponent(runId)}`;
+
+/**
+ * The edited payload goes into the request as the text it was written as. Parsing it and writing it again would change numbers (a large integer loses digits, `10.10` becomes `10.1`) in a message the operator
+ * never touched there. The text must be valid JSON: anything else is refused here, so it cannot add members to the request.
+ */
+const repairPost = (request: RepairRequest, csrfToken: string): RequestInit => {
+  JSON.parse(request.payload);
+  const { payload, ...rest } = request;
+  const head = JSON.stringify(rest);
+  return {
+    method: 'POST',
+    headers: { [CSRF_HEADER]: csrfToken, 'Content-Type': 'application/json' },
+    body: `${head.slice(0, -1)},"payload":${payload}}`,
+  };
+};
 
 const jsonPost = (body: unknown, csrfToken: string): RequestInit => ({
   method: 'POST',
@@ -203,6 +233,12 @@ export function createApiClient({ fetch: fetchImpl = (input, init) => fetch(inpu
     },
     async revealPayload(environment, provider, destination, messageId, csrfToken) {
       return readJson(await send(messagePath(environment, provider, destination, messageId, '/reveal'), { method: 'POST', headers: { [CSRF_HEADER]: csrfToken } }), revealedSchema);
+    },
+    async checkRepair(environment, provider, destination, request, csrfToken) {
+      return readJson(await send(`${repairPath(environment, provider, destination)}/check`, repairPost(request, csrfToken)), repairCheckSchema);
+    },
+    async sendRepair(environment, provider, destination, request, csrfToken) {
+      return readJson(await send(repairPath(environment, provider, destination), repairPost(request, csrfToken)), repairResultSchema);
     },
     async previewReplay(environment, provider, destination, messageIds, csrfToken) {
       return readJson(await send(`${replayPath(environment, provider, destination)}/preview`, jsonPost({ messageIds }, csrfToken)), replayPreviewSchema);

@@ -12,7 +12,7 @@ public interface IRabbitFailedMessageClient
 {
     Task<IReadOnlyList<FailedMessage>> InspectAsync(string queue, int limit, bool showPayload, CancellationToken ct);
 
-    Task<ReplayReport> ReplayAsync(string queue, IReadOnlyCollection<string>? ids, int limit, bool dryRun, CancellationToken ct);
+    Task<ReplayReport> ReplayAsync(string queue, IReadOnlyCollection<string>? ids, int limit, bool dryRun, CancellationToken ct, RepairSpec? repair = null);
 
     /// <summary>The number of ready messages the broker reports for the queue (unacknowledged ones are not counted).</summary>
     Task<long> QueueDepthAsync(string queue, CancellationToken ct);
@@ -25,7 +25,7 @@ public sealed class RabbitMqFailedMessageClient(Uri amqpUri) : IRabbitFailedMess
 
     public Task<IReadOnlyList<FailedMessage>> InspectAsync(string queue, int limit, bool showPayload, CancellationToken ct) => _admin.InspectAsync(queue, limit, showPayload, ct);
 
-    public Task<ReplayReport> ReplayAsync(string queue, IReadOnlyCollection<string>? ids, int limit, bool dryRun, CancellationToken ct) => _admin.ReplayAsync(queue, ids, limit, dryRun, ct);
+    public Task<ReplayReport> ReplayAsync(string queue, IReadOnlyCollection<string>? ids, int limit, bool dryRun, CancellationToken ct, RepairSpec? repair = null) => _admin.ReplayAsync(queue, ids, limit, dryRun, ct, repair);
 
     public async Task<long> QueueDepthAsync(string queue, CancellationToken ct)
     {
@@ -72,7 +72,7 @@ public sealed class RabbitMqFailedMessageProvider : FailedMessageProviderBase
         Inspect: Capability.Yes,
         Count: Capability.Yes,
         Replay: ReplayFromIdentity(),
-        RepairAndSend: RepairNotImplemented,
+        RepairAndSend: RepairFromIdentity(),
         TransferDeadLetter: Capability.No("RabbitMQ has no transfer dead-letter queue (Azure Service Bus only)."),
         SubscriptionDeliveryDeadLetter: Capability.No("RabbitMQ has no subscription-delivery dead-letter queue (AWS SNS/SQS only)."));
 
@@ -85,9 +85,9 @@ public sealed class RabbitMqFailedMessageProvider : FailedMessageProviderBase
         return (found.Select(m => Normalize(d, Map(m))).ToList(), found.Count >= limit);
     }
 
-    protected override async Task<FailedMessageReplayReport> ReplayCoreAsync(FailedMessageDestination d, IReadOnlyCollection<string>? ids, int limit, bool dryRun, CancellationToken ct)
+    protected override async Task<FailedMessageReplayReport> ReplayCoreAsync(FailedMessageDestination d, IReadOnlyCollection<string>? ids, int limit, bool dryRun, RepairInstruction? repair, CancellationToken ct)
     {
-        var r = await _client.ReplayAsync(d.Queue!, ids, limit, dryRun, ct);
+        var r = await _client.ReplayAsync(d.Queue!, ids, limit, dryRun, ct, repair is null ? null : new RepairSpec(repair.NewMessageId, repair.ContractVersion, repair.Payload));
         // Cancelled and capped scans leave named ids unprocessed; the admin reports missing ids itself (NotFound), so those are not Incomplete.
         return ReplayMapping.Build(
             r.DryRun, ids,

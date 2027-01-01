@@ -99,6 +99,7 @@ public static class DashboardAuthentication
             .AddPolicy(DashboardPolicies.PayloadReader, p => p.RequireRole(DashboardRoles.PayloadReader))
             .AddPolicy(DashboardPolicies.Replayer, p => p.RequireRole(DashboardRoles.Replayer))
             .AddPolicy(DashboardPolicies.Repairer, p => p.RequireRole(DashboardRoles.Repairer))
+            .AddPolicy(DashboardPolicies.Repair, p => p.RequireRole(DashboardRoles.Repairer).RequireRole(DashboardRoles.PayloadReader))
             .AddPolicy(DashboardPolicies.ContractPublisher, p => p.RequireRole(DashboardRoles.ContractPublisher))
             .AddPolicy(DashboardPolicies.AuditReader, p => p.RequireRole(DashboardRoles.AuditReader));
     }

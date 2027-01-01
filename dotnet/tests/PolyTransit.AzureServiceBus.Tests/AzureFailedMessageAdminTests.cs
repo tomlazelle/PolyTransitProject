@@ -112,4 +112,34 @@ public class AzureFailedMessageAdminTests
         Assert.DoesNotContain(copy.ApplicationProperties.Keys, k => k.StartsWith("x-retry-") || k.StartsWith("x-error-") || k.StartsWith("x-invalid-") || k.StartsWith("DeadLetter"));
         Assert.DoesNotContain(AzureServiceBusNames.TargetApplicationProperty, AzureFailedMessageAdmin.BuildCopy(Message("fault", props), null, "q").ApplicationProperties.Keys);   // a command queue belongs to one endpoint
     }
+
+    [Fact]
+    public void A_repair_copy_is_a_new_message_with_the_new_body_only_for_the_failed_application_and_no_replay_bookkeeping()
+    {
+        var props = new Dictionary<string, object>
+        {
+            [MessageHeaders.MessageId] = "canonical", [MessageHeaders.CorrelationId] = "corr", [MessageHeaders.CausationId] = "cause", [MessageHeaders.TraceParent] = "00-trace", [MessageHeaders.Source] = "billing",
+            [MessageHeaders.ContractVersion] = "1.0", [MessageHeaders.RetryCount] = "3", ["x-error-reason"] = "boom", [AzureServiceBusNames.TargetApplicationProperty] = "someone-else",
+        };
+        var copy = AzureFailedMessageAdmin.BuildCopy(Message("fault", props), "shipping", "t/Subscriptions/shipping", new RepairSpec("new-id", "2.0", "{\"fixed\":true}"));
+        Assert.Equal("{\"fixed\":true}", copy.Body.ToString());                                       // the new content
+        Assert.Equal("new-id", copy.ApplicationProperties[MessageHeaders.MessageId]);                  // a new message: not the original's id
+        Assert.NotEqual("canonical", copy.MessageId);
+        Assert.Equal("2.0", copy.ApplicationProperties[MessageHeaders.ContractVersion]);
+        Assert.Equal("shipping", copy.ApplicationProperties[AzureServiceBusNames.TargetApplicationProperty]);   // only the failed application receives it
+        Assert.Equal("cause", copy.ApplicationProperties[MessageHeaders.CausationId]);                  // causation is the original's; the original id lives in the audit record
+        Assert.Equal("00-trace", copy.ApplicationProperties[MessageHeaders.TraceParent]);
+        Assert.Equal("corr", copy.ApplicationProperties[MessageHeaders.CorrelationId]);
+        Assert.DoesNotContain(copy.ApplicationProperties.Keys, k => k is MessageHeaders.ReplayCount or MessageHeaders.ReplayedAt or MessageHeaders.ReplayedFrom || k.StartsWith("x-retry-") || k.StartsWith("x-error-"));
+    }
+
+    [Fact]
+    public async Task A_repair_names_exactly_one_message_and_is_never_a_dry_run()
+    {
+        var admin = new AzureFailedMessageAdmin(new AzureServiceBusOptions { ConnectionString = "Endpoint=sb://x.servicebus.windows.net/;SharedAccessKeyName=k;SharedAccessKey=s" });
+        var repair = new RepairSpec("n", "1.0", "{}");
+        await Assert.ThrowsAsync<ArgumentException>(() => admin.ReplayEventsAsync("c", "a", new ReplayOptions(null, 1, false, repair)));
+        await Assert.ThrowsAsync<ArgumentException>(() => admin.ReplayEventsAsync("c", "a", new ReplayOptions(["a", "b"], 2, false, repair)));
+        await Assert.ThrowsAsync<ArgumentException>(() => admin.ReplayEventsAsync("c", "a", new ReplayOptions(["a"], 1, true, repair)));
+    }
 }

@@ -37,9 +37,12 @@ internal sealed class FakeRabbit : IRabbitFailedMessageClient
         return Task.FromResult<IReadOnlyList<RabbitAdmin.FailedMessage>>(Messages.Take(limit).Select(m => showPayload ? m : m with { Payload = null }).ToList());   // the real admin returns a body only when asked
     }
 
-    public Task<RabbitAdmin.ReplayReport> ReplayAsync(string queue, IReadOnlyCollection<string>? ids, int limit, bool dryRun, CancellationToken ct)
+    public RabbitAdmin.RepairSpec? LastRepair { get; private set; }
+
+    public Task<RabbitAdmin.ReplayReport> ReplayAsync(string queue, IReadOnlyCollection<string>? ids, int limit, bool dryRun, CancellationToken ct, RabbitAdmin.RepairSpec? repair = null)
     {
         LastReplay = (queue, ids, limit, dryRun);
+        LastRepair = repair;
         if (Throw is not null) throw Throw;
         return Task.FromResult(Report ?? new RabbitAdmin.ReplayReport(dryRun, [], [], null, false));
     }
@@ -93,6 +96,7 @@ internal sealed class FakeAws : IAwsFailedMessageClient
     public AwsAdmin.ReplayReport? Report { get; set; }
     public Exception? Throw { get; set; }
     public List<string> Calls { get; } = [];
+    public AwsAdmin.ReplayOptions? LastReplayOptions { get; private set; }
 
     public Task<IReadOnlyList<FailedMessageRecord>> InspectEventsAsync(string contract, string application, int limit, bool showPayload, CancellationToken ct) => Inspect($"inspect-events {contract} {application}", limit);
 
@@ -120,6 +124,7 @@ internal sealed class FakeAws : IAwsFailedMessageClient
     private Task<AwsAdmin.ReplayReport> Replay(string call, AwsAdmin.ReplayOptions options)
     {
         Calls.Add(call);
+        LastReplayOptions = options;
         if (Throw is not null) throw Throw;
         return Task.FromResult(Report ?? new AwsAdmin.ReplayReport([], [], false, null, options.DryRun));
     }

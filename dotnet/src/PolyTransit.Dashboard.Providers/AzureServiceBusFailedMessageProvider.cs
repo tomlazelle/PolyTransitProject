@@ -80,7 +80,7 @@ public sealed class AzureServiceBusFailedMessageProvider : FailedMessageProvider
         Inspect: Capability.Yes,
         Count: Capability.Yes,
         Replay: ReplayFromIdentity(),
-        RepairAndSend: RepairNotImplemented,
+        RepairAndSend: RepairFromIdentity(),
         TransferDeadLetter: Capability.Yes,
         SubscriptionDeliveryDeadLetter: Capability.No("Subscription-delivery dead-letter queues are an AWS SNS/SQS concept."));
 
@@ -111,9 +111,9 @@ public sealed class AzureServiceBusFailedMessageProvider : FailedMessageProvider
         return (found.Select(r => Normalize(d, DashboardFailedMessageFields.From(r))).ToList(), found.Count >= limit);
     }
 
-    protected override async Task<FailedMessageReplayReport> ReplayCoreAsync(FailedMessageDestination d, IReadOnlyCollection<string>? ids, int limit, bool dryRun, CancellationToken ct)
+    protected override async Task<FailedMessageReplayReport> ReplayCoreAsync(FailedMessageDestination d, IReadOnlyCollection<string>? ids, int limit, bool dryRun, RepairInstruction? repair, CancellationToken ct)
     {
-        var options = new ReplayOptions(ids, limit, dryRun);
+        var options = new ReplayOptions(ids, limit, dryRun, repair is null ? null : new RepairSpec(repair.NewMessageId, repair.ContractVersion, repair.Payload));
         var r = d.Kind == MessageKind.Event
             ? await _client.ReplayEventsAsync(d.Contract!, d.Application!, options, ct)
             : await _client.ReplayCommandsAsync(d.Application!, d.Contract!, options, ct);

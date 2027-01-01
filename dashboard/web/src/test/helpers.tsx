@@ -91,7 +91,7 @@ export const destinations = (list: [provider: string, id: string, effect: Effect
   environment: 'prod',
   destinations: list.map(([provider, id, effect]) => ({
     provider, id, kind: 'event', source: 'consumerParking', contract: null, application: null, inspectionEffect: effect,
-    capabilities: { inspect: { allowed: true, reason: null }, count: { allowed: true, reason: null }, replay: { allowed: true, reason: null } },
+    capabilities: { inspect: { allowed: true, reason: null }, count: { allowed: true, reason: null }, replay: { allowed: true, reason: null }, repairAndSend: { allowed: true, reason: null } },
   })),
 });
 
@@ -180,4 +180,18 @@ export const replayStarted = () => ({ runId: RUN_ID, state: 'running', startedAt
 export const replayRun = (over: Record<string, unknown> = {}) => ({
   runId: RUN_ID, state: 'finished', cancelRequested: false, provider: 'azure-service-bus', destination: 'billing-dlq', startedAt: '2026-12-31T10:00:00+00:00', messageCount: 1,
   finishedAt: '2026-12-31T10:00:05+00:00', items: [replayItem({ outcome: 'replayed', detail: 'Replayed.' })], incomplete: false, cancelled: false, auditRecorded: true, duplicateWarning: null, ...over,
+});
+
+// ---- repair (US-014) -----------------------------------------------------------------------------------------------------------------------
+
+export const repairCheck = (over: Record<string, unknown> = {}) => ({
+  valid: true, errors: [], errorsTruncated: false, changed: true,
+  diff: [{ path: '$.note', kind: 'changed', before: '"old"', after: '"new"' }], diffTruncated: false,
+  contract: { name: 'orders.order-submitted', version: '1.9' }, target: 'application billing', destination: 'orders.order-submitted/billing/$deadletterqueue',
+  originalMessageId: 'm-1', ...over,
+});
+
+export const repairResult = (over: Record<string, unknown> = {}) => ({
+  outcome: 'accepted', originalMessageId: 'm-1', newMessageId: '0b1d1c76-6f63-4a3e-a0a9-0d6b7b7f2c11', target: 'application billing',
+  detail: 'The repaired message was accepted and the original was removed.', originalSettled: true, duplicateWarning: null, auditRecorded: true, ...over,
 });

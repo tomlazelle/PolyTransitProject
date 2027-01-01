@@ -48,6 +48,16 @@ A user with the **replayer** role sees a checkbox on each row of the failed-mess
 
 The selection and the panel live only in the page. Nothing is stored in the browser, and the panel shows ids, targets and the host's fixed notes as text, never a payload. A batch over the environment's limit (50 unless configured) is refused by the host with its own wording.
 
+## Repair and repost (US-014)
+
+A user who is both a **payload-reader** and a **repairer** sees **Repair and repost…** under a revealed payload, for a destination that supports it. The panel:
+
+1. Fills an editor with the revealed payload (sensitive values as `[redacted]`: they are kept as they are unless you type over them). Choose the **contract version** to check against; there is no default and the contract itself is the message's own.
+2. **Check the edit** asks the host to validate the payload against that version. It shows the errors with their JSON paths, or the table of what changed (path, change, before, after), where the new message would go, and nothing is sent.
+3. After a valid, changed check you tick the confirmation and **Send repaired message**. Changing the text or the version discards the check and the confirmation. The result is **Accepted**, **Rejected** or **Unknown: it may have been sent**, with the new message id. The editor is read-only once sent.
+
+A lost answer can be resent: the panel keeps one key per submission, so the host sends it once. Nothing is stored in the browser; text is shown as text.
+
 ## The API the app uses
 
 | Request | Used for |
@@ -107,7 +117,7 @@ On the exFAT drive, install with `npm install --no-bin-links` and run the tools 
 - The contract list reads every contract the registry holds (schemas included) to build the summary and is capped at 16 MiB; a registry whose list is larger than that shows an error rather than a partial list. Every search reads the registry again (the answer is not cached, so what is shown is never older than the request); the per-user rate limit and the search box's short pause are what keep that cheap.
 - The Overview needs the host's providers to answer counts; it reads no messages.
 - Reasons, descriptions and free-text diagnostics are sent only to a `payload-reader`; other readers see "Restricted to payload readers" (the host sets `textWithheld`). Redaction covers the payload and JSON diagnostics (see `docs/dashboard-api.md`).
-- The failed-message list shows what one look found, up to the scan limit; it does not say how many messages a destination holds beyond that (the Overview has the counts). A replay can be previewed and run for one destination at a time; repair and repost (US-014) is not in the app yet.
+- The failed-message list shows what one look found, up to the scan limit; it does not say how many messages a destination holds beyond that (the Overview has the counts). A replay can be previewed and run for one destination at a time. Repair edits JSON payloads of one message at a time; a message with no contract, or a contract the registry does not hold, cannot be repaired.
 - A replay's report appears when the provider finishes the batch: there is no per-message progress while it runs, and the host forgets a run on restart (the audit trail stays).
 - Contrast is checked by the palette choice and a check in a real browser; the automated axe run in jsdom cannot measure it.
 - There is no end-to-end browser test in CI yet: the host and the app are tested separately (the host serves the real files, the app runs against a scripted API), and the full path was exercised by hand in a browser.

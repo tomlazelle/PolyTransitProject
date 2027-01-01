@@ -448,15 +448,72 @@ public class ProviderTests
     }
 
     [Fact]
-    public async Task Repair_and_send_is_unsupported_everywhere_for_now()
+    public async Task Repair_and_send_follows_the_same_identity_setting_as_replay()
     {
-        foreach (var p in new IFailedMessageProvider[] { Rabbit(new FakeRabbit()), Azure(new FakeAzure()), Aws(new FakeAws()) })
+        foreach (var p in new IFailedMessageProvider[] { Rabbit(new FakeRabbit(), replay: false), Azure(new FakeAzure(), replay: false), Aws(new FakeAws(), replay: false) })
         {
             Assert.False(p.GetCapabilities(Make.Scope()).RepairAndSend.Allowed);
             var id = p is RabbitMqFailedMessageProvider ? "rabbit-err" : p is AzureServiceBusFailedMessageProvider ? "az-evt" : "aws-evt";
-            var ex = await Assert.ThrowsAsync<FailedMessageProviderException>(() => p.RepairAndSendAsync(Make.Scope(), id, "m1", "1.0.0", "{}", "key"));
+            var ex = await Assert.ThrowsAsync<FailedMessageProviderException>(() => p.RepairAndSendAsync(Make.Scope(), id, "m1", new RepairInstruction("n1", "1.0.0", "{}")));
             Assert.Equal(ProviderFailureKind.Unsupported, ex.Kind);
         }
+        foreach (var p in new IFailedMessageProvider[] { Rabbit(new FakeRabbit()), Azure(new FakeAzure()), Aws(new FakeAws()) })
+            Assert.True(p.GetCapabilities(Make.Scope()).RepairAndSend.Allowed);
+    }
+
+    [Fact]
+    public async Task Repair_is_refused_for_a_failure_source_that_is_not_a_consumer_parking_queue()
+    {
+        var p = Azure(new FakeAzure());
+        var xfer = p.ListDestinations(Make.Scope()).Items.Single(i => i.Destination.Id == "az-xfer");
+        Assert.False(xfer.Capabilities.RepairAndSend.Allowed);
+        await Assert.ThrowsAsync<FailedMessageProviderException>(() => p.RepairAndSendAsync(Make.Scope(), "az-xfer", "m1", new RepairInstruction("n1", "1.0.0", "{}")));
+    }
+
+    [Fact]
+    public async Task A_repair_sends_one_message_with_the_new_content_and_reports_what_the_broker_did()
+    {
+        var instruction = new RepairInstruction("new-1", "2.0.0", "{\"a\":2}");
+
+        var rabbit = new FakeRabbit { Report = new RabbitAdmin.ReplayReport(false, [new RabbitAdmin.ReplayedMessage(Make.Rabbit("old-1"), "billing.OrderPlaced")], [], null, false) };
+        var r1 = await Rabbit(rabbit).RepairAndSendAsync(Make.Scope(), "rabbit-err", "old-1", instruction);
+        Assert.Equal(RepairOutcome.Accepted, r1.Outcome);
+        Assert.Equal(["old-1"], rabbit.LastReplay!.Value.Ids!.ToArray());
+        Assert.Equal((1, false), (rabbit.LastReplay.Value.Limit, rabbit.LastReplay.Value.DryRun));
+        Assert.Equal(("new-1", "2.0.0", "{\"a\":2}"), (rabbit.LastRepair!.NewMessageId, rabbit.LastRepair.ContractVersion, rabbit.LastRepair.Payload));
+
+        var az = new FakeAzure { Report = new AzureAdmin.ReplayReport(["old-1"], false, null, false) };
+        Assert.Equal(RepairOutcome.Accepted, (await Azure(az).RepairAndSendAsync(Make.Scope(), "az-evt", "old-1", instruction)).Outcome);
+        Assert.Equal(("new-1", "2.0.0"), (az.LastReplayOptions!.Repair!.NewMessageId, az.LastReplayOptions.Repair.ContractVersion));
+        Assert.Equal(["old-1"], az.LastReplayOptions.MessageIds);
+
+        az.Report = new AzureAdmin.ReplayReport([], false, "refused", false, "old-1", false);
+        Assert.Equal(RepairOutcome.Rejected, (await Azure(az).RepairAndSendAsync(Make.Scope(), "az-evt", "old-1", instruction)).Outcome);
+        az.Report = new AzureAdmin.ReplayReport([], false, "timeout", false, "old-1", true);
+        Assert.Equal(RepairOutcome.Unknown, (await Azure(az).RepairAndSendAsync(Make.Scope(), "az-evt", "old-1", instruction)).Outcome);
+        az.Report = new AzureAdmin.ReplayReport([], false, null, false);
+        Assert.Equal(RepairOutcome.NotDone, (await Azure(az).RepairAndSendAsync(Make.Scope(), "az-evt", "old-1", instruction)).Outcome);
+
+        var aws = new FakeAws { Report = new AwsAdmin.ReplayReport(["old-1"], [], false, null, false) };
+        Assert.Equal(RepairOutcome.Accepted, (await Aws(aws).RepairAndSendAsync(Make.Scope(), "aws-evt", "old-1", instruction)).Outcome);
+        Assert.Equal("new-1", aws.LastReplayOptions!.Repair!.NewMessageId);
+        aws.Report = new AwsAdmin.ReplayReport([], ["old-1"], false, null, false);
+        Assert.Equal(RepairOutcome.NotDone, (await Aws(aws).RepairAndSendAsync(Make.Scope(), "aws-evt", "old-1", instruction)).Outcome);
+    }
+
+    [Fact]
+    public async Task A_repaired_message_never_reuses_the_original_id()
+    {
+        var az = new FakeAzure();
+        await Assert.ThrowsAsync<ArgumentException>(() => Azure(az).RepairAndSendAsync(Make.Scope(), "az-evt", "same", new RepairInstruction("same", "1.0.0", "{}")));
+        Assert.Empty(az.Calls);
+    }
+
+    [Fact]
+    public async Task A_repair_whose_call_timed_out_is_an_unknown_outcome()
+    {
+        var az = new FakeAzure { Throw = new TimeoutException() };
+        Assert.Equal(RepairOutcome.Unknown, (await Azure(az).RepairAndSendAsync(Make.Scope(), "az-evt", "old-1", new RepairInstruction("new-1", "1.0.0", "{}"))).Outcome);
     }
 
     [Fact]

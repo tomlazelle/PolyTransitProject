@@ -81,7 +81,7 @@ public sealed record Capability(bool Allowed, string? Reason = null)
 
 /// <summary>
 /// What a provider can do for the configured identity. There is deliberately no purge or delete: it is never offered.
-/// <c>RepairAndSend</c> is declared so the model is complete and is reported unsupported until a provider implements it.
+/// <c>RepairAndSend</c> (US-014) sends a repaired copy of one message as a new message to the consumer that failed.
 /// </summary>
 public sealed record FailedMessageCapabilities(
     Capability Inspect,
@@ -92,7 +92,8 @@ public sealed record FailedMessageCapabilities(
     Capability SubscriptionDeliveryDeadLetter);
 
 /// <summary>A configured destination together with what can be done with it.</summary>
-public sealed record DestinationInfo(string Provider, string Environment, FailedMessageDestination Destination, string NativeAddress, FailedMessageCapabilities Capabilities, InspectionEffect InspectionEffect);
+/// <param name="Target">Where a replayed or repaired message goes, in words (for previews); null when the provider does not say.</param>
+public sealed record DestinationInfo(string Provider, string Environment, FailedMessageDestination Destination, string NativeAddress, FailedMessageCapabilities Capabilities, InspectionEffect InspectionEffect, string? Target = null);
 
 /// <summary>A page of the configured destinations.</summary>
 public sealed record DestinationPage(IReadOnlyList<DestinationInfo> Items, string? Continuation);
@@ -173,6 +174,28 @@ public enum ReplayOutcome
 }
 
 public sealed record ReplayItem(string? MessageId, ReplayOutcome Outcome, string? Target, string? Detail = null);
+
+/// <summary>The new content of a repaired message (US-014): its own id, the contract version it was validated against and the body (UTF-8 JSON). The host validates before it gets here; the provider only sends.</summary>
+public sealed record RepairInstruction(string NewMessageId, string ContractVersion, string Payload);
+
+/// <summary>What happened to a repair: the new message was accepted and the original settled, the broker refused it, the send timed out, or nothing was sent.</summary>
+public enum RepairOutcome
+{
+    /// <summary>The new message was accepted and the original settled.</summary>
+    Accepted,
+
+    /// <summary>The broker refused the new message; the original is still where it was.</summary>
+    Rejected,
+
+    /// <summary>The send timed out: the new message may exist, and the original was not settled.</summary>
+    Unknown,
+
+    /// <summary>Nothing was sent: the original is not (or no longer) in the failure destination, or another operator holds it.</summary>
+    NotDone,
+}
+
+/// <summary>The result of a repair. <c>Target</c> is where the new message went (or would have gone); <c>Detail</c> is the provider's own words.</summary>
+public sealed record FailedMessageRepairReport(RepairOutcome Outcome, string? Target, string? Detail = null);
 
 /// <summary>One outcome per message. <c>Failure</c> is the provider's own explanation of why a run stopped, when it gave one.</summary>
 public sealed record FailedMessageReplayReport(bool DryRun, IReadOnlyList<ReplayItem> Items, bool Incomplete, string? Failure);

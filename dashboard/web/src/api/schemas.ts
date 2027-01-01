@@ -165,7 +165,7 @@ export const destinationsSchema = z.object({
     contract: z.string().max(256).nullish(),
     application: z.string().max(256).nullish(),
     inspectionEffect: inspectionEffectSchema,
-    capabilities: z.object({ inspect: capability, replay: capability }),
+    capabilities: z.object({ inspect: capability, replay: capability, repairAndSend: capability }),
   })),
 });
 export type Destinations = z.infer<typeof destinationsSchema>;
@@ -323,3 +323,40 @@ export const replayRunSchema = z.object({
   duplicateWarning: z.string().max(1000).nullable(),
 });
 export type ReplayRun = z.infer<typeof replayRunSchema>;
+
+// ---- repair and repost (US-014) ---------------------------------------------------------------------------------------------------------------
+
+const diffEntrySchema = z.object({
+  path: z.string().max(1000),
+  kind: z.enum(['changed', 'added', 'removed']),
+  before: z.string().max(2100).nullable(),
+  after: z.string().max(2100).nullable(),
+});
+export type DiffEntry = z.infer<typeof diffEntrySchema>;
+
+/** What a check found: whether the edited payload satisfies the chosen contract version, what changed, and where the new message would go. Nothing was sent. */
+export const repairCheckSchema = z.object({
+  valid: z.boolean(),
+  errors: z.array(z.object({ path: z.string().max(1000), message: z.string().max(2000) })).max(50),
+  errorsTruncated: z.boolean(),
+  changed: z.boolean(),
+  diff: z.array(diffEntrySchema).max(500),
+  diffTruncated: z.boolean(),
+  contract: z.object({ name: z.string().max(256), version: z.string().max(50) }),
+  target: z.string().max(2000),
+  destination: z.string().max(2000),
+  originalMessageId: z.string().max(600),
+});
+export type RepairCheck = z.infer<typeof repairCheckSchema>;
+
+export const repairResultSchema = z.object({
+  outcome: z.enum(['accepted', 'rejected', 'unknown']),
+  originalMessageId: z.string().max(600),
+  newMessageId: z.string().max(100),
+  target: z.string().max(2000),
+  detail: z.string().max(2000),
+  originalSettled: z.boolean(),
+  duplicateWarning: z.string().max(1000).nullable(),
+  auditRecorded: z.boolean(),
+});
+export type RepairResult = z.infer<typeof repairResultSchema>;

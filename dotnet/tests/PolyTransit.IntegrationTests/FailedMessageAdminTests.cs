@@ -63,6 +63,23 @@ public class FailedMessageAdminTests(RabbitMqFixture rabbit) : IAsyncLifetime
     }
 
     [Fact]
+    public void Repair_headers_give_the_message_its_own_id_and_version_and_no_replay_bookkeeping()
+    {
+        var h = FailedMessageAdmin.RepairHeaders("a.q._error", new Dictionary<string, object?>
+        {
+            ["x-message-id"] = "m1", ["x-correlation-id"] = "corr", ["x-causation-id"] = "cause", ["traceparent"] = "00-t", ["x-contract-version"] = "1.0",
+            ["x-retry-count"] = "4", ["x-error-reason"] = "x", ["x-replay-count"] = "1", ["x-death"] = "x",
+        }, new RepairSpec("m2", "2.0", "{}"));
+        Assert.Equal("m2", h["x-message-id"]);
+        Assert.Equal("2.0", h["x-contract-version"]);
+        Assert.Equal("corr", h["x-correlation-id"]);
+        Assert.Equal("cause", h["x-causation-id"]);
+        Assert.Equal("00-t", h["traceparent"]);
+        Assert.Equal("a.q", h["x-original-queue"]);   // back to the consumer that failed
+        Assert.DoesNotContain(h.Keys, k => k.StartsWith("x-error-") || k.StartsWith("x-retry-") || k.StartsWith("x-death") || k is "x-replayed-at" or "x-replayed-from");
+    }
+
+    [Fact]
     public async Task Inspect_lists_without_consuming_and_hides_payloads_by_default()
     {
         var b = Base();
@@ -101,6 +118,40 @@ public class FailedMessageAdminTests(RabbitMqFixture rabbit) : IAsyncLifetime
         Assert.False(headers.ContainsKey("x-retry-count"));
         Assert.False(headers.ContainsKey("x-error-reason"));
         Assert.Equal(2, (await DrainAsync($"{b}._error")).Count);
+    }
+
+    [Fact]
+    public async Task A_repair_sends_the_new_content_as_a_new_message_to_the_failed_consumer_and_settles_the_original_only_after_it_was_accepted()
+    {
+        var b = Base();
+        var ids = await SeedAsync(b, "error");
+        var newId = Guid.NewGuid().ToString();
+        var r = await Admin.ReplayAsync($"{b}._error", [ids[1]], ct: default, repair: new RepairSpec(newId, "2.0", "{\"n\":99}"));
+        Assert.Null(r.Failed);
+        Assert.Equal([ids[1]], r.Replayed.Select(x => x.Message.MessageId));
+        var m = Assert.Single(await DrainAsync(b));                               // delivered to the queue the message failed in
+        Assert.Equal(newId, m.BasicProperties.MessageId);
+        Assert.Equal("{\"n\":99}", Encoding.UTF8.GetString(m.Body.Span));
+        var headers = m.BasicProperties.Headers!;
+        Assert.Equal(newId, Encoding.UTF8.GetString((byte[])headers["x-message-id"]!));
+        Assert.Equal("2.0", Encoding.UTF8.GetString((byte[])headers["x-contract-version"]!));
+        Assert.False(headers.ContainsKey("x-replay-count"));                      // it is not a replay
+        Assert.False(headers.ContainsKey("x-retry-count"));
+        var left = await DrainAsync($"{b}._error");
+        Assert.Equal(2, left.Count);                                              // the original left the failure queue, and only it
+        Assert.DoesNotContain(left, x => x.BasicProperties.MessageId == ids[1]);
+    }
+
+    [Fact]
+    public async Task A_repair_of_a_message_that_is_not_there_sends_nothing()
+    {
+        var b = Base();
+        await SeedAsync(b, "error");
+        var r = await Admin.ReplayAsync($"{b}._error", ["not-there"], ct: default, repair: new RepairSpec(Guid.NewGuid().ToString(), "2.0", "{}"));
+        Assert.Empty(r.Replayed);
+        Assert.Equal(["not-there"], r.NotFound);
+        Assert.Empty(await DrainAsync(b));
+        Assert.Equal(3, (await Admin.InspectAsync($"{b}._error")).Count);
     }
 
     [Fact]

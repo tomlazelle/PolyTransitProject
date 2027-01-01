@@ -416,6 +416,35 @@ public sealed class AwsSnsSqsReliabilityTests(LocalStackFixture localStack)
     }
 
     [Fact]
+    public async Task A_repair_is_delivered_as_a_new_message_with_the_new_content_and_the_original_leaves_the_parking_queue()
+    {
+        var contract = Unique("aws.adminrepair"); var app = Unique("repairapp");
+        var recorder = new Recorder();
+        var failing = true;
+        var handler = new ScriptedHandler(recorder, (_, _, _) => Task.FromResult(failing ? InboundResult.Faulted("dependency was down") : InboundResult.Ack));
+        var original = Guid.NewGuid();
+        await WithAsync(Transport(app), contract, handler, async publisher =>
+        {
+            await publisher.PublishAsync(Rich(contract, original), CancellationToken.None);
+            using var admin = new AwsFailedMessageAdmin(localStack.Options());
+            var deadline = DateTime.UtcNow + Wait;
+            while ((await admin.CountEventsAsync(contract, app)).Count < 1 && DateTime.UtcNow < deadline) await Task.Delay(1000);
+            Assert.Single(await admin.InspectEventsAsync(contract, app, limit: 10));
+            var before = recorder.Count;
+            failing = false;
+
+            var newId = Guid.NewGuid().ToString();
+            var report = await admin.ReplayEventsAsync(contract, app, new ReplayOptions([original.ToString()], Repair: new RepairSpec(newId, "2.0", "{\"repaired\":true}")));
+            Assert.Equal([original.ToString()], report.MessageIds);
+            Assert.Null(report.Failure);
+            Assert.True(await recorder.WaitForAsync(r => r.Ids.Contains(newId) && r.Count > before, Wait), "the repaired message is delivered under its own id");
+            Assert.Equal("2.0", recorder.Messages.Last().Headers[MessageHeaders.ContractVersion]);
+            Assert.False(recorder.Messages.Last().Headers.ContainsKey(MessageHeaders.ReplayCount));
+            Assert.Empty(await admin.InspectEventsAsync(contract, app, limit: 10));   // the original was settled
+        });
+    }
+
+    [Fact]
     public async Task A_cancelled_replay_stops_between_messages_and_reports_what_it_replayed_as_incomplete()
     {
         var contract = Unique("aws.admincancel"); var app = Unique("cancelapp");

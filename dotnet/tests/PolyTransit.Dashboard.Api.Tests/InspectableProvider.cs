@@ -56,7 +56,7 @@ public sealed class InspectableProvider(string provider, string environment, Ins
 
     public InspectableProvider Add(string id, FailureSource source = FailureSource.ConsumerParking, string? contract = "OrderPlaced", string? application = "billing", Capability? inspect = null, params DashboardFailedMessage[] messages)
     {
-        var caps = new FailedMessageCapabilities(inspect ?? Capability.Yes, Capability.Yes, ReplayCapability, Capability.No("not implemented"), Capability.No("n/a"), Capability.No("n/a"));
+        var caps = new FailedMessageCapabilities(inspect ?? Capability.Yes, Capability.Yes, ReplayCapability, RepairCapability, Capability.No("n/a"), Capability.No("n/a"));
         _destinations.Add(new DestinationInfo(provider, environment, new FailedMessageDestination(id, MessageKind.Event, source, contract, application), "native-" + id, caps, effect));
         _messages[id] = [.. messages];
         return this;
@@ -125,5 +125,30 @@ public sealed class InspectableProvider(string provider, string environment, Ins
         return new FailedMessageReplayReport(dryRun, items, items.Any(i => i?.Outcome == ReplayOutcome.Incomplete), null);
     }
 
-    public Task RepairAndSendAsync(FailedMessageScope scope, string destinationId, string originalMessageId, string contractVersion, string editedPayload, string idempotencyKey, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+    public sealed record RepairCall(string Destination, string OriginalId, RepairInstruction Instruction);
+
+    private readonly List<RepairCall> _repairs = [];
+
+    /// <summary>Whether destinations added from now on can be repaired.</summary>
+    public Capability RepairCapability { get; set; } = Capability.Yes;
+
+    public IReadOnlyList<RepairCall> Repairs { get { lock (_gate) return [.. _repairs]; } }
+
+    /// <summary>What a repair reports (default: accepted, and the original leaves the destination).</summary>
+    public RepairOutcome RepairOutcomeIs { get; set; } = RepairOutcome.Accepted;
+
+    /// <summary>When set, a repair throws it instead of reporting.</summary>
+    public Exception? RepairFailure { get; set; }
+
+    /// <summary>When set, a repair waits for it before it reports, so a test can send the same submission twice while the first runs.</summary>
+    public TaskCompletionSource? RepairGate { get; set; }
+
+    public async Task<FailedMessageRepairReport> RepairAndSendAsync(FailedMessageScope scope, string destinationId, string originalMessageId, RepairInstruction repair, CancellationToken cancellationToken = default)
+    {
+        lock (_gate) _repairs.Add(new RepairCall(destinationId, originalMessageId, repair));
+        if (RepairFailure is { } failure) throw failure;
+        if (RepairGate is { } gate) await gate.Task.WaitAsync(cancellationToken);
+        if (RepairOutcomeIs == RepairOutcome.Accepted) lock (_gate) _messages[destinationId].RemoveAll(m => m.MessageId == originalMessageId);
+        return new FailedMessageRepairReport(RepairOutcomeIs, "application billing", "scripted");
+    }
 }

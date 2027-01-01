@@ -23,6 +23,9 @@ public static class DashboardPolicies
     public const string PayloadReader = DashboardRoles.PayloadReader;
     public const string Replayer = DashboardRoles.Replayer;
     public const string Repairer = DashboardRoles.Repairer;
+
+    /// <summary>Repair (US-014): the <c>repairer</c> role <b>and</b> <c>payload-reader</c>, because repairing means reading and editing the payload. No role implies another.</summary>
+    public const string Repair = "repair";
     public const string ContractPublisher = DashboardRoles.ContractPublisher;
     public const string AuditReader = DashboardRoles.AuditReader;
 }
