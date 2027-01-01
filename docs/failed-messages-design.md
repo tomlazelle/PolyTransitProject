@@ -96,3 +96,18 @@ Azure Service Bus inspect and count (#286) then replay (#287); AWS SQS parking-q
 1. The capability set is `Settle`, `Inspect`, `Count`, `Replay`, with `Purge` reserved and unimplemented.
 2. The record is the one above (absent means unknown).
 3. Library first: `Inspect` and `Replay` ship for the clouds as library operations in each SDK; extending `polytransit-admin` to a cloud transport is a separate decision (it must not pull a cloud SDK into the RabbitMQ tool; see the provider-isolation rule).
+
+
+## Dashboard conformance across the three brokers (US-016)
+
+`dotnet/tests/PolyTransit.IntegrationTests/DashboardConformanceTests.cs` runs one set of scenarios through the dashboard facade (`IFailedMessageProvider`) on a real RabbitMQ, LocalStack (SNS/SQS) and the Service Bus emulator: count and inspect (the payload is nowhere in the answer unless asked for), dry run (changes nothing), targeted replay (same id and headers, reaches the consumer that failed, only that message is settled), two replays of one message at once (exactly one replays), repair (a new id and body, the original settled; a repair of a message that is not there sends nothing), a message with no protocol headers (listed, never lost by a replay), a provider that may not replay, and an unconfigured destination. The Azure suite has an emulator of its own (the shared one is at the service's 50-entity limit); start a fresh emulator per run because each topic is used once.
+
+What the suite shows is **not** the same on every broker, and the dashboard says so rather than hiding it:
+
+| | RabbitMQ | AWS SNS/SQS | Azure Service Bus (emulator) |
+|---|---|---|---|
+| Count quality | exact (ready count) | approximate | exact by peek while under the scan cap; bounded scan beyond it |
+| Trace and correlation on an inspected record | not carried by the admin summary (`null`); a replay still preserves them on the wire | carried | carried |
+| Replay of an id that is not in the destination | `notFound` | `incomplete` (a receive samples the queue; messages in flight are invisible) | `incomplete` (a dead-letter scan is bounded) |
+
+Not covered by an automated run, and why: the **unknown outcome on a broker timeout** is proved on a fake client in `PolyTransit.Dashboard.Providers.Tests` and through the API in `PolyTransit.Dashboard.Api.Tests`, not by pausing each broker; a **revoked send permission** is driven on RabbitMQ only (`DashboardRabbitMqPermissionTests`, an identity that may read but not write; the message stays in the failure queue and nothing is sent, but RabbitMQ closes the channel on a refused write and the admin cannot tell that from a lost confirm, so the outcome is the cautious `unknown` with the duplicate warning, not a named permission failure), because LocalStack does not enforce IAM and the emulator has one shared-key identity; the **browser end-to-end test** (a real browser against the API) is not in the repository yet, because it needs a browser tool the project does not have (story US-016, decision DL-1).

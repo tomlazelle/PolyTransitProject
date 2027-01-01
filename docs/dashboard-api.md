@@ -160,3 +160,5 @@ Every `RoleRefreshInterval` the host asks the provider (user info, using the ses
 - The browser-side checks (what is in local and session storage) are not covered by an automated browser test; the tests check cookies, headers and bodies.
 
 Tests: `dotnet/tests/PolyTransit.Dashboard.Api.Tests`. They run the real sign-in flow (authorization code with PKCE, token exchange, user info, refresh) against a small in-process identity provider; no external service is needed.
+
+Cross-transport behaviour of the facade (US-016) is tested in `dotnet/tests/PolyTransit.IntegrationTests/DashboardConformanceTests.cs` against a real RabbitMQ, LocalStack and the Service Bus emulator (see `docs/failed-messages-design.md`). No payload text reaches the logs through a reveal, a repair check, a refused edit or a repair send (`FailedMessageTests`, `RepairTests`). CI also scans the repository history for secrets and the host's NuGet packages for known vulnerabilities (job `dashboard-security-scans`; fixtures that look like credentials on purpose are listed with a reason in `.gitleaks.toml`).
