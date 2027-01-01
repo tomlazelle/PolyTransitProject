@@ -94,7 +94,7 @@ public sealed class RabbitMqFailedMessageProvider : FailedMessageProviderBase
             r.Replayed.Select(m => ((string?)m.Message.MessageId, m.Target)),
             unreplayable: null,
             notFound: r.NotFound,
-            failed: r.Failed is { } f ? (f.MessageId, f.Target, f.Error) : null,
+            failed: r.Failed is { } f ? (f.MessageId, f.Target, f.Error, f.OutcomeUnknown) : null,
             incomplete: r.Incomplete || r.Cancelled,
             failure: r.Failed?.Error,
             stoppedDetail: r.Cancelled ? "The replay was cancelled before this message was reached." : r.Incomplete ? "The scan limit was reached before this message was found." : "The replay stopped before this message was reached.");

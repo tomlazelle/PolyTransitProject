@@ -257,6 +257,22 @@ public class ProviderTests
     }
 
     [Fact]
+    public async Task A_send_the_broker_did_not_accept_is_failed_and_one_that_timed_out_is_unknown_in_every_provider()
+    {
+        var rabbit = new FakeRabbit { Report = new RabbitAdmin.ReplayReport(false, [], [], new RabbitAdmin.ReplayFailure("b", "q", "timed out", OutcomeUnknown: true), false) };
+        Assert.Equal(ReplayOutcome.Unknown, (await Rabbit(rabbit).ReplayAsync(Make.Scope(), "rabbit-err", new FailedMessageSelection(["b"]), dryRun: false)).Items.Single().Outcome);
+
+        var az = new FakeAzure { Report = new AzureAdmin.ReplayReport(["a"], false, "refused", false, "b", false) };
+        var refused = await Azure(az).ReplayAsync(Make.Scope(), "az-evt", new FailedMessageSelection(["a", "b", "c"]), dryRun: false);
+        Assert.Equal([("a", ReplayOutcome.Replayed), ("b", ReplayOutcome.Failed), ("c", ReplayOutcome.Incomplete)], refused.Items.Select(i => (i.MessageId!, i.Outcome)));
+        az.Report = new AzureAdmin.ReplayReport(["a"], false, "timeout", false, "b", true);
+        Assert.Equal(ReplayOutcome.Unknown, (await Azure(az).ReplayAsync(Make.Scope(), "az-evt", new FailedMessageSelection(["a", "b"]), dryRun: false)).Items.Single(i => i.MessageId == "b").Outcome);
+
+        var aws = new FakeAws { Report = new AwsAdmin.ReplayReport(["a"], [], false, "timeout", false, "b", true) };
+        Assert.Equal(ReplayOutcome.Unknown, (await Aws(aws).ReplayAsync(Make.Scope(), "aws-evt", new FailedMessageSelection(["a", "b"]), dryRun: false)).Items.Single(i => i.MessageId == "b").Outcome);
+    }
+
+    [Fact]
     public async Task An_azure_event_is_replayed_to_the_failing_application_only_and_a_command_to_its_queue()
     {
         var f = new FakeAzure { Report = new AzureAdmin.ReplayReport(["e1"], false, null, true) };

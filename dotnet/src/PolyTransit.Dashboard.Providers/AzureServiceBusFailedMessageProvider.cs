@@ -118,7 +118,7 @@ public sealed class AzureServiceBusFailedMessageProvider : FailedMessageProvider
             ? await _client.ReplayEventsAsync(d.Contract!, d.Application!, options, ct)
             : await _client.ReplayCommandsAsync(d.Application!, d.Contract!, options, ct);
         var target = TargetOf(d);
-        return ReplayMapping.Build(r.DryRun, ids, r.MessageIds.Select(id => ((string?)id, target)), null, null, null, r.Incomplete, r.Failure,
+        return ReplayMapping.Build(r.DryRun, ids, r.MessageIds.Select(id => ((string?)id, target)), null, null, r.FailedMessageId is { } failedId ? (failedId, target, r.Failure ?? "", r.OutcomeUnknown) : null, r.Incomplete, r.Failure,
             r.Failure ?? "The replay stopped before this message was reached.");
     }
 }

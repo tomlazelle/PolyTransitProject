@@ -67,7 +67,8 @@ describe('environments', () => {
   it('lists only the environments the session names (edge: one environment)', async () => {
     renderApp('/', { 'GET /api/session': () => json(session(['only-one'])), 'GET /api/environments/only-one/overview': () => json(overview('only-one')) });
     const select = await screen.findByRole('combobox', { name: 'Environment' });
-    expect(within(select).getAllByRole('option').map((o) => o.textContent)).toEqual(['only-one']);
+    // The app shows a "Choose…" placeholder for a moment, before it opens the only environment.
+    await waitFor(() => { expect(within(select).getAllByRole('option').map((o) => o.textContent)).toEqual(['only-one']); });
     expect(await screen.findByRole('heading', { name: 'Overview: only-one' })).toBeInTheDocument();
   });
 

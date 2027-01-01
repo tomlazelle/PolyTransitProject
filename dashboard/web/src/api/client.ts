@@ -1,7 +1,7 @@
 import type { z } from 'zod';
 import {
-  catalogSchema, changesSchema, contractDetailSchema, destinationsSchema, failedDetailSchema, failedListSchema, overviewSchema, previewSchema, problemSchema, publishedSchema, revealedSchema, sessionSchema,
-  type Catalog, type Changes, type ContractDetail, type Destinations, type FailedDetail, type FailedList, type Overview, type Preview, type Problem, type Published, type Revealed, type Session,
+  catalogSchema, changesSchema, contractDetailSchema, destinationsSchema, failedDetailSchema, failedListSchema, overviewSchema, previewSchema, problemSchema, publishedSchema, replayPreviewSchema, replayRunSchema, replayStartedSchema, revealedSchema, sessionSchema,
+  type Catalog, type Changes, type ContractDetail, type Destinations, type FailedDetail, type FailedList, type Overview, type Preview, type Problem, type Published, type ReplayPreview, type ReplayRun, type Revealed, type Session,
 } from './schemas';
 
 /** The session is gone or was never there (401). The UI returns to sign-in and shows no data. */
@@ -78,6 +78,13 @@ export interface ApiClient {
   getFailedMessage(environment: string, provider: string, destination: string, messageId: string): Promise<FailedDetail>;
   /** One message's payload, with sensitive values replaced. The host records it; only a payload-reader may. */
   revealPayload(environment: string, provider: string, destination: string, messageId: string, csrfToken: string): Promise<Revealed>;
+  /** What a replay of these messages would do, with nothing sent or settled. The host records it; only a replayer may. */
+  previewReplay(environment: string, provider: string, destination: string, messageIds: string[], csrfToken: string): Promise<ReplayPreview>;
+  /** Starts a replay in the background and returns its id; `acknowledgeValidation` says the operator read the warning about validation failures. */
+  startReplay(environment: string, provider: string, destination: string, messageIds: string[], acknowledgeValidation: boolean, csrfToken: string): Promise<{ runId: string }>;
+  getReplayRun(environment: string, runId: string): Promise<ReplayRun>;
+  /** Stops a running replay between messages. */
+  cancelReplay(environment: string, runId: string, csrfToken: string): Promise<ReplayRun>;
   /** Everything the registry would check, with nothing stored. */
   previewContract(environment: string, candidate: ContractCandidate, csrfToken: string): Promise<Preview>;
   /** Publishes what was previewed: `expectedHash` is the hash the preview returned. */
@@ -99,6 +106,11 @@ const failedPath = (environment: string): string => `/api/environments/${encodeU
 /** The message id is in the query: an id may hold a slash, which a path segment cannot carry safely. */
 const messagePath = (environment: string, provider: string, destination: string, messageId: string, action = ''): string =>
   `${failedPath(environment)}/${encodeURIComponent(provider)}/${encodeURIComponent(destination)}${action}?messageId=${encodeURIComponent(messageId)}`;
+
+const replayPath = (environment: string, provider: string, destination: string): string =>
+  `${failedPath(environment)}/${encodeURIComponent(provider)}/${encodeURIComponent(destination)}/replay`;
+
+const runPath = (environment: string, runId: string): string => `/api/environments/${encodeURIComponent(environment)}/replay-runs/${encodeURIComponent(runId)}`;
 
 const jsonPost = (body: unknown, csrfToken: string): RequestInit => ({
   method: 'POST',
@@ -191,6 +203,18 @@ export function createApiClient({ fetch: fetchImpl = (input, init) => fetch(inpu
     },
     async revealPayload(environment, provider, destination, messageId, csrfToken) {
       return readJson(await send(messagePath(environment, provider, destination, messageId, '/reveal'), { method: 'POST', headers: { [CSRF_HEADER]: csrfToken } }), revealedSchema);
+    },
+    async previewReplay(environment, provider, destination, messageIds, csrfToken) {
+      return readJson(await send(`${replayPath(environment, provider, destination)}/preview`, jsonPost({ messageIds }, csrfToken)), replayPreviewSchema);
+    },
+    async startReplay(environment, provider, destination, messageIds, acknowledgeValidation, csrfToken) {
+      return readJson(await send(replayPath(environment, provider, destination), jsonPost({ messageIds, acknowledgeValidation }, csrfToken)), replayStartedSchema);
+    },
+    async getReplayRun(environment, runId) {
+      return readJson(await send(runPath(environment, runId)), replayRunSchema);
+    },
+    async cancelReplay(environment, runId, csrfToken) {
+      return readJson(await send(`${runPath(environment, runId)}/cancel`, { method: 'POST', headers: { [CSRF_HEADER]: csrfToken } }), replayRunSchema);
     },
     async signOut(csrfToken) {
       try {

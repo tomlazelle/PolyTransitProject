@@ -102,6 +102,8 @@ public sealed class AwsFailedMessageAdmin : IDisposable
         var replayed = new List<string>();
         var unreplayable = new List<string>();
         string? failure = null;
+        string? failedId = null;   // the message whose copy was not accepted
+        var outcomeUnknown = false;   // that send timed out: the copy may exist
         var incomplete = false;
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var held = new List<Message>();   // received but not deleted (not selected, dry run, unreplayable, failed): released at the end
@@ -111,7 +113,7 @@ public sealed class AwsFailedMessageAdmin : IDisposable
         try
         {
             var idle = 0;
-            while (replayed.Count < limit && failure is null && idle < 2)
+            while (replayed.Count < limit && failure is null && idle < 2 && !ct.IsCancellationRequested)
             {
                 if (scanned >= MaxLimit) { incomplete = true; break; }
                 ReceiveMessageResponse response;
@@ -131,6 +133,8 @@ public sealed class AwsFailedMessageAdmin : IDisposable
                 foreach (var m in unhandled.ToList())
                 {
                     unhandled.Remove(m);
+                    // Cancelling stops between messages: this one is released untouched and the run reports it as not done (a send already started is never interrupted).
+                    if (ct.IsCancellationRequested) { held.Add(m); incomplete = true; continue; }
                     scanned++;
                     if (!seen.Add(m.MessageId)) { held.Add(m); continue; }
                     fresh++;
@@ -149,13 +153,16 @@ public sealed class AwsFailedMessageAdmin : IDisposable
                         {
                             QueueUrl = sourceUrl, MessageBody = m.Body,
                             MessageAttributes = new Dictionary<string, MessageAttributeValue> { [AwsSnsSqsTransport.HeadersAttribute] = new() { DataType = "String", StringValue = JsonSerializer.Serialize(ReplayHeaders(headers, parking)) } },
-                        }, ct);
+                        }, CancellationToken.None);
                     }
                     catch (QueueDoesNotExistException ex) { held.Add(m); throw MissingSource(queue, ex); }
                     catch (AmazonServiceException ex) when (IsDenied(ex)) { held.Add(m); throw Refusal(TransportCapabilities.FailedMessageReplay, "sqs:SendMessage", queue, ex); }
-                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    catch (Exception ex)
                     {
+                        // The send takes no token (a started send is never interrupted), so a cancellation here is the client's own timeout: the copy may have reached the queue.
                         failure = $"The copy of {id} was not accepted ({ex.GetType().Name}: {ex.Message}); the parked message stays and the replay stopped.";
+                        failedId = id;
+                        outcomeUnknown = ex is TimeoutException or OperationCanceledException || ex.InnerException is TimeoutException or OperationCanceledException;
                         Audit($"replay stopped {queue} {id}: {failure}");
                         held.Add(m);
                         continue;
@@ -180,12 +187,14 @@ public sealed class AwsFailedMessageAdmin : IDisposable
         catch (Exception ex) when (replayed.Count > 0 && !options.DryRun)
         {
             // Some messages are already gone from the parking queue: the caller must learn which, so this is a report, not an exception.
-            failure = $"The replay stopped after {replayed.Count} message(s): {ex.GetType().Name}: {ex.Message}";
-            Audit($"replay stopped {queue}: {failure}");
+            // A cancellation the caller asked for is not a failure (the run is reported incomplete below).
+            failure = ex is OperationCanceledException && ct.IsCancellationRequested ? null : $"The replay stopped after {replayed.Count} message(s): {ex.GetType().Name}: {ex.Message}";
+            Audit($"replay stopped {queue}: {(failure ?? "cancelled")}");
         }
         finally { await ReleaseAsync(parkingUrl, [.. held, .. unhandled]); }
+        if (ct.IsCancellationRequested) incomplete = true;   // a cancelled run did not do everything it was asked to
         if (wanted is null && replayed.Count >= limit && failure is null) incomplete = true;   // the limit stopped the run: more may remain
-        return new ReplayReport(replayed, unreplayable, incomplete, failure, options.DryRun);
+        return new ReplayReport(replayed, unreplayable, incomplete, failure, options.DryRun, failedId, outcomeUnknown);
     }
 
     private static Dictionary<string, string>? ReadHeaders(Message m)
@@ -417,4 +426,6 @@ public sealed record ReplayOptions(IReadOnlyCollection<string>? MessageIds = nul
 /// <param name="Incomplete">More messages may remain than this run was allowed to take.</param>
 /// <param name="Failure">Why the run stopped, or null.</param>
 /// <param name="DryRun">Nothing was sent or deleted.</param>
-public sealed record ReplayReport(IReadOnlyList<string> MessageIds, IReadOnlyList<string> Unreplayable, bool Incomplete, string? Failure, bool DryRun);
+/// <param name="FailedMessageId">The message whose copy the broker did not accept (it stays parked), when the run stopped on that.</param>
+/// <param name="OutcomeUnknown">The send of <see cref="FailedMessageId"/> timed out: the copy may exist, so a duplicate is possible.</param>
+public sealed record ReplayReport(IReadOnlyList<string> MessageIds, IReadOnlyList<string> Unreplayable, bool Incomplete, string? Failure, bool DryRun, string? FailedMessageId = null, bool OutcomeUnknown = false);

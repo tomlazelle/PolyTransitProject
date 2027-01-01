@@ -15,7 +15,7 @@ public sealed record FailedMessage(
 
 public sealed record ReplayedMessage(FailedMessage Message, string Target);
 
-public sealed record ReplayFailure(string? MessageId, string Target, string Error);
+public sealed record ReplayFailure(string? MessageId, string Target, string Error, bool OutcomeUnknown = false);
 
 public sealed record ReplayReport(bool DryRun, IReadOnlyList<ReplayedMessage> Replayed, IReadOnlyList<string> NotFound, ReplayFailure? Failed, bool Cancelled, bool Incomplete = false);
 
@@ -149,7 +149,7 @@ public sealed class FailedMessageAdmin(Uri amqpUri)
                 }
                 catch (Exception ex)
                 {
-                    failure = new ReplayFailure(id, target, ex.Message);
+                    failure = new ReplayFailure(id, target, ex.Message, ex is TimeoutException or OperationCanceledException or global::RabbitMQ.Client.Exceptions.AlreadyClosedException);
                     break;
                 }
                 await channel.BasicAckAsync(m.DeliveryTag, multiple: false, CancellationToken.None);

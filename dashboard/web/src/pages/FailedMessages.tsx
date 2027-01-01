@@ -1,16 +1,19 @@
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useCallback, useState } from 'react';
 import { Link, useLocation, useSearchParams } from 'react-router';
 import type { FailedSearch } from '../api/client';
 import { useApi } from '../api/context';
-import { stageNameSchema, type DestinationScan } from '../api/schemas';
+import { stageNameSchema, type DestinationScan, type FailedRow } from '../api/schemas';
 import { InspectionNotice } from '../components/InspectionNotice';
+import { ReplayPanel } from '../components/ReplayPanel';
 import { RequestError } from '../components/RequestError';
 import { useDisclosure } from '../disclosure';
 import { failureStageName, formatTime, providerName, stageName } from '../format';
 
 const focus = 'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700';
 const input = `mt-1 rounded-md border border-slate-500 bg-white px-2 py-1 text-sm ${focus}`;
+
+export const REPLAYER = 'replayer';
 
 const FILTERS = ['provider', 'destination', 'application', 'contract', 'stage', 'messageId'] as const;
 type Filters = Record<(typeof FILTERS)[number], string>;
@@ -26,6 +29,8 @@ const filtersFrom = (params: URLSearchParams): Filters => {
 };
 
 const toSearch = (filters: Filters): FailedSearch => Object.fromEntries(Object.entries(filters).filter(([, v]) => v !== ''));
+
+const rowKey = (r: Pick<FailedRow, 'provider' | 'destination' | 'messageId'>): string => `${r.provider}\n${r.destination}\n${r.messageId ?? ''}`;
 
 const destinationName = (s: Pick<DestinationScan, 'provider' | 'destination'>): string => `${providerName(s.provider)} · ${s.destination}`;
 
@@ -43,6 +48,15 @@ function FailedMessagesView({ environment }: { environment: string }) {
   const [draft, setDraft] = useState<Filters>(applied);
   // A search is a deliberate act: looking touches messages on SQS and RabbitMQ, so typing never starts one. Searching again with the same words takes a new look.
   const [look, setLook] = useState(0);
+
+  // Replay (US-013): a replayer may pick messages of one destination and preview, then replay them.
+  const session = useQuery({ queryKey: ['session'], queryFn: () => api.getSession() });
+  const canReplay = session.data?.roles.includes(REPLAYER) ?? false;
+  const [selected, setSelected] = useState<FailedRow[]>([]);
+  const [replayBusy, setReplayBusy] = useState(false);
+  const [replayed, setReplayed] = useState(false);
+  const clearSelection = useCallback(() => { setSelected([]); }, []);
+  const markReplayed = useCallback(() => { setReplayed(true); }, []);
 
   const destinations = useQuery({ queryKey: ['destinations', environment], queryFn: () => api.getDestinations(environment) });
   const all = destinations.data?.destinations ?? [];
@@ -66,8 +80,11 @@ function FailedMessagesView({ environment }: { environment: string }) {
 
   const submit = (e: React.SyntheticEvent) => {
     e.preventDefault();
+    if (replayBusy) return;   // a replay is being followed on this page: a new search would drop it
     const wanted = { ...draft, messageId: draft.messageId.trim() };
     // New words change the address, and the address is what the look is keyed on; the same words again are a request to look again.
+    setSelected([]);
+    setReplayed(false);
     if (FILTERS.every((key) => wanted[key] === applied[key])) setLook((n) => n + 1);
     else setParams(new URLSearchParams(Object.entries(toSearch(wanted))));
   };
@@ -119,7 +136,7 @@ function FailedMessagesView({ environment }: { environment: string }) {
           <label htmlFor="f-message-id" className="block text-sm font-medium text-slate-900">Message id</label>
           <input id="f-message-id" value={draft.messageId} maxLength={256} onChange={(e) => { setDraft({ ...draft, messageId: e.target.value }); }} className={`${input} w-56`} />
         </div>
-        <button type="submit" className={`rounded-md border border-slate-900 bg-slate-900 px-3 py-1 text-sm font-medium text-white ${focus}`}>Search</button>
+        <button type="submit" disabled={replayBusy} className={`rounded-md border border-slate-900 bg-slate-900 px-3 py-1 text-sm font-medium text-white disabled:opacity-60 ${focus}`}>Search</button>
       </form>
 
       <div className="mt-4 space-y-3" aria-live="polite" aria-busy={list.isFetching}>
@@ -139,12 +156,25 @@ function FailedMessagesView({ environment }: { environment: string }) {
         </p>
       ) : null}
 
+      {replayed ? <p role="status" className="mt-4 rounded-lg border border-amber-700 bg-amber-50 p-3 text-sm text-amber-950">A replay changed what is in the failure destinations, so this list is out of date. Search again to look.</p> : null}
+      {canReplay && selected.length > 0 && selected[0] ? (
+        <ReplayPanel
+          environment={environment}
+          selection={{ provider: selected[0].provider, destination: selected[0].destination, messageIds: selected.flatMap((r) => (r.messageId === null ? [] : [r.messageId])) }}
+          csrfToken={session.data?.csrfToken ?? ''}
+          onBusy={setReplayBusy}
+          onClear={clearSelection}
+          onFinished={markReplayed}
+        />
+      ) : null}
+
       {rows.length > 0 ? (
         <div className="mt-3 overflow-x-auto rounded-lg border border-slate-300 bg-white">
           <table className="min-w-full text-left text-sm">
             <caption className="sr-only">Failed messages</caption>
             <thead className="bg-slate-100 text-slate-900">
               <tr>
+                {canReplay ? <th scope="col" className="px-3 py-2">Select</th> : null}
                 <th scope="col" className="px-3 py-2">Message id</th>
                 <th scope="col" className="px-3 py-2">Contract</th>
                 <th scope="col" className="px-3 py-2">Stage</th>
@@ -158,6 +188,17 @@ function FailedMessagesView({ environment }: { environment: string }) {
             <tbody className="divide-y divide-slate-200">
               {rows.map((r, index) => (
                 <tr key={`${r.provider}/${r.destination}/${r.messageId ?? `#${index.toString()}`}`}>
+                  {canReplay ? (
+                    <td className="px-3 py-2 align-top">
+                      <SelectBox
+                        row={r}
+                        selected={selected}
+                        replayable={all.find((d) => d.provider === r.provider && d.id === r.destination)?.capabilities.replay.allowed === true}
+                        locked={replayBusy}
+                        onChange={setSelected}
+                      />
+                    </td>
+                  ) : null}
                   <td className="px-3 py-2 align-top">
                     {r.messageId === null ? <span className="text-slate-700">No message id</span> : (
                       <Link
@@ -196,6 +237,31 @@ function FailedMessagesView({ environment }: { environment: string }) {
         </button>
       ) : null}
     </div>
+  );
+}
+
+/** The checkbox of one row: only messages of one destination can be chosen together, and none while a replay is under way. */
+function SelectBox({ row, selected, replayable, locked, onChange }: { row: FailedRow; selected: FailedRow[]; replayable: boolean; locked: boolean; onChange: (next: FailedRow[]) => void }) {
+  const first = selected[0];
+  const other = first !== undefined && (first.provider !== row.provider || first.destination !== row.destination);
+  const checked = selected.some((s) => rowKey(s) === rowKey(row));
+  const why = row.messageId === null ? 'This message has no id, so it cannot be replayed.'
+    : !replayable ? 'Replay is not available for this destination.'
+      : other ? 'Messages of one destination are replayed together: clear the selection to choose from another.'
+        : null;
+  return (
+    <>
+      <input
+        type="checkbox"
+        aria-label={`Select ${row.messageId ?? 'message without an id'} for replay`}
+        checked={checked}
+        disabled={locked || why !== null}
+        title={why ?? undefined}
+        onChange={(e) => { onChange(e.target.checked ? [...selected, row] : selected.filter((s) => rowKey(s) !== rowKey(row))); }}
+        className={focus}
+      />
+      {why !== null && !locked ? <span className="sr-only">{why}</span> : null}
+    </>
   );
 }
 

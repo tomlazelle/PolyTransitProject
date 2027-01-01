@@ -123,6 +123,27 @@ public sealed class ConfigurationTests
     }
 
     [Fact]
+    public void The_replay_batch_limit_is_per_environment_and_defaults_to_fifty()
+    {
+        Assert.Equal(50, Parse(Valid()).Environments[0].ReplayBatchLimit);
+        var settings = Valid();
+        settings["Dashboard:Environments:0:ReplayBatchLimit"] = "5";
+        Assert.Equal(5, Parse(settings).Environments[0].ReplayBatchLimit);
+    }
+
+    [Theory]
+    [InlineData("0")]
+    [InlineData("201")]
+    [InlineData("-1")]
+    [InlineData("many")]
+    public void A_replay_batch_limit_outside_one_to_two_hundred_fails_startup_naming_the_setting(string value)
+    {
+        var settings = Valid();
+        settings["Dashboard:Environments:0:ReplayBatchLimit"] = value;
+        Assert.Contains("ReplayBatchLimit", Assert.Throws<InvalidOperationException>(() => Parse(settings)).Message);
+    }
+
+    [Fact]
     public void A_redaction_path_that_is_not_valid_fails_startup_naming_the_setting_not_its_value()
     {
         var settings = Valid();

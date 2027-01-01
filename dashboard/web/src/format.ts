@@ -1,4 +1,4 @@
-import type { CountQuality, FailureSource, InspectionEffect, StageName } from './api/schemas';
+import type { CountQuality, FailureSource, InspectionEffect, ReplayOutcome, StageName } from './api/schemas';
 
 const knownProviders: Record<string, string> = {
   rabbitmq: 'RabbitMQ',
@@ -52,4 +52,16 @@ export const effectNotice: Record<Exclude<InspectionEffect, 'none'>, { title: st
     title: 'RabbitMQ: looking takes messages and puts them back',
     text: 'RabbitMQ has no way to peek. To show these messages the dashboard takes them from the queue and puts them back straight away. They may change place in the queue and are briefly unavailable. Nothing is deleted or settled.',
   },
+};
+
+/** What happened to one message in a replay, in words. `unknown` is a send whose outcome is not known: it is never shown as a failure or as a success. */
+export const replayOutcomeName: Record<ReplayOutcome, string> = {
+  wouldReplay: 'Would be replayed',
+  replayed: 'Replayed',
+  skippedLocked: 'Skipped: held by someone else',
+  notFound: 'Not found',
+  unreplayable: 'Cannot be replayed',
+  failed: 'Failed',
+  incomplete: 'Not done',
+  unknown: 'Unknown: it may have been sent',
 };

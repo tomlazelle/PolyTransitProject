@@ -416,6 +416,31 @@ public sealed class AwsSnsSqsReliabilityTests(LocalStackFixture localStack)
     }
 
     [Fact]
+    public async Task A_cancelled_replay_stops_between_messages_and_reports_what_it_replayed_as_incomplete()
+    {
+        var contract = Unique("aws.admincancel"); var app = Unique("cancelapp");
+        var recorder = new Recorder();
+        var handler = new ScriptedHandler(recorder, (_, _, _) => Task.FromResult(InboundResult.Faulted("down")));
+        var ids = Enumerable.Range(0, 4).Select(_ => Guid.NewGuid()).ToArray();
+        await WithAsync(Transport(app), contract, handler, async publisher =>
+        {
+            foreach (var id in ids) await publisher.PublishAsync(Rich(contract, id), CancellationToken.None);
+            using var admin0 = new AwsFailedMessageAdmin(localStack.Options());
+            var deadline = DateTime.UtcNow + Wait;
+            while ((await admin0.CountEventsAsync(contract, app)).Count < ids.Length && DateTime.UtcNow < deadline) await Task.Delay(1000);
+            Assert.Equal(ids.Length, (await admin0.InspectEventsAsync(contract, app, limit: 10)).Count);
+
+            using var cancel = new CancellationTokenSource();
+            using var admin = new AwsFailedMessageAdmin(localStack.Options(), line => { if (line.StartsWith("replayed ", StringComparison.Ordinal)) cancel.Cancel(); });   // the operator cancels as soon as the first message is done
+            var report = await admin.ReplayEventsAsync(contract, app, new ReplayOptions(Limit: 10), cancel.Token);
+            Assert.Single(report.MessageIds);                  // the one that was done stays done and is reported
+            Assert.True(report.Incomplete);                    // a cancelled run says it did not finish
+            // The rest are still parked, not lost and not held (the replayed one may be parked again by this always-failing handler, so it is not counted).
+            Assert.Equal(ids.Length - 1, (await admin0.InspectEventsAsync(contract, app, limit: 10)).Count(m => m.MessageId != report.MessageIds[0]));
+        });
+    }
+
+    [Fact]
     public async Task Messages_that_are_not_polytransit_messages_stay_parked_and_a_gone_destination_is_reported_by_name()
     {
         var contract = Unique("aws.adminmissing"); var app = Unique("missingapp");
