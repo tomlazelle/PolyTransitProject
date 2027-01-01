@@ -59,7 +59,7 @@ export function ReplayPanel({ environment, selection, csrfToken, onBusy, onClear
     retry: (count, error) => !(error instanceof NotFoundError) && count < 2,
     retryDelay: (attempt) => 500 * (attempt + 1),
     staleTime: 0,
-    refetchInterval: (query) => (query.state.data?.state === 'finished' ? false : 1500),
+    refetchInterval: (query) => (query.state.data?.state === 'finished' || query.state.error instanceof NotFoundError ? false : 1500),
   });
   const cancel = useMutation({
     mutationFn: () => api.cancelReplay(environment, runId ?? '', csrfToken),
@@ -68,7 +68,8 @@ export function ReplayPanel({ environment, selection, csrfToken, onBusy, onClear
 
   const finished = run.data?.state === 'finished';
   const lost = run.isError && run.error instanceof NotFoundError;
-  const busy = preview.isPending || start.isPending || (runId !== null && !finished && !lost);
+  // The selection stays locked from the start of a run until the operator closes it (Done), so the results on screen always belong to the selection above them.
+  const busy = preview.isPending || start.isPending || (runId !== null && !lost);
   useEffect(() => { onBusy(busy); }, [busy, onBusy]);
   // If this panel goes away, the list must not stay locked.
   useEffect(() => () => { onBusy(false); }, [onBusy]);
@@ -169,7 +170,7 @@ function Progress({ run, error, cancelling, onCancel, onRetry, onDone, count }: 
       <p className="font-medium text-slate-900">{run.cancelled === true ? 'Replay cancelled.' : 'Replay finished.'} {tally.join(', ')}.</p>
       {run.finishedAt === null ? null : <p className="text-sm text-slate-700">Finished at {formatTime(run.finishedAt)}.</p>}
       {run.duplicateWarning === null ? null : <p role="alert" className="rounded-lg border border-amber-700 bg-amber-50 p-3 text-sm text-amber-950">{run.duplicateWarning}</p>}
-      {run.incomplete === true ? <p className="rounded-lg border border-amber-700 bg-amber-50 p-3 text-sm text-amber-950">Not every message was handled. Those marked “Not done” are still in the failure destination.</p> : null}
+      {run.incomplete === true ? <p className="rounded-lg border border-amber-700 bg-amber-50 p-3 text-sm text-amber-950">Not every message was handled. Those marked “Not done” were not replayed by this run: read each one’s note to see whether it is still in the failure destination.</p> : null}
       {run.auditRecorded === false ? <p role="alert" className="rounded-lg border border-red-700 bg-red-50 p-3 text-sm text-red-950">The outcome could not be recorded in the audit trail. Tell an administrator.</p> : null}
       <ItemTable items={run.items} columns="result" />
       <button type="button" onClick={onDone} className={primary}>Done</button>

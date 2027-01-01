@@ -195,6 +195,37 @@ describe('a replay in progress, and how it ends', () => {
     expect(new Headers(cancel?.[1]?.headers).get('X-CSRF-TOKEN')).toBe('csrf-token-1');
   });
 
+  it('keeps the selection locked after the run ends until the operator is done, so the results never sit under another selection', async () => {
+    const user = userEvent.setup();
+    renderApp('/e/prod/failed', signedIn(['replayer'], {
+      [PREVIEW]: () => json(replayPreview()),
+      [REPLAY]: () => json(replayStarted(), 202),
+      [RUN]: () => json(replayRun()),
+    }));
+    await select(user, 'm-1');
+    await user.click(await screen.findByRole('button', { name: 'Preview replay' }));
+    await user.click(await screen.findByRole('button', { name: 'Replay 1 message' }));
+    await screen.findByRole('table', { name: 'What the replay did' });
+    expect(screen.getByRole('checkbox', { name: 'Select m-1 for replay' })).toBeDisabled();
+    expect(screen.getByRole('checkbox', { name: 'Select m-2 for replay' })).toBeDisabled();
+    await user.click(screen.getByRole('button', { name: 'Done' }));
+    expect(screen.getByRole('checkbox', { name: 'Select m-2 for replay' })).toBeEnabled();
+  });
+
+  it('does not tell the operator that a message not done is still in the failure destination', async () => {
+    const user = userEvent.setup();
+    renderApp('/e/prod/failed', signedIn(['replayer'], {
+      [PREVIEW]: () => json(replayPreview()),
+      [REPLAY]: () => json(replayStarted(), 202),
+      [RUN]: () => json(replayRun({ incomplete: true, items: [replayItem({ outcome: 'incomplete', target: null, detail: 'Not replayed. It may not be in the failure destination any more, or another operator may hold it.' })] })),
+    }));
+    await select(user, 'm-1');
+    await user.click(await screen.findByRole('button', { name: 'Preview replay' }));
+    await user.click(await screen.findByRole('button', { name: 'Replay 1 message' }));
+    expect(await screen.findByText(/Not every message was handled/)).toHaveTextContent(/read each one’s note/);
+    expect(screen.queryByText(/are still in the failure destination/)).not.toBeInTheDocument();
+  });
+
   it('says a send that timed out is unknown, never failed, and warns of a duplicate', async () => {
     const user = userEvent.setup();
     renderApp('/e/prod/failed', signedIn(['replayer'], {

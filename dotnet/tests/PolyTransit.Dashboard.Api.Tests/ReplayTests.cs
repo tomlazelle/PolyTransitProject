@@ -90,7 +90,8 @@ public sealed class ReplayTests : IAsyncLifetime
         Assert.True(result.GetProperty("dryRun").GetBoolean());
         Assert.Equal("wouldReplay", Item(result, "m-1").GetProperty("outcome").GetString());
         Assert.Equal("application billing", Item(result, "m-1").GetProperty("target").GetString());
-        Assert.Equal("notFound", Item(result, "gone").GetProperty("outcome").GetString());
+        Assert.Equal("incomplete", Item(result, "gone").GetProperty("outcome").GetString());   // the first check did not find it
+        Assert.DoesNotContain("gone", p.Replays.SelectMany(r => r.Ids));
         Assert.All(p.Replays, r => Assert.True(r.DryRun));   // nothing was sent or settled
         Assert.Equal(2, (await p.InspectAsync(new FailedMessageScope("prod"), "errors", new FailedMessageSelection(["m-1", "m-2"]))).Records.Count);
         var record = Assert.Single(app.Audit.Records);
@@ -225,10 +226,10 @@ public sealed class ReplayTests : IAsyncLifetime
         var run = await FinishedAsync(app, runId);
         Assert.Equal("replayed", Item(run, "m-1").GetProperty("outcome").GetString());
         Assert.Equal("application billing", Item(run, "m-1").GetProperty("target").GetString());
-        Assert.Equal("notFound", Item(run, "gone").GetProperty("outcome").GetString());
+        Assert.Equal("incomplete", Item(run, "gone").GetProperty("outcome").GetString());
         Assert.True(run.GetProperty("auditRecorded").GetBoolean());
         var live = Assert.Single(p.Replays, r => !r.DryRun);
-        Assert.Equal(["gone", "m-1", "m-2"], live.Ids.Order().ToArray());
+        Assert.Equal(["m-1", "m-2"], live.Ids.Order().ToArray());   // an id the first check did not find is never sent
         Assert.Equal("errors", live.Destination);   // the configured destination id, resolved by the provider; never an address from the request
 
         var record = Assert.Single(app.Audit.Records);
@@ -236,7 +237,7 @@ public sealed class ReplayTests : IAsyncLifetime
         Assert.Equal("user-1", record.Actor.Subject);
         Assert.Equal(AuditResults.Accepted, record.Result);
         Assert.Equal(new[] { "gone", "m-1", "m-2" }, record.MessageIds.Order().ToArray());
-        Assert.Equal(new[] { ("gone", "notFound"), ("m-1", "replayed"), ("m-2", "replayed") }, record.Outcomes.Select(o => (o.MessageId, o.Outcome)).OrderBy(o => o.MessageId).ToArray());
+        Assert.Equal(new[] { ("gone", "incomplete"), ("m-1", "replayed"), ("m-2", "replayed") }, record.Outcomes.Select(o => (o.MessageId, o.Outcome)).OrderBy(o => o.MessageId).ToArray());
     }
 
     [Fact]
@@ -542,14 +543,52 @@ public sealed class ReplayTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task A_message_another_operator_already_replayed_is_reported_not_found_not_failed()
+    public async Task A_message_another_operator_already_replayed_is_not_sent_again_and_is_not_a_failure()
     {
         var p = Rabbit(Msg("m-1"));
         await using var app = await AppAsync(Replayer, p);
         await FinishedAsync(app, await StartAsync(app, ["m-1"]));
         var run = await FinishedAsync(app, await StartAsync(app, ["m-1"]));
-        Assert.Equal("notFound", Item(run, "m-1").GetProperty("outcome").GetString());
-        Assert.Equal(2, p.Replays.Count(r => !r.DryRun));
+        var item = Item(run, "m-1");
+        Assert.Equal("incomplete", item.GetProperty("outcome").GetString());
+        Assert.Contains("not found when the failure destination was checked", item.GetProperty("detail").GetString());
+        Assert.Single(p.Replays, r => !r.DryRun);   // the second run had nothing to send
+        Assert.Equal(AuditResults.Rejected, app.Audit.Records.Last().Result);
+    }
+
+    [Fact]
+    public async Task A_run_that_stops_on_a_failed_send_is_audited_failed_even_after_an_earlier_success()
+    {
+        var p = Rabbit(Msg("m-1"), Msg("m-2"), Msg("m-3"));
+        p.StopAfterFirst = true;
+        await using var app = await AppAsync(Replayer, p);
+        var run = await FinishedAsync(app, await StartAsync(app, ["m-1", "m-2", "m-3"]));
+        Assert.Equal("replayed", Item(run, "m-1").GetProperty("outcome").GetString());
+        Assert.Equal("failed", Item(run, "m-2").GetProperty("outcome").GetString());
+        Assert.Equal("incomplete", Item(run, "m-3").GetProperty("outcome").GetString());
+        Assert.Equal(AuditResults.Failed, Assert.Single(app.Audit.Records).Result);
+    }
+
+    [Fact]
+    public async Task A_send_that_timed_out_is_an_unknown_outcome_with_the_duplicate_warning()
+    {
+        var p = Rabbit(Msg("m-1"), Msg("m-2"));
+        p.StopAfterFirst = p.StopUnknown = true;
+        await using var app = await AppAsync(Replayer, p);
+        var run = await FinishedAsync(app, await StartAsync(app, ["m-1", "m-2"]));
+        Assert.Equal("unknown", Item(run, "m-2").GetProperty("outcome").GetString());
+        Assert.Contains("duplicate", Item(run, "m-2").GetProperty("warnings")[0].GetString());
+        Assert.Equal(AuditResults.Unknown, Assert.Single(app.Audit.Records).Result);
+    }
+
+    [Fact]
+    public async Task A_request_refused_as_a_whole_still_records_an_outcome_for_every_id()
+    {
+        var p = Rabbit(Msg("v-1", FailureStage.Validation), Msg("ok"));
+        await using var app = await AppAsync(Replayer, p);
+        Assert.Equal(HttpStatusCode.Conflict, (await ReplayAsync(app, ["v-1", "ok"])).StatusCode);
+        var record = Assert.Single(app.Audit.Records);
+        Assert.Equal(new[] { ("ok", "not-attempted"), ("v-1", "acknowledgement-required") }, record.Outcomes.Select(o => (o.MessageId, o.Outcome)).OrderBy(o => o.MessageId).ToArray());
     }
 
     [Fact]

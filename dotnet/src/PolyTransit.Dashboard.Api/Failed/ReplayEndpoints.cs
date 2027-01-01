@@ -92,10 +92,13 @@ public sealed class ReplayEndpoints : IDashboardEndpointModule
         var action = await trail.BeginAsync(http, dryRun ? AuditActions.ReplayDryRun : AuditActions.ReplayExecute, entry.Name, target.Provider.Provider, destination, ids);
         var scope = new FailedMessageScope(entry.Name);
         var completed = false;
+        // Every requested id gets an outcome, also when the whole request is refused: the record says what happened to each message (nothing).
+        IReadOnlyList<AuditMessageOutcome> Unprocessed(string outcome, IReadOnlySet<string>? marked = null, string markedOutcome = "") =>
+            [.. ids.Order(StringComparer.Ordinal).Select(id => new AuditMessageOutcome(id, marked is not null && marked.Contains(id) ? markedOutcome : outcome))];
         async Task<IResult> Refuse(string result, string code, int status, string title, string? detail = null)
         {
             completed = true;
-            await action.CompleteAsync(new AuditCompletion(result, Detail: detail ?? code), CancellationToken.None);
+            await action.CompleteAsync(new AuditCompletion(result, Unprocessed("not-attempted"), detail ?? code), CancellationToken.None);
             return Problem(status, title, code);
         }
 
@@ -108,32 +111,34 @@ public sealed class ReplayEndpoints : IDashboardEndpointModule
             {
                 var failed = DashboardEndpoints.ProviderError(ex);
                 completed = true;
-                await action.CompleteAsync(new AuditCompletion(ex.Kind == ProviderFailureKind.Failed || ex.Kind == ProviderFailureKind.ResourceMissing ? AuditResults.Failed : AuditResults.Rejected, Detail: "inspect:" + ex.Kind), CancellationToken.None);
+                await action.CompleteAsync(new AuditCompletion(ex.Kind == ProviderFailureKind.Failed || ex.Kind == ProviderFailureKind.ResourceMissing ? AuditResults.Failed : AuditResults.Rejected, Unprocessed("not-attempted"), "inspect:" + ex.Kind), CancellationToken.None);
                 return failed;
             }
             var stages = inspected.Records.Where(r => r.MessageId is not null).GroupBy(r => r.MessageId!, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.First().FailureStage, StringComparer.Ordinal);
+            // Only a message the inspection saw is replayed: its stage is known, so the validation warning cannot be missed. One the inspection did not return (gone, or held by another reader just now) is left alone.
+            var checkedIds = ids.Where(stages.ContainsKey).ToList();
             var validationIds = ids.Where(id => stages.TryGetValue(id, out var s) && s == FailureStage.Validation).Order(StringComparer.Ordinal).ToList();
 
             if (dryRun)
             {
-                FailedMessageReplayReport preview;
-                try { preview = await target.Provider.ReplayAsync(scope, destination, new FailedMessageSelection(ids), dryRun: true, http.RequestAborted); }
+                FailedMessageReplayReport? preview = null;
+                try { if (checkedIds.Count > 0) preview = await target.Provider.ReplayAsync(scope, destination, new FailedMessageSelection(checkedIds), dryRun: true, http.RequestAborted); }
                 catch (FailedMessageProviderException ex)
                 {
                     var failed = DashboardEndpoints.ProviderError(ex);
                     completed = true;
-                    await action.CompleteAsync(new AuditCompletion(ex.Kind is ProviderFailureKind.Failed or ProviderFailureKind.ResourceMissing ? AuditResults.Failed : AuditResults.Rejected, Detail: "preview:" + ex.Kind), CancellationToken.None);
+                    await action.CompleteAsync(new AuditCompletion(ex.Kind is ProviderFailureKind.Failed or ProviderFailureKind.ResourceMissing ? AuditResults.Failed : AuditResults.Rejected, Unprocessed("not-attempted"), "preview:" + ex.Kind), CancellationToken.None);
                     return failed;
                 }
                 var items = Items(ids, preview, stages, cancelled: false);
                 completed = true;
                 await action.CompleteAsync(new AuditCompletion(AuditResults.DryRun, [.. items.Select(i => new AuditMessageOutcome(i.MessageId, i.Outcome, null))]), CancellationToken.None);
-                if (preview.Failure is not null) log.LogWarning("Replay preview on {Environment}/{Destination} stopped early: {Failure}", entry.Name, destination, preview.Failure);
+                if (preview?.Failure is not null) log.LogWarning("Replay preview on {Environment}/{Destination} stopped early: {Failure}", entry.Name, destination, preview.Failure);
                 return Results.Ok(new
                 {
                     dryRun = true,
                     items,
-                    incomplete = preview.Incomplete || items.Any(i => i.Outcome == "incomplete"),
+                    incomplete = (preview?.Incomplete ?? true) || items.Any(i => i.Outcome == "incomplete"),
                     requiresAcknowledgement = validationIds.Count > 0,
                     validationIds,
                     batchLimit = entry.ReplayBatchLimit,
@@ -143,7 +148,7 @@ public sealed class ReplayEndpoints : IDashboardEndpointModule
             if (validationIds.Count > 0 && request.AcknowledgeValidation != true)
             {
                 completed = true;
-                await action.CompleteAsync(new AuditCompletion(AuditResults.Rejected, [.. validationIds.Select(id => new AuditMessageOutcome(id, "acknowledgement-required"))], "validation failures were not acknowledged"), CancellationToken.None);
+                await action.CompleteAsync(new AuditCompletion(AuditResults.Rejected, Unprocessed("not-attempted", validationIds.ToHashSet(StringComparer.Ordinal), "acknowledgement-required"), "validation failures were not acknowledged"), CancellationToken.None);
                 return Results.Json(new { title = "Some of these messages failed validation and will fail again. Acknowledge that to replay them.", code = "acknowledgement-required", status = 409, validationIds }, statusCode: 409);
             }
 
@@ -173,7 +178,9 @@ public sealed class ReplayEndpoints : IDashboardEndpointModule
             ProviderFailureKind? refused = null;
             var cancelled = false;
             var timedOut = false;
-            try { report = await provider.ReplayAsync(scope, run.Destination, new FailedMessageSelection(run.MessageIds), dryRun: false, run.Token); }
+            // Only ids the inspection saw are sent (see HandleAsync); the rest are reported as not checked.
+            var sendIds = run.MessageIds.Where(stages.ContainsKey).ToList();
+            try { if (sendIds.Count > 0) report = await provider.ReplayAsync(scope, run.Destination, new FailedMessageSelection(sendIds), dryRun: false, run.Token); }
             catch (OperationCanceledException) when (run.Token.IsCancellationRequested) { cancelled = true; }
             // A cancellation nobody asked for is a timeout inside the broker's client: a send may have been accepted, so it is an unknown outcome, never "cancelled".
             catch (OperationCanceledException) { timedOut = true; }
@@ -185,7 +192,9 @@ public sealed class ReplayEndpoints : IDashboardEndpointModule
             var items = timedOut ? TimedOut(run.MessageIds, stages)
                 : refused is { } kind ? Refused(run.MessageIds, kind, stages)
                 : Items(run.MessageIds, report, stages, stopped);
+            // A run that stopped on a failure is a failed run even if it replayed some messages first: the failed one may not be identifiable, and "accepted" would hide it.
             var result = ResultOf(items);
+            if (report?.Failure is not null && result == AuditResults.Accepted) result = AuditResults.Failed;
             // Cancelled means the cancel stopped something: a click that came after the last message was handled changed nothing.
             var wasCancelled = stopped && items.Any(i => i.Outcome == "incomplete");
             var recorded = true;
@@ -249,6 +258,7 @@ public sealed class ReplayEndpoints : IDashboardEndpointModule
         {
             stages.TryGetValue(id, out var stage);
             var warnings = stage == FailureStage.Validation ? new List<string> { ValidationWarning } : [];
+            if (!stages.ContainsKey(id)) { list.Add(NotChecked(id)); continue; }
             if (!byId.TryGetValue(id, out var item))
             {
                 list.Add(new ReplayRunItem(id, "incomplete", null, cancelled ? CancelledDetail : StoppedDetail, StageName(stage), warnings));
@@ -262,10 +272,14 @@ public sealed class ReplayEndpoints : IDashboardEndpointModule
     }
 
     private static List<ReplayRunItem> TimedOut(IReadOnlyList<string> ids, IReadOnlyDictionary<string, FailureStage?> stages) =>
-        [.. ids.Order(StringComparer.Ordinal).Select(id => new ReplayRunItem(id, "unknown", null, DetailOf(ReplayOutcome.Unknown, false), stages.TryGetValue(id, out var s) ? StageName(s) : null, [DuplicateWarning]))];
+        [.. ids.Order(StringComparer.Ordinal).Select(id => !stages.ContainsKey(id) ? NotChecked(id)
+            : new ReplayRunItem(id, "unknown", null, DetailOf(ReplayOutcome.Unknown, false), StageName(stages[id]), [DuplicateWarning]))];
+
+    /// <summary>An id the first check did not find is never sent, whatever happened to the others.</summary>
+    private static ReplayRunItem NotChecked(string id) => new(id, "incomplete", null, NotCheckedDetail, null, []);
 
     private static List<ReplayRunItem> Refused(IReadOnlyList<string> ids, ProviderFailureKind kind, IReadOnlyDictionary<string, FailureStage?> stages) =>
-        [.. ids.Order(StringComparer.Ordinal).Select(id => new ReplayRunItem(id, "failed", null, kind switch
+        [.. ids.Order(StringComparer.Ordinal).Select(id => !stages.ContainsKey(id) ? NotChecked(id) : new ReplayRunItem(id, "failed", null, kind switch
         {
             ProviderFailureKind.PermissionDenied => "The dashboard's identity may not replay here. Nothing was changed.",
             ProviderFailureKind.Unsupported => "This provider cannot replay here. Nothing was changed.",
@@ -275,6 +289,7 @@ public sealed class ReplayEndpoints : IDashboardEndpointModule
         }, stages.TryGetValue(id, out var s) ? StageName(s) : null, []))];
 
     private const string CancelledDetail = "Cancelled before this message was reached. If a send was in progress when you cancelled, a copy may exist: check the failure destination.";
+    private const string NotCheckedDetail = "Not replayed. It was not found when the failure destination was checked first: it may not be there any more, or another operator may hold it.";
     private const string StoppedDetail = "The replay stopped before this message was reached.";
 
     /// <summary>An id the provider did not report on is not necessarily "not reached": it may be missing or held by someone else, and the provider says it does not know which.</summary>

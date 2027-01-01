@@ -42,6 +42,10 @@ public sealed class InspectableProvider(string provider, string environment, Ins
     /// <summary>The report has a null entry, which the host cannot map: as an unforeseen bug would break it after the provider returned.</summary>
     public bool ReplayReportIsBroken { get; set; }
 
+    /// <summary>Like the cloud admins: the first message after the first is not accepted and the run stops with a failure. <see cref="StopUnknown"/> makes that send a timeout.</summary>
+    public bool StopAfterFirst { get; set; }
+    public bool StopUnknown { get; set; }
+
     /// <summary>When set, listing destinations throws it.</summary>
     public Exception? ListFailure { get; set; }
 
@@ -110,6 +114,12 @@ public sealed class InspectableProvider(string provider, string environment, Ins
             var outcome = dryRun ? ReplayOutcome.WouldReplay : ReplayOutcomeFor(id);
             items.Add(new ReplayItem(id, outcome, "application billing", outcome == ReplayOutcome.Incomplete ? ReplayDetails.NotReportedPrefix + " why (missing, held, or not reached)." : null));
             if (outcome == ReplayOutcome.Replayed) lock (_gate) _messages[destinationId].RemoveAll(m => m.MessageId == id);
+        }
+        if (StopAfterFirst && !dryRun && items.Count > 1)
+        {
+            items[1] = new ReplayItem(items[1].MessageId, StopUnknown ? ReplayOutcome.Unknown : ReplayOutcome.Failed, "application billing", "stopped");
+            for (var i = 2; i < items.Count; i++) items[i] = new ReplayItem(items[i].MessageId, ReplayOutcome.Incomplete, null, "stopped");
+            return new FailedMessageReplayReport(false, items, true, "the copy was not accepted");
         }
         if (ReplayReportIsBroken) items.Add(null!);
         return new FailedMessageReplayReport(dryRun, items, items.Any(i => i?.Outcome == ReplayOutcome.Incomplete), null);

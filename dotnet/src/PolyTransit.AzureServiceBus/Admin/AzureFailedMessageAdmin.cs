@@ -139,6 +139,8 @@ public sealed class AzureFailedMessageAdmin : IAsyncDisposable
         if (limit is < 1 or > MaxLimit) throw new ArgumentOutOfRangeException(nameof(options), $"Limit (or the number of ids) must be between 1 and {MaxLimit}");
         var replayed = new List<string>();
         string? failure = null;
+        string? failedId = null;   // the message whose copy was not accepted
+        var outcomeUnknown = false;   // that send timed out: the copy may exist
         var incomplete = false;
         await using var receiver = open(_client);
         try
@@ -200,6 +202,8 @@ public sealed class AzureFailedMessageAdmin : IAsyncDisposable
                         catch (Exception ex) when (ex is not OperationCanceledException && !IsRefused(ex) && ex is not ServiceBusException { Reason: ServiceBusFailureReason.MessagingEntityNotFound })
                         {
                             failure = $"The copy of {id} was not accepted ({ex.GetType().Name}: {ex.Message}); the original stays in the dead-letter queue and the replay stopped.";
+                            failedId = id;
+                            outcomeUnknown = ex is TimeoutException or ServiceBusException { Reason: ServiceBusFailureReason.ServiceTimeout or ServiceBusFailureReason.ServiceCommunicationProblem };
                             Audit($"replay stopped {entity} {id}: {failure}");
                             held.Add(original);
                             continue;
@@ -228,15 +232,17 @@ public sealed class AzureFailedMessageAdmin : IAsyncDisposable
         catch (Exception ex) when ((IsRefused(ex) || ex is TransportResourceMissingException || ex is OperationCanceledException || ex is ServiceBusException { Reason: ServiceBusFailureReason.MessagingEntityNotFound }) && replayed.Count > 0 && !options.DryRun)
         {
             // Some messages are already gone from the dead-letter queue: the caller must learn which, so this is a report, not an exception.
-            failure = $"The replay stopped after {replayed.Count} message(s): {ex.GetType().Name}: {ex.Message}";
-            Audit($"replay stopped {entity}: {failure}");
-            return new ReplayReport(replayed, false, failure, false);
+            // A cancellation the caller asked for is not a failure, but the run did not do everything it was asked to.
+            var cancelledByCaller = ex is OperationCanceledException && ct.IsCancellationRequested;
+            failure = cancelledByCaller ? null : $"The replay stopped after {replayed.Count} message(s): {ex.GetType().Name}: {ex.Message}";
+            Audit($"replay stopped {entity}: {(failure ?? "cancelled")}");
+            return new ReplayReport(replayed, cancelledByCaller, failure, false);
         }
         catch (Exception ex) when (IsRefused(ex)) { throw Refusal(TransportCapabilities.FailedMessageReplay, "Replaying needs receive rights on the dead-letter queue and send rights on the destination (the Azure Service Bus Data Receiver and Data Sender roles).", ex); }
         catch (ServiceBusException ex) when (ex.Reason == ServiceBusFailureReason.MessagingEntityNotFound) { throw Missing(ex, entity); }
         if (ct.IsCancellationRequested) incomplete = true;   // a cancelled run did not do everything it was asked to
         if (wanted is null && replayed.Count >= limit && failure is null) incomplete = true;   // the limit stopped the run: more may remain (naming ids is complete when they were handled)
-        return new ReplayReport(replayed, incomplete, failure, false);
+        return new ReplayReport(replayed, incomplete, failure, false, failedId, outcomeUnknown);
     }
 
     private static string IdOf(ServiceBusReceivedMessage m) => m.ApplicationProperties.TryGetValue(MessageHeaders.MessageId, out var v) && v?.ToString() is { Length: > 0 } text ? text : m.MessageId;
@@ -395,4 +401,6 @@ public sealed record ReplayOptions(IReadOnlyCollection<string>? MessageIds = nul
 /// <param name="Incomplete">More messages remain than this run was allowed to take.</param>
 /// <param name="Failure">Why the run stopped, or null.</param>
 /// <param name="DryRun">Nothing was sent or settled.</param>
-public sealed record ReplayReport(IReadOnlyList<string> MessageIds, bool Incomplete, string? Failure, bool DryRun);
+/// <param name="FailedMessageId">The message whose copy the broker did not accept (it stays in the dead-letter queue), when the run stopped on that.</param>
+/// <param name="OutcomeUnknown">The send of <see cref="FailedMessageId"/> timed out: the copy may exist, so a duplicate is possible.</param>
+public sealed record ReplayReport(IReadOnlyList<string> MessageIds, bool Incomplete, string? Failure, bool DryRun, string? FailedMessageId = null, bool OutcomeUnknown = false);
