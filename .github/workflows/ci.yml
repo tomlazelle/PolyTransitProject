@@ -111,8 +111,8 @@ jobs:
           for project in src/PolyTransit.Dashboard.Api/PolyTransit.Dashboard.Api.csproj src/PolyTransit.Dashboard.Providers/PolyTransit.Dashboard.Providers.csproj; do
             dotnet list "$project" package --vulnerable --include-transitive 2>&1 | tee /tmp/vulnerable.txt
             # `dotnet list package` exits 0 even when it finds something or cannot read the vulnerability feed (warning NU1900),
-            # so only an explicit "has no vulnerable packages" counts as clean.
-            if ! grep -q "has no vulnerable packages" /tmp/vulnerable.txt; then status=1; fi
+            # so a NU1900 anywhere in the report fails the job, and only an explicit "has no vulnerable packages" counts as clean.
+            if grep -q "NU1900" /tmp/vulnerable.txt || ! grep -q "has no vulnerable packages" /tmp/vulnerable.txt; then status=1; fi
           done
           exit $status
 

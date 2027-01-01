@@ -1,17 +1,20 @@
-# Secret scanning (CI job "dashboard-security-scans"). The default gitleaks rules apply; the entries below are test fixtures
-# that look like credentials on purpose (a detector's own test input, or a fixed signing key for a throwaway
-# container). Add a path here only for a value that is fake, and say why.
+# Secret scanning (CI job "dashboard-security-scans"). The default gitleaks rules apply to every file. The entries below
+# allow only the exact fake values that look like credentials on purpose (a detector's own test input, a fixed signing key
+# of a throwaway container, the public Azurite key), never a whole file: a real credential added next to one is still found.
+# Add a value here only when it is fake, and say why.
 title = "PolyTransit"
 
 [extend]
 useDefault = true
 
 [allowlist]
-description = "Fake credentials used as test input or by throwaway test containers"
-paths = [
-  '''dashboard/web/scripts/scan-bundle\.test\.mjs''',                        # the bundle scanner's own positive samples
-  '''tools/public_smoke/checks/registry_image\.py''',                        # signing key of a container started by the smoke check
-  '''packaging/verify-registry-image\.sh''',                                 # same, for the package verification
-  '''dotnet/tests/PolyTransit\.IntegrationTests/BodyStoreContractTests\.cs''',  # a connection string to a Testcontainers database
-  '''dotnet/tests/PolyTransit\.ContractRegistry\.Tests/RegistryAuthTests\.cs''', # a test signing key
+description = "Exact fake credentials used as test input or by throwaway test containers"
+regexTarget = "secret"
+regexes = [
+  '''^AKIAABCDEFGHIJKLMNOP$''',                                          # dashboard/web/scripts/scan-bundle.test.mjs: the bundle scanner's positive sample
+  '''^eyJhbGciOiJIUzI1NiJ9\.eyJzdWIiOiIxMjM0NTY3ODkwIn0\.abcdefghijk$''',  # same file: a sample JWT
+  '''^smoke-signing-key-0123456789abcdefghij$''',                          # tools/public_smoke/checks/registry_image.py: signing key of a container the check starts
+  '''^verify-signing-key-verify-signing-key-0123456789$''',               # packaging/verify-registry-image.sh: same
+  '''^test-signing-key-test-signing-key-0123456789$''',                   # dotnet/tests/PolyTransit.ContractRegistry.Tests/RegistryAuthTests.cs
+  '''^Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==$''',  # BodyStoreContractTests.cs: the published Azurite (storage emulator) development key
 ]

@@ -583,10 +583,14 @@ public sealed class RepairTests : IAsyncLifetime
         await app.Registry.SeedAsync("orders.order-submitted", "1.2", CatalogApp.Schema("note"));
 
         await app.PostAsync(Check, Body(version: "1.2", payload: "{\"orderId\":\"o-2\",\"note\":\"" + Note + "-edited\"}"));
-        await app.PostAsync(Check, Body(version: "1.2", payload: "{\"orderId\":42,\"note\":\"" + Note + "-bad\"}"));     // breaks the contract
+        await app.PostAsync(Check, Body(version: "1.2", payload: "{\"orderId\":42,\"note\":\"" + Note + "-bad\"}"));     // the preview of an edit that breaks the contract
+        var refused = await app.PostAsync(Send, Body(version: "1.2", payload: "{\"orderId\":42,\"note\":\"" + Note + "-refused\"}", key: "submission-logs-0"));   // and the send of one
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, refused.StatusCode);
+        Assert.Empty(p.Repairs);                                       // nothing was sent
         var sent = await app.PostAsync(Send, Body(version: "1.2", payload: "{\"orderId\":\"o-2\",\"note\":\"" + Note + "-sent\"}", key: "submission-logs-1"));
 
         Assert.Equal(HttpStatusCode.OK, sent.StatusCode);
+        Assert.Single(p.Repairs);
         Assert.NotEmpty(logs.Lines);   // logging was on, so absence means something
         Assert.DoesNotContain(logs.Lines, l => l.Contains(Note));
     }

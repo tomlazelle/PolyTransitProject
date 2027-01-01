@@ -213,7 +213,8 @@ public abstract class DashboardConformanceTests
         while (DateTime.UtcNow < deadline)
         {
             arrived.AddRange(await arena.ReadTargetAsync());
-            left = await arena.FailedDepthAsync();
+            // A fresh look at the failure destination, not its approximate depth: the original must still be there to be found.
+            left = (await provider.InspectAsync(Scope, arena.DestinationId, new FailedMessageSelection())).Records.Count;
             if (arrived.Count + left == 1) break;   // counts on SQS lag the move by a moment
             await Task.Delay(500);
         }
