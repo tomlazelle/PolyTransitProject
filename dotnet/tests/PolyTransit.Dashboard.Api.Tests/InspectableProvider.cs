@@ -137,6 +137,9 @@ public sealed class InspectableProvider(string provider, string environment, Ins
     /// <summary>What a repair reports (default: accepted, and the original leaves the destination).</summary>
     public RepairOutcome RepairOutcomeIs { get; set; } = RepairOutcome.Accepted;
 
+    /// <summary>Whether the original could be removed after the copy was accepted.</summary>
+    public bool RepairSettles { get; set; } = true;
+
     /// <summary>When set, a repair throws it instead of reporting.</summary>
     public Exception? RepairFailure { get; set; }
 
@@ -149,6 +152,6 @@ public sealed class InspectableProvider(string provider, string environment, Ins
         if (RepairFailure is { } failure) throw failure;
         if (RepairGate is { } gate) await gate.Task.WaitAsync(cancellationToken);
         if (RepairOutcomeIs == RepairOutcome.Accepted) lock (_gate) _messages[destinationId].RemoveAll(m => m.MessageId == originalMessageId);
-        return new FailedMessageRepairReport(RepairOutcomeIs, "application billing", "scripted");
+        return new FailedMessageRepairReport(RepairOutcomeIs, "application billing", "scripted", RepairSettles);
     }
 }

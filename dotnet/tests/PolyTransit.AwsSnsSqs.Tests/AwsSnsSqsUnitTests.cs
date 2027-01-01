@@ -210,7 +210,7 @@ public class AwsSnsSqsUnitTests
         var original = new Dictionary<string, string>
         {
             [Messages.MessageHeaders.MessageId] = "canonical", [Messages.MessageHeaders.CausationId] = "cause", [Messages.MessageHeaders.TraceParent] = "00-trace", [Messages.MessageHeaders.Source] = "billing",
-            [Messages.MessageHeaders.RetryCount] = "3", [Messages.MessageHeaders.RetryReason] = "boom", ["x-error-consumer"] = "shipping", ["x-invalid-errors"] = "[]", [Messages.MessageHeaders.ReplayCount] = "1",
+            [Messages.MessageHeaders.RetryCount] = "3", [Messages.MessageHeaders.RetryReason] = "boom", ["x-error-consumer"] = "shipping", ["x-invalid-errors"] = "[]", [Messages.MessageHeaders.ReplayCount] = "1", [Messages.MessageHeaders.ReplayedAt] = "2026-12-30T10:00:00.000Z", [Messages.MessageHeaders.ReplayedFrom] = "q",
         };
         var h = AwsFailedMessageAdmin.ReplayHeaders(original, "q__dlq");
         Assert.Equal("canonical", h[Messages.MessageHeaders.MessageId]);
@@ -236,7 +236,7 @@ public class AwsSnsSqsUnitTests
         Assert.Equal("corr", h[Messages.MessageHeaders.CorrelationId]);
         Assert.Equal("cause", h[Messages.MessageHeaders.CausationId]);
         Assert.Equal("00-trace", h[Messages.MessageHeaders.TraceParent]);
-        Assert.DoesNotContain(h.Keys, k => k.StartsWith("x-retry-") || k.StartsWith("x-error-") || k is Messages.MessageHeaders.ReplayedAt or Messages.MessageHeaders.ReplayedFrom);
+        Assert.DoesNotContain(h.Keys, k => k.StartsWith("x-retry-") || k.StartsWith("x-error-") || k is Messages.MessageHeaders.ReplayCount or Messages.MessageHeaders.ReplayedAt or Messages.MessageHeaders.ReplayedFrom);
         Assert.Equal("canonical", original[Messages.MessageHeaders.MessageId]);   // the original set is not touched
     }
 

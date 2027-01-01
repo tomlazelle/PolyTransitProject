@@ -167,7 +167,8 @@ public abstract class FailedMessageProviderBase : IFailedMessageProvider
             var item = report.Items.FirstOrDefault(i => string.Equals(i?.MessageId, originalMessageId, StringComparison.Ordinal));
             return item?.Outcome switch
             {
-                ReplayOutcome.Replayed => new FailedMessageRepairReport(RepairOutcome.Accepted, item.Target ?? target),
+                // The copy was accepted. If the run also stopped on a failure, the original may not have been removed (the admins report that as a failure after the id): say so instead of claiming it was.
+                ReplayOutcome.Replayed => new FailedMessageRepairReport(RepairOutcome.Accepted, item.Target ?? target, OriginalSettled: report.Failure is null),
                 ReplayOutcome.Failed => new FailedMessageRepairReport(RepairOutcome.Rejected, item.Target ?? target, item.Detail),
                 ReplayOutcome.Unknown => new FailedMessageRepairReport(RepairOutcome.Unknown, item.Target ?? target, item.Detail),
                 ReplayOutcome.SkippedLocked => new FailedMessageRepairReport(RepairOutcome.NotDone, target, "Another operator or consumer holds the original."),

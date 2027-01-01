@@ -285,6 +285,17 @@ describe('checking and sending a repair', () => {
     expect(document.querySelectorAll('img, script')).toHaveLength(0);
   });
 
+  it('leaves no check result in the shared cache once the panel is closed', async () => {
+    const user = userEvent.setup();
+    const h = renderApp(messagePath, signedIn(ROLES, { [CHECK]: () => json(repairCheck({ diff: [{ path: '$.note', kind: 'changed', before: '"PAYLOAD-SENTINEL"', after: '"x"' }] })) }));
+    await openPanel(user);
+    await chooseVersion(user);
+    await user.click(screen.getByRole('button', { name: 'Check the edit' }));
+    await screen.findByText('"PAYLOAD-SENTINEL"');
+    await user.click(screen.getByRole('button', { name: 'Hide payload' }));
+    await waitFor(() => { expect(h.queryClient.getMutationCache().getAll()).toHaveLength(0); });
+  });
+
   it('closes the panel without sending anything', async () => {
     const user = userEvent.setup();
     const h = renderApp(messagePath, signedIn());

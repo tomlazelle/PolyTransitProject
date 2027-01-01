@@ -210,7 +210,7 @@ public sealed class AwsFailedMessageAdmin : IDisposable
     {
         var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var (key, value) in original)
-            if (key is not (MessageHeaders.RetryCount or MessageHeaders.RetryReason or MessageHeaders.RetryTimestamp) && !key.StartsWith("x-error-", StringComparison.OrdinalIgnoreCase) && !key.StartsWith("x-invalid-", StringComparison.OrdinalIgnoreCase))
+            if (key is not (MessageHeaders.RetryCount or MessageHeaders.RetryReason or MessageHeaders.RetryTimestamp or MessageHeaders.ReplayCount or MessageHeaders.ReplayedAt or MessageHeaders.ReplayedFrom) && !key.StartsWith("x-error-", StringComparison.OrdinalIgnoreCase) && !key.StartsWith("x-invalid-", StringComparison.OrdinalIgnoreCase))
                 headers[key] = value;
         headers[MessageHeaders.MessageId] = repair.NewMessageId;
         headers[MessageHeaders.ContractVersion] = repair.ContractVersion;

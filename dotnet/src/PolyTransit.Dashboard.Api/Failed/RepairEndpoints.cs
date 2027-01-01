@@ -33,6 +33,7 @@ public sealed class RepairEndpoints : IDashboardEndpointModule
 
     private const string Accepted = "The repaired message was accepted, and the original was removed from the failure destination.";
     private const string Rejected = "The broker did not accept the repaired message. The original is still in the failure destination.";
+    private const string AcceptedUnsettled = "The repaired message was accepted, but the broker did not confirm that the original was removed from the failure destination. It may still be there: a duplicate is possible, and consumers deduplicate by message id. Check the failure destination.";
     private const string Unknown = "The broker did not answer in time. The repaired message may have been sent; the original was not removed, so a duplicate is possible. Consumers deduplicate by message id.";
 
     public static void AddServices(IServiceCollection services)
@@ -176,9 +177,9 @@ public sealed class RepairEndpoints : IDashboardEndpointModule
 
                 FailedMessageRepairReport report;
                 try { report = await target.Provider.RepairAndSendAsync(new FailedMessageScope(entry.Name), destination, originalId, new RepairInstruction(newId, ready.Version, ready.FinalText), http.RequestAborted); }
-                catch (FailedMessageProviderException ex)
+                catch (FailedMessageProviderException ex) when (ex.Kind != ProviderFailureKind.Failed)
                 {
-                    // A refusal before anything was sent: the key is free again.
+                    // A refusal before anything was sent (no permission, nothing to send to, not supported): the key is free again.
                     log.LogWarning("Repair on {Environment}/{Destination} was refused ({Kind}).", entry.Name, destination, ex.Kind);
                     auditDone = true;
                     await action.CompleteAsync(new AuditCompletion(ex.Kind is ProviderFailureKind.Failed or ProviderFailureKind.ResourceMissing ? AuditResults.Failed : AuditResults.Rejected, Detail: "provider:" + ex.Kind, Repair: repairAudit), CancellationToken.None);
@@ -194,7 +195,7 @@ public sealed class RepairEndpoints : IDashboardEndpointModule
                     settled = true;
                     return answer.ToResult();
                 }
-                catch (Exception ex) when (ex is not (ArgumentException or InvalidOperationException or OperationCanceledException))
+                catch (Exception ex) when (ex is FailedMessageProviderException || ex is not (ArgumentException or InvalidOperationException) && !(ex is OperationCanceledException && http.RequestAborted.IsCancellationRequested))
                 {
                     // A failure or a dropped connection that may come after the send started: nobody knows whether it was accepted. (A cancelled request, or a refused argument or state, happens before anything is sent and is handled below.)
                     log.LogError(ex, "Repair on {Environment}/{Destination} ended in an unexpected way; the outcome is unknown.", entry.Name, destination);
@@ -213,7 +214,7 @@ public sealed class RepairEndpoints : IDashboardEndpointModule
 
                 var (outcome, result, detail) = report.Outcome switch
                 {
-                    RepairOutcome.Accepted => ("accepted", AuditResults.Accepted, Accepted),
+                    RepairOutcome.Accepted => ("accepted", AuditResults.Accepted, report.OriginalSettled ? Accepted : AcceptedUnsettled),
                     RepairOutcome.Rejected => ("rejected", AuditResults.Rejected, Rejected),
                     _ => ("unknown", AuditResults.Unknown, Unknown),
                 };
@@ -232,8 +233,8 @@ public sealed class RepairEndpoints : IDashboardEndpointModule
                     newMessageId = newId,
                     target = report.Target ?? ready.Target,
                     detail,
-                    originalSettled = report.Outcome == RepairOutcome.Accepted,
-                    duplicateWarning = report.Outcome == RepairOutcome.Unknown ? Unknown : null,
+                    originalSettled = report.Outcome == RepairOutcome.Accepted && report.OriginalSettled,
+                    duplicateWarning = report.Outcome == RepairOutcome.Unknown ? Unknown : report.Outcome == RepairOutcome.Accepted && !report.OriginalSettled ? AcceptedUnsettled : null,
                     auditRecorded = recorded,
                 }, Web);
                 var done = new RepairAnswer(200, body);
@@ -309,7 +310,9 @@ public sealed class RepairEndpoints : IDashboardEndpointModule
         return new Preparation(new Prepared(
             record.Payload, finalText, version, record.Contract,
             RepairDiff.Between(redacted, edited), RepairDiff.Between(original, final),
-            validation.IsValid ? [] : [.. validation.Errors.Select(e => Safe(e, restore.Hidden))], info.Target ?? info.NativeAddress, info.NativeAddress), null);
+            validation.IsValid ? [] : [.. validation.Errors.Select(e => Safe(e, restore.Hidden))],
+            // RabbitMQ sends to the queue this message names (x-original-queue), not to one worked out from the failure queue; the operator confirms the one the send will use.
+            provider.Provider == "rabbitmq" && !string.IsNullOrWhiteSpace(record.OriginalDestination) ? record.OriginalDestination : info.Target ?? info.NativeAddress, info.NativeAddress), null);
     }
 
     /// <summary>

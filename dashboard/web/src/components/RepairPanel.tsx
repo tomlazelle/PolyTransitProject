@@ -64,11 +64,14 @@ export function RepairPanel({ environment, provider, destination, messageId, con
   const tooLarge = new TextEncoder().encode(text).length > MAX_PAYLOAD_BYTES;
   const current = checked !== null && checked.text === text && checked.version === version ? checked.result : null;
 
+  // gcTime 0: a check's answer holds payload values (the diff); it is dropped from the shared mutation cache as soon as this panel goes away, like a revealed payload.
   const check = useMutation({
+    gcTime: 0,
     mutationFn: () => api.checkRepair(environment, provider, destination, { originalMessageId: messageId, contractVersion: version, payload: text }, csrfToken),
     onSuccess: (result) => { setChecked({ text, version, result }); setConfirmed(false); },
   });
   const send = useMutation({
+    gcTime: 0,
     mutationFn: () => api.sendRepair(environment, provider, destination, { originalMessageId: messageId, contractVersion: version, payload: text, idempotencyKey: key.current }, csrfToken),
   });
 

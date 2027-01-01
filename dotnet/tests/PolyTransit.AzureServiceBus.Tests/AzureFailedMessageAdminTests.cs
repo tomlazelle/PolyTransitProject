@@ -120,6 +120,7 @@ public class AzureFailedMessageAdminTests
         {
             [MessageHeaders.MessageId] = "canonical", [MessageHeaders.CorrelationId] = "corr", [MessageHeaders.CausationId] = "cause", [MessageHeaders.TraceParent] = "00-trace", [MessageHeaders.Source] = "billing",
             [MessageHeaders.ContractVersion] = "1.0", [MessageHeaders.RetryCount] = "3", ["x-error-reason"] = "boom", [AzureServiceBusNames.TargetApplicationProperty] = "someone-else",
+            [MessageHeaders.ReplayCount] = "1", [MessageHeaders.ReplayedAt] = "2026-12-30T10:00:00.000Z", [MessageHeaders.ReplayedFrom] = "q",
         };
         var copy = AzureFailedMessageAdmin.BuildCopy(Message("fault", props), "shipping", "t/Subscriptions/shipping", new RepairSpec("new-id", "2.0", "{\"fixed\":true}"));
         Assert.Equal("{\"fixed\":true}", copy.Body.ToString());                                       // the new content

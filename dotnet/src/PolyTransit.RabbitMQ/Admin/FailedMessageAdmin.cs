@@ -88,7 +88,7 @@ public sealed class FailedMessageAdmin(Uri amqpUri)
     {
         var result = new Dictionary<string, object?>();
         foreach (var (key, value) in headers ?? new Dictionary<string, object?>())
-            if (!Regex.IsMatch(key, "^x-(error-|invalid-|retry-|death|first-death-)")) result[key] = value;
+            if (!Regex.IsMatch(key, "^x-(error-|invalid-|retry-|death|first-death-|replay-|replayed-)")) result[key] = value;
         result[MessageHeaders.OriginalQueue] = TargetQueue(queue, headers);
         result[MessageHeaders.MessageId] = repair.NewMessageId;
         result[MessageHeaders.ContractVersion] = repair.ContractVersion;

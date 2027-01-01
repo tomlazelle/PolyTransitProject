@@ -491,7 +491,7 @@ public sealed class RepairTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task A_broker_refusal_frees_the_key_and_a_request_that_was_cancelled_is_not_an_unknown_outcome()
+    public async Task A_broker_refusal_frees_the_key_and_a_refusal_before_the_send_is_not_an_unknown_outcome()
     {
         var p = Rabbit(Msg("m-1"));
         p.RepairOutcomeIs = RepairOutcome.Rejected;
@@ -502,7 +502,7 @@ public sealed class RepairTests : IAsyncLifetime
         Assert.Equal("accepted", again.GetProperty("outcome").GetString());   // the same key, sent for real this time
 
         var q = Rabbit(Msg("m-1"));
-        q.RepairFailure = new OperationCanceledException();
+        q.RepairFailure = new InvalidOperationException("refused before anything was sent");
         await using var other = await AppAsync(Repairer, q);
         var cancelled = await other.PostAsync(Send, Body());
         Assert.NotEqual(HttpStatusCode.OK, cancelled.StatusCode);
@@ -510,6 +510,52 @@ public sealed class RepairTests : IAsyncLifetime
         q.RepairFailure = null;
         var retry = await Json(await other.PostAsync(Send, Body()));
         Assert.Equal("accepted", retry.GetProperty("outcome").GetString());   // not a cached "it may have been sent"
+    }
+
+    [Fact]
+    public async Task A_provider_failure_that_may_come_after_the_send_is_unknown_and_keeps_the_key()
+    {
+        var p = Rabbit(Msg("m-1"));
+        p.RepairFailure = new FailedMessageProviderException(ProviderFailureKind.Failed, "acknowledging the publish failed");
+        await using var app = await AppAsync(Repairer, p);
+        var first = await Json(await app.PostAsync(Send, Body()));
+        Assert.Equal("unknown", first.GetProperty("outcome").GetString());
+        Assert.Equal(AuditResults.Unknown, Assert.Single(app.App.Audit.Records).Result);
+        var again = await app.PostAsync(Send, Body());
+        Assert.True(again.Headers.Contains("Idempotent-Replay"));   // not sent a second time
+        Assert.Single(p.Repairs);
+    }
+
+    [Fact]
+    public async Task An_original_that_could_not_be_removed_is_said_not_to_be_settled()
+    {
+        var p = Rabbit(Msg("m-1"));
+        p.RepairSettles = false;
+        await using var app = await AppAsync(Repairer, p);
+        var result = await Json(await app.PostAsync(Send, Body()));
+        Assert.Equal("accepted", result.GetProperty("outcome").GetString());
+        Assert.False(result.GetProperty("originalSettled").GetBoolean());
+        Assert.Contains("duplicate", result.GetProperty("duplicateWarning").GetString());
+    }
+
+    [Fact]
+    public async Task A_rabbitmq_repair_shows_the_queue_the_message_names_as_its_target()
+    {
+        var p = Rabbit(Msg("m-1"));
+        await using var app = await AppAsync(Repairer, p);
+        var check = await Json(await app.PostAsync(Check, Body()));
+        Assert.Equal("orders.OrderPlaced", check.GetProperty("target").GetString());
+    }
+
+    [Fact]
+    public async Task A_redacted_null_is_restored_as_null()
+    {
+        var p = Rabbit(Msg("m-1", "{\"orderId\":\"o-1\",\"card\":null}"));
+        await using var app = await AppAsync(Repairer, p, tune: s => s["Dashboard:Environments:0:RedactPaths:0"] = "$.card");
+        await app.Registry.SeedAsync("orders.order-submitted", "1.5", CatalogApp.Schema("card"));
+        var response = await app.PostAsync(Send, Body(version: "1.5", payload: "{\"orderId\":\"o-2\",\"card\":\"[redacted]\"}"));
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal("{\"orderId\":\"o-2\",\"card\":null}", p.Repairs[0].Instruction.Payload);
     }
 
     // ---- no payload in logs ---------------------------------------------------------------------------------------------------------------

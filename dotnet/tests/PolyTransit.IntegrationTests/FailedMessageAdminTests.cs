@@ -52,7 +52,7 @@ public class FailedMessageAdminTests(RabbitMqFixture rabbit) : IAsyncLifetime
         var h = FailedMessageAdmin.ReplayHeaders("a.q._error", new Dictionary<string, object?>
         {
             ["x-message-id"] = "m1", ["x-source"] = "svc", ["x-retry-count"] = "4", ["x-retry-reason"] = "x", ["x-error-reason"] = "x",
-            ["x-replay-count"] = "1", ["x-death"] = "x",
+            ["x-replay-count"] = "1", ["x-replayed-at"] = "t", ["x-replayed-from"] = "q", ["x-death"] = "x",
         });
         Assert.Equal("m1", h["x-message-id"]);
         Assert.Equal("svc", h["x-source"]);
@@ -76,7 +76,7 @@ public class FailedMessageAdminTests(RabbitMqFixture rabbit) : IAsyncLifetime
         Assert.Equal("cause", h["x-causation-id"]);
         Assert.Equal("00-t", h["traceparent"]);
         Assert.Equal("a.q", h["x-original-queue"]);   // back to the consumer that failed
-        Assert.DoesNotContain(h.Keys, k => k.StartsWith("x-error-") || k.StartsWith("x-retry-") || k.StartsWith("x-death") || k is "x-replayed-at" or "x-replayed-from");
+        Assert.DoesNotContain(h.Keys, k => k.StartsWith("x-error-") || k.StartsWith("x-retry-") || k.StartsWith("x-death") || k.StartsWith("x-replay"));
     }
 
     [Fact]

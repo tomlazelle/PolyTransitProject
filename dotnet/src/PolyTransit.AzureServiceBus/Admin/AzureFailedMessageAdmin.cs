@@ -265,6 +265,7 @@ public sealed class AzureFailedMessageAdmin : IAsyncDisposable
         if (repair is not null)
         {
             // A new message with new content: its own id and version, the correlation, causation and trace of the original kept, and no replay bookkeeping (it is not a replay).
+            foreach (var bookkeeping in new[] { MessageHeaders.ReplayCount, MessageHeaders.ReplayedAt, MessageHeaders.ReplayedFrom }) copy.ApplicationProperties.Remove(bookkeeping);
             copy.ApplicationProperties[MessageHeaders.MessageId] = repair.NewMessageId;
             copy.ApplicationProperties[MessageHeaders.ContractVersion] = repair.ContractVersion;
             return copy;

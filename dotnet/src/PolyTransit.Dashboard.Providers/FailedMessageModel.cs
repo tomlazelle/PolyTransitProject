@@ -195,7 +195,7 @@ public enum RepairOutcome
 }
 
 /// <summary>The result of a repair. <c>Target</c> is where the new message went (or would have gone); <c>Detail</c> is the provider's own words.</summary>
-public sealed record FailedMessageRepairReport(RepairOutcome Outcome, string? Target, string? Detail = null);
+public sealed record FailedMessageRepairReport(RepairOutcome Outcome, string? Target, string? Detail = null, bool OriginalSettled = true);
 
 /// <summary>One outcome per message. <c>Failure</c> is the provider's own explanation of why a run stopped, when it gave one.</summary>
 public sealed record FailedMessageReplayReport(bool DryRun, IReadOnlyList<ReplayItem> Items, bool Incomplete, string? Failure);

@@ -95,10 +95,10 @@ public static class RedactionRestore
     {
         if (edited is JsonValue v && IsMarker(v))
         {
-            if (redactedOriginal is JsonValue rv && IsMarker(rv) && original is not null)
+            if (redactedOriginal is JsonValue rv && IsMarker(rv))
             {
-                Collect(original, hidden);
-                return original.DeepClone();
+                Collect(original, hidden);   // a JSON null has no node: it is restored as null
+                return original?.DeepClone();
             }
             strays++;
             return edited;
