@@ -11,6 +11,8 @@
   <ItemGroup>
     <ProjectReference Include="..\PolyTransit.Dashboard.Providers\PolyTransit.Dashboard.Providers.csproj" />
     <ProjectReference Include="..\PolyTransit.Dashboard.Audit\PolyTransit.Dashboard.Audit.csproj" />
+    <!-- The JSON Schema validator the runtime itself uses, so an edited payload is checked by the same rules the consumer applies (US-014). -->
+    <ProjectReference Include="..\PolyTransit.Client\PolyTransit.Client.csproj" />
   </ItemGroup>
 
   <ItemGroup>

@@ -49,7 +49,7 @@ public sealed class ScriptedProvider(string provider, string environment, Failed
 
     public Task<FailedMessageReplayReport> ReplayAsync(FailedMessageScope scope, string destinationId, FailedMessageSelection selection, bool dryRun, CancellationToken cancellationToken = default) => throw new NotSupportedException();
 
-    public Task RepairAndSendAsync(FailedMessageScope scope, string destinationId, string originalMessageId, string contractVersion, string editedPayload, string idempotencyKey, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+    public Task<FailedMessageRepairReport> RepairAndSendAsync(FailedMessageScope scope, string destinationId, string originalMessageId, RepairInstruction repair, CancellationToken cancellationToken = default) => throw new NotSupportedException();
 }
 
 /// <summary>Hands out the scripted providers for an environment, in the order they are configured.</summary>

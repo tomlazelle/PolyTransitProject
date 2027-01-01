@@ -88,6 +88,7 @@ public sealed class AwsFailedMessageAdmin : IDisposable
 
     private async Task<ReplayReport> ReplayAsync(string queue, ReplayOptions options, CancellationToken ct)
     {
+        if (options.Repair is not null && (options.DryRun || options.MessageIds is not { Count: 1 })) throw new ArgumentException("A repair names exactly one message and is never a dry run.", nameof(options));
         var wanted = options.MessageIds is { Count: > 0 } ids ? new HashSet<string>(ids, StringComparer.Ordinal) : null;
         var limit = wanted?.Count ?? options.Limit;
         if (limit is < 1 or > MaxLimit) throw new ArgumentOutOfRangeException(nameof(options), $"Limit (or the number of ids) must be between 1 and {MaxLimit}");
@@ -151,8 +152,8 @@ public sealed class AwsFailedMessageAdmin : IDisposable
                     {
                         await _sqs.SendMessageAsync(new SendMessageRequest
                         {
-                            QueueUrl = sourceUrl, MessageBody = m.Body,
-                            MessageAttributes = new Dictionary<string, MessageAttributeValue> { [AwsSnsSqsTransport.HeadersAttribute] = new() { DataType = "String", StringValue = JsonSerializer.Serialize(ReplayHeaders(headers, parking)) } },
+                            QueueUrl = sourceUrl, MessageBody = options.Repair?.Payload ?? m.Body,
+                            MessageAttributes = new Dictionary<string, MessageAttributeValue> { [AwsSnsSqsTransport.HeadersAttribute] = new() { DataType = "String", StringValue = JsonSerializer.Serialize(options.Repair is null ? ReplayHeaders(headers, parking) : RepairHeaders(headers, options.Repair)) } },
                         }, CancellationToken.None);
                     }
                     catch (QueueDoesNotExistException ex) { held.Add(m); throw MissingSource(queue, ex); }
@@ -202,6 +203,18 @@ public sealed class AwsFailedMessageAdmin : IDisposable
         if (m.MessageAttributes is null || !m.MessageAttributes.TryGetValue(AwsSnsSqsTransport.HeadersAttribute, out var a) || a.StringValue is not { Length: > 0 } json) return null;
         try { return JsonSerializer.Deserialize<Dictionary<string, string>>(json) is { } d ? new Dictionary<string, string>(d, StringComparer.OrdinalIgnoreCase) : null; }
         catch (JsonException) { return null; }
+    }
+
+    /// <summary>A repair is a new message: its own id and contract version, the correlation, causation, trace and source of the original kept, retry and failure state dropped, and no replay bookkeeping.</summary>
+    internal static Dictionary<string, string> RepairHeaders(Dictionary<string, string> original, RepairSpec repair)
+    {
+        var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (key, value) in original)
+            if (key is not (MessageHeaders.RetryCount or MessageHeaders.RetryReason or MessageHeaders.RetryTimestamp or MessageHeaders.ReplayCount or MessageHeaders.ReplayedAt or MessageHeaders.ReplayedFrom) && !key.StartsWith("x-error-", StringComparison.OrdinalIgnoreCase) && !key.StartsWith("x-invalid-", StringComparison.OrdinalIgnoreCase))
+                headers[key] = value;
+        headers[MessageHeaders.MessageId] = repair.NewMessageId;
+        headers[MessageHeaders.ContractVersion] = repair.ContractVersion;
+        return headers;
     }
 
     /// <summary>The canonical identity, correlation, causation, trace and source are kept; retry and failure state go, so the replay gets a full set of attempts.</summary>
@@ -418,7 +431,17 @@ public sealed class AwsFailedMessageAdmin : IDisposable
 /// <param name="Limit">The most messages one run replays (1 to 1000); ignored when <paramref name="MessageIds"/> names the messages.</param>
 /// <param name="DryRun">List what would be replayed; nothing is sent or deleted. SQS has no peek, so the messages are received and released, which raises their receive count.</param>
 /// <param name="MinInterval">Pause after each replayed message, to bound the rate (default none).</param>
-public sealed record ReplayOptions(IReadOnlyCollection<string>? MessageIds = null, int Limit = 10, bool DryRun = false, TimeSpan MinInterval = default);
+/// <param name="Repair">Send the named message (exactly one id) with this content instead of its own, as a new message (US-014). Not with a dry run.</param>
+public sealed record ReplayOptions(IReadOnlyCollection<string>? MessageIds = null, int Limit = 10, bool DryRun = false, TimeSpan MinInterval = default, RepairSpec? Repair = null);
+
+/// <summary>
+/// A repair: the copy that is sent carries this content instead of the original's, as a new message. The original is settled only after the copy was accepted, exactly as in a replay.
+/// </summary>
+/// <param name="NewMessageId">The id of the new message (never the original's).</param>
+/// <param name="ContractVersion">The contract version the new content was validated against (<c>x-contract-version</c>).</param>
+/// <param name="Payload">The new body, UTF-8 JSON.</param>
+public sealed record RepairSpec(string NewMessageId, string ContractVersion, string Payload);
+
 
 /// <summary>The outcome of a replay run. <see cref="Failure"/> is set when the run stopped early; callers should treat that as a failed run.</summary>
 /// <param name="MessageIds">PolyTransit ids replayed (or, in a dry run, that would be).</param>

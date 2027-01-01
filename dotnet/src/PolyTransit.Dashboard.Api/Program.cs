@@ -24,6 +24,7 @@ builder.Services.AddSingleton<OverviewService>();
 ContractEndpoints.AddServices(builder.Services);
 PolyTransit.Dashboard.Api.Failed.FailedMessageEndpoints.AddServices(builder.Services);
 PolyTransit.Dashboard.Api.Failed.ReplayEndpoints.AddServices(builder.Services);
+PolyTransit.Dashboard.Api.Failed.RepairEndpoints.AddServices(builder.Services);
 DashboardAudit.AddServices(builder.Services);
 DashboardAuthentication.Add(builder.Services);
 RequestProtection.AddServices(builder.Services);

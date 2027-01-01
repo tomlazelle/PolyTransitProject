@@ -210,7 +210,7 @@ public class AwsSnsSqsUnitTests
         var original = new Dictionary<string, string>
         {
             [Messages.MessageHeaders.MessageId] = "canonical", [Messages.MessageHeaders.CausationId] = "cause", [Messages.MessageHeaders.TraceParent] = "00-trace", [Messages.MessageHeaders.Source] = "billing",
-            [Messages.MessageHeaders.RetryCount] = "3", [Messages.MessageHeaders.RetryReason] = "boom", ["x-error-consumer"] = "shipping", ["x-invalid-errors"] = "[]", [Messages.MessageHeaders.ReplayCount] = "1",
+            [Messages.MessageHeaders.RetryCount] = "3", [Messages.MessageHeaders.RetryReason] = "boom", ["x-error-consumer"] = "shipping", ["x-invalid-errors"] = "[]", [Messages.MessageHeaders.ReplayCount] = "1", [Messages.MessageHeaders.ReplayedAt] = "2026-12-30T10:00:00.000Z", [Messages.MessageHeaders.ReplayedFrom] = "q",
         };
         var h = AwsFailedMessageAdmin.ReplayHeaders(original, "q__dlq");
         Assert.Equal("canonical", h[Messages.MessageHeaders.MessageId]);
@@ -220,6 +220,24 @@ public class AwsSnsSqsUnitTests
         Assert.Equal("q__dlq", h[Messages.MessageHeaders.ReplayedFrom]);
         Assert.True(h.ContainsKey(Messages.MessageHeaders.ReplayedAt));
         Assert.DoesNotContain(h.Keys, k => k.StartsWith("x-retry-") || k.StartsWith("x-error-") || k.StartsWith("x-invalid-"));
+    }
+
+    [Fact]
+    public void A_repaired_header_set_has_its_own_id_and_version_keeps_correlation_and_trace_and_has_no_replay_bookkeeping()
+    {
+        var original = new Dictionary<string, string>
+        {
+            [Messages.MessageHeaders.MessageId] = "canonical", [Messages.MessageHeaders.CorrelationId] = "corr", [Messages.MessageHeaders.CausationId] = "cause", [Messages.MessageHeaders.TraceParent] = "00-trace",
+            [Messages.MessageHeaders.ContractVersion] = "1.0", [Messages.MessageHeaders.RetryCount] = "3", ["x-error-consumer"] = "shipping", [Messages.MessageHeaders.ReplayCount] = "1",
+        };
+        var h = AwsFailedMessageAdmin.RepairHeaders(original, new RepairSpec("new-id", "2.0", "{}"));
+        Assert.Equal("new-id", h[Messages.MessageHeaders.MessageId]);
+        Assert.Equal("2.0", h[Messages.MessageHeaders.ContractVersion]);
+        Assert.Equal("corr", h[Messages.MessageHeaders.CorrelationId]);
+        Assert.Equal("cause", h[Messages.MessageHeaders.CausationId]);
+        Assert.Equal("00-trace", h[Messages.MessageHeaders.TraceParent]);
+        Assert.DoesNotContain(h.Keys, k => k.StartsWith("x-retry-") || k.StartsWith("x-error-") || k is Messages.MessageHeaders.ReplayCount or Messages.MessageHeaders.ReplayedAt or Messages.MessageHeaders.ReplayedFrom);
+        Assert.Equal("canonical", original[Messages.MessageHeaders.MessageId]);   // the original set is not touched
     }
 
     [Theory]

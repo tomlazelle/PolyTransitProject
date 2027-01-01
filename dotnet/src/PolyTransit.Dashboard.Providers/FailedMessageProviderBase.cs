@@ -56,7 +56,8 @@ public abstract class FailedMessageProviderBase : IFailedMessageProvider
 
     protected abstract Task<(IReadOnlyList<DashboardFailedMessage> Records, bool Incomplete)> InspectCoreAsync(FailedMessageDestination destination, int limit, bool includePayload, CancellationToken ct);
 
-    protected abstract Task<FailedMessageReplayReport> ReplayCoreAsync(FailedMessageDestination destination, IReadOnlyCollection<string>? ids, int limit, bool dryRun, CancellationToken ct);
+    /// <param name="repair">Set for a repair (one id, not a dry run): the copy carries this content as a new message.</param>
+    protected abstract Task<FailedMessageReplayReport> ReplayCoreAsync(FailedMessageDestination destination, IReadOnlyCollection<string>? ids, int limit, bool dryRun, RepairInstruction? repair, CancellationToken ct);
 
     /// <summary>True when the exception means the broker did not answer in time (the outcome of a send is then unknown).</summary>
     protected virtual bool IsTimeout(Exception exception, CancellationToken ct) => exception is TimeoutException;
@@ -137,7 +138,7 @@ public abstract class FailedMessageProviderBase : IFailedMessageProvider
         var (ids, limit) = CheckSelection(selection);
         try
         {
-            return await ReplayCoreAsync(destination, ids, limit, dryRun, cancellationToken);
+            return await ReplayCoreAsync(destination, ids, limit, dryRun, null, cancellationToken);
         }
         catch (Exception ex) when (!dryRun && IsTimeout(ex, cancellationToken))
         {
@@ -151,11 +152,36 @@ public abstract class FailedMessageProviderBase : IFailedMessageProvider
         catch (Exception ex) when (Translate(ex) is { } translated) { throw translated; }
     }
 
-    public Task RepairAndSendAsync(FailedMessageScope scope, string destinationId, string originalMessageId, string contractVersion, string editedPayload, string idempotencyKey, CancellationToken cancellationToken = default)
+    public async Task<FailedMessageRepairReport> RepairAndSendAsync(FailedMessageScope scope, string destinationId, string originalMessageId, RepairInstruction repair, CancellationToken cancellationToken = default)
     {
         var destination = Find(scope, destinationId);
         Require(CapabilitiesOf(destination).RepairAndSend, "repair and send");
-        throw new FailedMessageProviderException(ProviderFailureKind.Unsupported, "Repair and send is not implemented by this provider.");
+        ArgumentException.ThrowIfNullOrWhiteSpace(originalMessageId);
+        ArgumentNullException.ThrowIfNull(repair);
+        ArgumentException.ThrowIfNullOrWhiteSpace(repair.NewMessageId);
+        if (string.Equals(repair.NewMessageId, originalMessageId, StringComparison.Ordinal)) throw new ArgumentException("A repaired message never reuses the original's id.", nameof(repair));
+        var target = TargetOf(destination);
+        try
+        {
+            var report = await ReplayCoreAsync(destination, [originalMessageId], 1, false, repair, cancellationToken);
+            var item = report.Items.FirstOrDefault(i => string.Equals(i?.MessageId, originalMessageId, StringComparison.Ordinal));
+            return item?.Outcome switch
+            {
+                // The copy was accepted. If the run also stopped on a failure, the original may not have been removed (the admins report that as a failure after the id): say so instead of claiming it was.
+                ReplayOutcome.Replayed => new FailedMessageRepairReport(RepairOutcome.Accepted, item.Target ?? target, OriginalSettled: report.Failure is null),
+                ReplayOutcome.Failed => new FailedMessageRepairReport(RepairOutcome.Rejected, item.Target ?? target, item.Detail),
+                ReplayOutcome.Unknown => new FailedMessageRepairReport(RepairOutcome.Unknown, item.Target ?? target, item.Detail),
+                ReplayOutcome.SkippedLocked => new FailedMessageRepairReport(RepairOutcome.NotDone, target, "Another operator or consumer holds the original."),
+                ReplayOutcome.Unreplayable => new FailedMessageRepairReport(RepairOutcome.NotDone, target, "The original carries no source to send to."),
+                _ => new FailedMessageRepairReport(RepairOutcome.NotDone, target, "The original is not in the failure destination."),
+            };
+        }
+        catch (Exception ex) when (IsTimeout(ex, cancellationToken))
+        {
+            // The send may or may not have been accepted: the original was not settled and the new message may exist.
+            return new FailedMessageRepairReport(RepairOutcome.Unknown, target, "The broker did not answer in time.");
+        }
+        catch (Exception ex) when (Translate(ex) is { } translated) { throw translated; }
     }
 
     /// <summary>Capabilities for one destination: the provider's, narrowed by the destination's failure source and by the environment's identity.</summary>
@@ -165,30 +191,35 @@ public abstract class FailedMessageProviderBase : IFailedMessageProvider
         var replay = all.Replay;
         if (destination.Source != FailureSource.ConsumerParking && replay.Allowed)
             replay = Capability.No($"Replay is only offered for consumer parking queues, not for {destination.Source}: fix the cause and re-publish from the producer.");
+        var repair = all.RepairAndSend;
+        if (destination.Source != FailureSource.ConsumerParking && repair.Allowed)
+            repair = Capability.No($"Repair is only offered for consumer parking queues, not for {destination.Source}: fix the cause and re-publish from the producer.");
         var inspect = all.Inspect;
         var count = all.Count;
         if (destination.Source == FailureSource.TransferDeadLetter && !all.TransferDeadLetter.Allowed)
         {
             inspect = count = all.TransferDeadLetter;
-            replay = all.TransferDeadLetter;
+            replay = repair = all.TransferDeadLetter;
         }
         if (destination.Source == FailureSource.SubscriptionDeliveryDeadLetter && !all.SubscriptionDeliveryDeadLetter.Allowed)
         {
             inspect = count = all.SubscriptionDeliveryDeadLetter;
-            replay = all.SubscriptionDeliveryDeadLetter;
+            replay = repair = all.SubscriptionDeliveryDeadLetter;
         }
-        return all with { Inspect = inspect, Count = count, Replay = replay };
+        return all with { Inspect = inspect, Count = count, Replay = replay, RepairAndSend = repair };
     }
 
     /// <summary>The identity-based replay capability every provider reports, from configuration.</summary>
     protected Capability ReplayFromIdentity() =>
         Options.AllowReplay ? Capability.Yes : Capability.No(Options.ReplayDeniedReason ?? "This environment is configured with a read-only identity.");
 
-    protected static Capability RepairNotImplemented { get; } = Capability.No("Repair and repost is not implemented yet.");
+    /// <summary>Repair sends with the same broker identity as replay, so the same setting allows it.</summary>
+    protected Capability RepairFromIdentity() =>
+        Options.AllowReplay ? Capability.Yes : Capability.No(Options.ReplayDeniedReason ?? "This environment is configured with a read-only identity.");
 
     internal DashboardFailedMessage Normalize(FailedMessageDestination destination, DashboardFailedMessageFields f) => f.ToMessage(Provider, Environment, destination, NativeAddressOf(destination), Effect);
 
-    private DestinationInfo Describe(FailedMessageDestination d) => new(Provider, Environment, d, NativeAddressOf(d), CapabilitiesOf(d), Effect);
+    private DestinationInfo Describe(FailedMessageDestination d) => new(Provider, Environment, d, NativeAddressOf(d), CapabilitiesOf(d), Effect, TargetOf(d));
 
     private void CheckScope(FailedMessageScope scope)
     {

@@ -5,12 +5,14 @@ import { NotFoundError, RequestFailedError } from '../api/client';
 import { useApi } from '../api/context';
 import type { FailedDetail, Revealed } from '../api/schemas';
 import { InspectionNotice } from '../components/InspectionNotice';
+import { RepairPanel } from '../components/RepairPanel';
 import { RequestError } from '../components/RequestError';
 import { TextBlock } from '../components/TextBlock';
 import { useDisclosure } from '../disclosure';
 import { failureStageName, formatTime, providerName, stageName } from '../format';
 
 export const PAYLOAD_READER = 'payload-reader';
+export const REPAIRER = 'repairer';
 const focus = 'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700';
 
 export interface MessageKey {
@@ -69,6 +71,8 @@ export function FailedMessageDetailPage(key: MessageKey) {
           environment={environment}
           data={detail.data}
           canReveal={session.data?.roles.includes(PAYLOAD_READER) ?? false}
+          // Repair needs both roles (the host requires both) and a destination the provider can repair from.
+          canRepair={(session.data?.roles.includes(PAYLOAD_READER) ?? false) && (session.data?.roles.includes(REPAIRER) ?? false) && known?.capabilities.repairAndSend.allowed === true}
           csrfToken={session.data?.csrfToken ?? ''}
         />
       ) : null}
@@ -91,7 +95,7 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
 const orNotReported = (value: string | number | null): React.ReactNode => (value === null ? notReported : value);
 const time = (value: string | null): React.ReactNode => (value === null ? notReported : formatTime(value));
 
-function Body({ environment, data, canReveal, csrfToken }: { environment: string; data: FailedDetail; canReveal: boolean; csrfToken: string }) {
+function Body({ environment, data, canReveal, canRepair, csrfToken }: { environment: string; data: FailedDetail; canReveal: boolean; canRepair: boolean; csrfToken: string }) {
   const m = data.item;
   const registration = data.registration;
   return (
@@ -156,7 +160,7 @@ function Body({ environment, data, canReveal, csrfToken }: { environment: string
 
       <section aria-labelledby="payload">
         <h2 id="payload" className="text-lg font-semibold text-slate-900">Payload</h2>
-        <PayloadSection key={`${m.provider}/${m.destination}/${m.messageId ?? ''}`} environment={environment} item={m} canReveal={canReveal} csrfToken={csrfToken} />
+        <PayloadSection key={`${m.provider}/${m.destination}/${m.messageId ?? ''}`} environment={environment} item={m} canReveal={canReveal} canRepair={canRepair} csrfToken={csrfToken} />
       </section>
     </div>
   );
@@ -168,9 +172,10 @@ type RevealState = { phase: 'hidden' } | { phase: 'loading' } | { phase: 'shown'
  * The payload is hidden. Revealing it is a separate request that the host records against the person who made it, and the answer lives in this component's state only:
  * it is not in the query cache, not in storage, and gone when the view closes or the payload is hidden again.
  */
-function PayloadSection({ environment, item, canReveal, csrfToken }: { environment: string; item: FailedDetail['item']; canReveal: boolean; csrfToken: string }) {
+function PayloadSection({ environment, item, canReveal, canRepair, csrfToken }: { environment: string; item: FailedDetail['item']; canReveal: boolean; canRepair: boolean; csrfToken: string }) {
   const api = useApi();
   const [state, setState] = useState<RevealState>({ phase: 'hidden' });
+  const [repairing, setRepairing] = useState(false);
 
   if (!item.payloadRetrievable || item.messageId === null) return <p className="mt-2 text-slate-700">Payload not retrievable.</p>;
   if (!canReveal) return <p className="mt-2 text-slate-700">The payload is hidden. Only people with the payload-reader role can reveal it.</p>;
@@ -194,7 +199,22 @@ function PayloadSection({ environment, item, canReveal, csrfToken }: { environme
               : 'No redaction rules are configured for this environment, so this is the payload as it was sent.'}
           </p>
           <div className="mt-2"><TextBlock text={state.value.payload} label="Revealed payload" /></div>
-          <button type="button" onClick={() => { setState({ phase: 'hidden' }); }} className={`mt-2 rounded-md border border-slate-500 bg-white px-3 py-1 text-sm font-medium text-slate-900 ${focus}`}>Hide payload</button>
+          <div className="mt-2 flex flex-wrap gap-2">
+            <button type="button" onClick={() => { setState({ phase: 'hidden' }); setRepairing(false); }} className={`rounded-md border border-slate-500 bg-white px-3 py-1 text-sm font-medium text-slate-900 ${focus}`}>Hide payload</button>
+            {canRepair && !repairing ? <button type="button" onClick={() => { setRepairing(true); }} className={`rounded-md border border-slate-900 bg-slate-900 px-3 py-1 text-sm font-medium text-white ${focus}`}>Repair and repost…</button> : null}
+          </div>
+          {canRepair && repairing ? (
+            <RepairPanel
+              environment={environment}
+              provider={item.provider}
+              destination={item.destination}
+              messageId={messageId}
+              contract={item.contract}
+              initialPayload={state.value.payload}
+              csrfToken={csrfToken}
+              onClose={() => { setRepairing(false); }}
+            />
+          ) : null}
         </div>
       ) : (
         <div>

@@ -15,6 +15,14 @@ public sealed record FailedMessage(
 
 public sealed record ReplayedMessage(FailedMessage Message, string Target);
 
+/// <summary>
+/// A repair: the copy that is sent carries this content instead of the original's, as a new message. The original is settled only after the copy was accepted, exactly as in a replay.
+/// </summary>
+/// <param name="NewMessageId">The id of the new message (never the original's).</param>
+/// <param name="ContractVersion">The contract version the new content was validated against (<c>x-contract-version</c>).</param>
+/// <param name="Payload">The new body, UTF-8 JSON.</param>
+public sealed record RepairSpec(string NewMessageId, string ContractVersion, string Payload);
+
 public sealed record ReplayFailure(string? MessageId, string Target, string Error, bool OutcomeUnknown = false);
 
 public sealed record ReplayReport(bool DryRun, IReadOnlyList<ReplayedMessage> Replayed, IReadOnlyList<string> NotFound, ReplayFailure? Failed, bool Cancelled, bool Incomplete = false);
@@ -75,6 +83,18 @@ public sealed class FailedMessageAdmin(Uri amqpUri)
         return result;
     }
 
+    /// <summary>Headers for a repaired message: a new message with its own id and contract version; failure and retry metadata dropped, correlation, causation and trace kept, no <c>x-replay-*</c> (it is not a replay).</summary>
+    public static Dictionary<string, object?> RepairHeaders(string queue, IDictionary<string, object?>? headers, RepairSpec repair)
+    {
+        var result = new Dictionary<string, object?>();
+        foreach (var (key, value) in headers ?? new Dictionary<string, object?>())
+            if (!Regex.IsMatch(key, "^x-(error-|invalid-|retry-|death|first-death-|replay-|replayed-)")) result[key] = value;
+        result[MessageHeaders.OriginalQueue] = TargetQueue(queue, headers);
+        result[MessageHeaders.MessageId] = repair.NewMessageId;
+        result[MessageHeaders.ContractVersion] = repair.ContractVersion;
+        return result;
+    }
+
     /// <summary>Peek at up to <paramref name="limit"/> messages. They are put back (requeued) afterwards; nothing is consumed.</summary>
     public async Task<IReadOnlyList<FailedMessage>> InspectAsync(string queue, int limit = 20, bool showPayload = false, CancellationToken ct = default)
     {
@@ -100,10 +120,11 @@ public sealed class FailedMessageAdmin(Uri amqpUri)
     /// original is acknowledged, so a failure never loses it. <paramref name="ids"/> selects by message id; otherwise the first
     /// <paramref name="limit"/> messages. <paramref name="dryRun"/> reports what would happen and leaves every message where it is.
     /// </summary>
-    public async Task<ReplayReport> ReplayAsync(string queue, IReadOnlyCollection<string>? ids = null, int limit = 10, bool dryRun = false, CancellationToken ct = default)
+    public async Task<ReplayReport> ReplayAsync(string queue, IReadOnlyCollection<string>? ids = null, int limit = 10, bool dryRun = false, CancellationToken ct = default, RepairSpec? repair = null)
     {
         KindOf(queue);
         CheckLimit(limit);
+        if (repair is not null && (dryRun || ids is not { Count: 1 })) throw new AdminException("a repair names exactly one message and is never a dry run");
         var wanted = ids is { Count: > 0 } ? new HashSet<string>(ids) : null;
         var replayed = new List<ReplayedMessage>();
         var seen = new HashSet<string>();
@@ -141,10 +162,10 @@ public sealed class FailedMessageAdmin(Uri amqpUri)
                     var transferId = Guid.NewGuid().ToString("N");
                     var props = new BasicProperties
                     {
-                        ContentType = m.BasicProperties.ContentType, MessageId = m.BasicProperties.MessageId, CorrelationId = transferId,
-                        DeliveryMode = DeliveryModes.Persistent, Headers = ReplayHeaders(queue, m.BasicProperties.Headers),
+                        ContentType = m.BasicProperties.ContentType, MessageId = repair?.NewMessageId ?? m.BasicProperties.MessageId, CorrelationId = transferId,
+                        DeliveryMode = DeliveryModes.Persistent, Headers = repair is null ? ReplayHeaders(queue, m.BasicProperties.Headers) : RepairHeaders(queue, m.BasicProperties.Headers, repair),
                     };
-                    await channel.BasicPublishAsync(string.Empty, target, mandatory: true, props, m.Body, CancellationToken.None);
+                    await channel.BasicPublishAsync(string.Empty, target, mandatory: true, props, repair is null ? m.Body : Encoding.UTF8.GetBytes(repair.Payload), CancellationToken.None);
                     if (returned.TryRemove(transferId, out _)) throw new AdminException($"queue '{target}' does not exist (message returned)");
                 }
                 catch (Exception ex)

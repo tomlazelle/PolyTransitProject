@@ -27,6 +27,9 @@ public interface IFailedMessageProvider
     /// <summary>Replays the selected messages to the failed destination only. A dry run reports the same targets and settles nothing.</summary>
     Task<FailedMessageReplayReport> ReplayAsync(FailedMessageScope scope, string destinationId, FailedMessageSelection selection, bool dryRun, CancellationToken cancellationToken = default);
 
-    /// <summary>Always refused until a provider implements repair and repost (US-014): the capability says <c>Unsupported</c>.</summary>
-    Task RepairAndSendAsync(FailedMessageScope scope, string destinationId, string originalMessageId, string contractVersion, string editedPayload, string idempotencyKey, CancellationToken cancellationToken = default);
+    /// <summary>
+    /// Sends the repaired content of one failed message as a new message (its own id, the given contract version) to the consumer that failed, exactly where a replay would go, and settles the original only after the
+    /// new message was accepted (US-014). The host has validated the content against the contract and has decided who may do this; the facade only sends. A refused or timed-out send is a report, not an exception.
+    /// </summary>
+    Task<FailedMessageRepairReport> RepairAndSendAsync(FailedMessageScope scope, string destinationId, string originalMessageId, RepairInstruction repair, CancellationToken cancellationToken = default);
 }

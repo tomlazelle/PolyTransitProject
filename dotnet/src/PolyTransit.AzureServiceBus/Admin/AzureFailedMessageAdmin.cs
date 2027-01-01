@@ -134,6 +134,7 @@ public sealed class AzureFailedMessageAdmin : IAsyncDisposable
 
     private async Task<ReplayReport> ReplayAsync(Func<ServiceBusClient, ServiceBusReceiver> open, string sendTo, string? targetApplication, string entity, ReplayOptions options, CancellationToken ct)
     {
+        if (options.Repair is not null && (options.DryRun || options.MessageIds is not { Count: 1 })) throw new ArgumentException("A repair names exactly one message and is never a dry run.", nameof(options));
         var wanted = options.MessageIds is { Count: > 0 } ids ? new HashSet<string>(ids, StringComparer.Ordinal) : null;
         var limit = wanted?.Count ?? options.Limit;   // naming ids takes exactly those, whatever Limit says
         if (limit is < 1 or > MaxLimit) throw new ArgumentOutOfRangeException(nameof(options), $"Limit (or the number of ids) must be between 1 and {MaxLimit}");
@@ -196,7 +197,7 @@ public sealed class AzureFailedMessageAdmin : IAsyncDisposable
                         if (!seen.Add(original.SequenceNumber)) { repeated = true; held.Add(original); continue; }
                         var id = IdOf(original);
                         if (failure is not null || replayed.Count >= limit || (wanted is not null && !wanted.Contains(id))) { held.Add(original); continue; }
-                        try { await sender.SendMessageAsync(BuildCopy(original, targetApplication, entity), CancellationToken.None); }
+                        try { await sender.SendMessageAsync(BuildCopy(original, targetApplication, entity, options.Repair), CancellationToken.None); }
                         catch (ServiceBusException ex) when (ex.Reason == ServiceBusFailureReason.MessagingEntityNotFound) { held.Add(original); throw MissingDestination(sendTo, ex); }
                         catch (Exception ex) when (IsRefused(ex)) { held.Add(original); throw; }
                         catch (Exception ex) when (ex is not OperationCanceledException && !IsRefused(ex) && ex is not ServiceBusException { Reason: ServiceBusFailureReason.MessagingEntityNotFound })
@@ -250,10 +251,10 @@ public sealed class AzureFailedMessageAdmin : IAsyncDisposable
     /// <summary>An audit sink that throws must not lose a replay that already happened.</summary>
     private void Audit(string line) { try { _audit(line); } catch (Exception) { /* the report still lists the message */ } }
 
-    internal static ServiceBusMessage BuildCopy(ServiceBusReceivedMessage original, string? targetApplication, string entity)
+    internal static ServiceBusMessage BuildCopy(ServiceBusReceivedMessage original, string? targetApplication, string entity, RepairSpec? repair = null)
     {
-        // A fresh broker id: duplicate detection must not drop the copy. The PolyTransit id stays in x-message-id.
-        var copy = new ServiceBusMessage(original.Body) { ContentType = original.ContentType, MessageId = Guid.NewGuid().ToString("N"), CorrelationId = original.CorrelationId };
+        // A fresh broker id: duplicate detection must not drop the copy. The PolyTransit id stays in x-message-id (a repair's own).
+        var copy = new ServiceBusMessage(repair is null ? original.Body : BinaryData.FromString(repair.Payload)) { ContentType = original.ContentType, MessageId = Guid.NewGuid().ToString("N"), CorrelationId = original.CorrelationId };
         foreach (var (key, value) in original.ApplicationProperties)
         {
             if (key is MessageHeaders.RetryCount or MessageHeaders.RetryReason or MessageHeaders.RetryTimestamp or "DeadLetterReason" or "DeadLetterErrorDescription" or AzureServiceBusNames.TargetApplicationProperty) continue;
@@ -261,6 +262,14 @@ public sealed class AzureFailedMessageAdmin : IAsyncDisposable
             copy.ApplicationProperties[key] = value;
         }
         if (targetApplication is not null) copy.ApplicationProperties[AzureServiceBusNames.TargetApplicationProperty] = targetApplication;   // only the failing application receives it
+        if (repair is not null)
+        {
+            // A new message with new content: its own id and version, the correlation, causation and trace of the original kept, and no replay bookkeeping (it is not a replay).
+            foreach (var bookkeeping in new[] { MessageHeaders.ReplayCount, MessageHeaders.ReplayedAt, MessageHeaders.ReplayedFrom }) copy.ApplicationProperties.Remove(bookkeeping);
+            copy.ApplicationProperties[MessageHeaders.MessageId] = repair.NewMessageId;
+            copy.ApplicationProperties[MessageHeaders.ContractVersion] = repair.ContractVersion;
+            return copy;
+        }
         var earlier = original.ApplicationProperties.TryGetValue(MessageHeaders.ReplayCount, out var n) && int.TryParse(n?.ToString(), out var c) ? c : 0;
         copy.ApplicationProperties[MessageHeaders.ReplayCount] = (earlier + 1).ToString(System.Globalization.CultureInfo.InvariantCulture);
         copy.ApplicationProperties[MessageHeaders.ReplayedAt] = DateTimeOffset.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", System.Globalization.CultureInfo.InvariantCulture);
@@ -394,7 +403,17 @@ public sealed class AzureFailedMessageAdmin : IAsyncDisposable
 /// <param name="MessageIds">Replay only these PolyTransit message ids; empty means the oldest messages.</param>
 /// <param name="Limit">The most messages one run replays (1 to 1000); ignored when <paramref name="MessageIds"/> names the messages. Messages that are not selected are released, which raises the broker's delivery count of a dead-lettered message by one.</param>
 /// <param name="DryRun">List what would be replayed; send and settle nothing.</param>
-public sealed record ReplayOptions(IReadOnlyCollection<string>? MessageIds = null, int Limit = 10, bool DryRun = false);
+/// <param name="Repair">Send the named message (exactly one id) with this content instead of its own, as a new message (US-014). Not with a dry run.</param>
+public sealed record ReplayOptions(IReadOnlyCollection<string>? MessageIds = null, int Limit = 10, bool DryRun = false, RepairSpec? Repair = null);
+
+/// <summary>
+/// A repair: the copy that is sent carries this content instead of the original's, as a new message. The original is settled only after the copy was accepted, exactly as in a replay.
+/// </summary>
+/// <param name="NewMessageId">The id of the new message (never the original's).</param>
+/// <param name="ContractVersion">The contract version the new content was validated against (<c>x-contract-version</c>).</param>
+/// <param name="Payload">The new body, UTF-8 JSON.</param>
+public sealed record RepairSpec(string NewMessageId, string ContractVersion, string Payload);
+
 
 /// <summary>The outcome of a replay run. <see cref="Failure"/> is set when the run stopped early; callers should treat that as a failed run.</summary>
 /// <param name="MessageIds">PolyTransit ids replayed (or, in a dry run, that would be).</param>
