@@ -60,6 +60,41 @@ export const overviewSchema = z.object({
 });
 export type Overview = z.infer<typeof overviewSchema>;
 
+// ---- queue metrics (US-015) ---------------------------------------------------------------------------------------------------------------------
+
+const metricCount = z.number().int().nonnegative().nullable();
+
+/** One queue figure from a monitoring source. `asOf` is the time of the data point, not of the request. A value the source does not give is null, never zero. */
+export const metricSchema = z.object({
+  provider: z.string().max(100),
+  destination: z.string().max(300),
+  entity: z.string().max(600),
+  depth: metricCount,
+  inFlight: metricCount,
+  ratePerSecond: z.number().nonnegative().nullable(),
+  asOf: z.iso.datetime({ offset: true }),
+  stale: z.boolean(),
+});
+export type QueueMetric = z.infer<typeof metricSchema>;
+
+export const metricSourceSchema = z.object({
+  name: z.string().max(100),
+  type: z.enum(['rabbitmqmanagement', 'azuremonitor', 'cloudwatch']),
+  status: z.enum(['ok', 'unavailable']),
+  freshnessLimitSeconds: z.number().int().positive(),
+  asOf: z.iso.datetime({ offset: true }).nullable(),
+  error: z.object({ kind: z.string().max(50), message: z.string().max(500) }).nullable(),
+  metrics: z.array(metricSchema).max(500),
+});
+export type MetricSource = z.infer<typeof metricSourceSchema>;
+
+export const metricsSchema = z.object({
+  environment: z.string(),
+  generatedAt: z.iso.datetime({ offset: true }),
+  sources: z.array(metricSourceSchema).max(8),
+});
+export type Metrics = z.infer<typeof metricsSchema>;
+
 // ---- the contract catalog (US-011) -------------------------------------------------------------------------------------------------------------
 
 const contractName = z.string().regex(/^[a-z][a-z0-9-]*(\.[a-z][a-z0-9-]*)+$/).max(200);

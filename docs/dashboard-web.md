@@ -58,6 +58,10 @@ A user who is both a **payload-reader** and a **repairer** sees **Repair and rep
 
 A lost answer can be resent: the panel keeps one key per submission, so the host sends it once. Nothing is stored in the browser; text is shown as text.
 
+## Queue metrics (US-015)
+
+Under the provider cards the Overview has a separate, visibly different panel, **Queue metrics (advisory, from monitoring)**. Per configured source it lists, per failure queue, what is waiting, what is in flight and the published rate, with **the source's name and type, the time of each figure and the source's freshness limit**; a figure older than that limit carries a **Stale** mark. A value the source does not give reads "Not reported" (a genuine zero reads 0). With no source configured the panel says "Not configured"; a source that fails, is refused or is slow shows "Unavailable" with the host's fixed wording, and if the request itself fails the panel says so. None of this changes the provider cards or any failed-message action, and the metrics are never added to the exact counts above them. They refresh every minute. The permissions each source needs and the default freshness limits are in `docs/dashboard-api.md`.
+
 ## The API the app uses
 
 | Request | Used for |

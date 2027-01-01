@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { NotFoundError, UnexpectedResponseError } from '../api/client';
 import { useApi } from '../api/context';
+import { MetricsPanel } from '../components/MetricsPanel';
 import { ProviderCard } from '../components/ProviderCard';
 import { formatTime } from '../format';
 
@@ -36,8 +37,15 @@ export function OverviewPage({ environment }: { environment: string }) {
 
   // The Refresh button asks the host for new figures (the automatic refreshes accept its shared answer) and puts the result in place of the old one.
   const refresh = useMutation({
-    mutationFn: () => api.getOverview(environment, true),
-    onSuccess: (fresh) => { queryClient.setQueryData(overviewKey(environment), fresh); },
+    // The advisory metrics are asked again with it (and never hold it up: a metrics failure leaves the old figures where they are).
+    mutationFn: async () => {
+      const [fresh, freshMetrics] = await Promise.all([api.getOverview(environment, true), api.getMetrics(environment, true).catch(() => null)]);
+      return { fresh, freshMetrics };
+    },
+    onSuccess: ({ fresh, freshMetrics }) => {
+      queryClient.setQueryData(overviewKey(environment), fresh);
+      if (freshMetrics) queryClient.setQueryData(['metrics', environment], freshMetrics);
+    },
   });
   const busy = query.isFetching || refresh.isPending;
 
@@ -70,6 +78,7 @@ export function OverviewPage({ environment }: { environment: string }) {
           <div className="mt-2 grid gap-4 md:grid-cols-2 xl:grid-cols-3">
             {query.data.providers.map((provider, index) => <ProviderCard key={`${provider.provider}-${index.toString()}`} provider={provider} />)}
           </div>
+          <MetricsPanel environment={environment} />
           <p className="mt-6 text-xs text-slate-700">
             Every figure is what the broker reported when it was sampled, with the quality shown beside it. Exact is the broker&rsquo;s own number, approximate a broker estimate,
             and a bounded scan stopped at its limit, so the true number is at least that. The oldest failure is not shown here: finding it means reading messages, which the Overview does not do.

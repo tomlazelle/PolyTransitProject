@@ -1,7 +1,7 @@
 import type { z } from 'zod';
 import {
-  catalogSchema, changesSchema, contractDetailSchema, destinationsSchema, failedDetailSchema, failedListSchema, overviewSchema, previewSchema, problemSchema, publishedSchema, replayPreviewSchema, repairCheckSchema, repairResultSchema, replayRunSchema, replayStartedSchema, revealedSchema, sessionSchema,
-  type Catalog, type Changes, type ContractDetail, type Destinations, type FailedDetail, type FailedList, type Overview, type Preview, type Problem, type Published, type RepairCheck, type RepairResult, type ReplayPreview, type ReplayRun, type Revealed, type Session,
+  catalogSchema, changesSchema, contractDetailSchema, destinationsSchema, failedDetailSchema, failedListSchema, metricsSchema, overviewSchema, previewSchema, problemSchema, publishedSchema, replayPreviewSchema, repairCheckSchema, repairResultSchema, replayRunSchema, replayStartedSchema, revealedSchema, sessionSchema,
+  type Catalog, type Changes, type ContractDetail, type Destinations, type FailedDetail, type FailedList, type Metrics, type Overview, type Preview, type Problem, type Published, type RepairCheck, type RepairResult, type ReplayPreview, type ReplayRun, type Revealed, type Session,
 } from './schemas';
 
 /** The session is gone or was never there (401). The UI returns to sign-in and shows no data. */
@@ -67,6 +67,8 @@ export interface ApiClient {
   getSession(): Promise<Session>;
   /** `refresh` asks the host for new figures; it may still answer with a shared one that is a few seconds old. */
   getOverview(environment: string, refresh?: boolean): Promise<Overview>;
+  /** Queue depth and rates from the environment's optional monitoring sources. Advisory: never combined with the failed-message counts. */
+  getMetrics(environment: string, refresh?: boolean): Promise<Metrics>;
   signOut(csrfToken: string): Promise<void>;
   getContracts(environment: string, search?: CatalogSearch): Promise<Catalog>;
   getContract(environment: string, name: string, version: string): Promise<ContractDetail>;
@@ -196,6 +198,9 @@ export function createApiClient({ fetch: fetchImpl = (input, init) => fetch(inpu
     async getOverview(environment, refresh = false) {
       const query = refresh ? '?refresh=true' : '';
       return readJson(await send(`/api/environments/${encodeURIComponent(environment)}/overview${query}`), overviewSchema);
+    },
+    async getMetrics(environment, refresh = false) {
+      return readJson(await send(`/api/environments/${encodeURIComponent(environment)}/metrics${refresh ? '?refresh=true' : ''}`), metricsSchema);
     },
     async getContracts(environment, search = {}) {
       const query = new URLSearchParams();
