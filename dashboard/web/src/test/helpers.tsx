@@ -195,3 +195,15 @@ export const repairResult = (over: Record<string, unknown> = {}) => ({
   outcome: 'accepted', originalMessageId: 'm-1', newMessageId: '0b1d1c76-6f63-4a3e-a0a9-0d6b7b7f2c11', target: 'application billing',
   detail: 'The repaired message was accepted and the original was removed.', originalSettled: true, duplicateWarning: null, auditRecorded: true, ...over,
 });
+
+// ---- queue metrics (US-015) -------------------------------------------------------------------------------------------------------------------
+
+export const queueMetric = (over: Record<string, unknown> = {}) => ({
+  provider: 'rabbitmq', destination: 'orders-error', entity: 'billing.OrderPlaced._error', depth: 12, inFlight: 2, ratePerSecond: 1.5, asOf: '2026-12-31T10:00:00+00:00', stale: false, ...over,
+});
+
+export const metricSource = (over: Record<string, unknown> = {}) => ({
+  name: 'rabbit-mgmt', type: 'rabbitmqmanagement', status: 'ok', freshnessLimitSeconds: 60, asOf: '2026-12-31T10:00:00+00:00', error: null, metrics: [queueMetric()], ...over,
+});
+
+export const metrics = (sources: unknown[] = [metricSource()]) => ({ environment: 'prod', generatedAt: '2026-12-31T10:00:05+00:00', sources });

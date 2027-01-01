@@ -71,8 +71,40 @@ public sealed record DashboardRegistryConfig(Uri BaseUrl, string? Token, TimeSpa
     }
 }
 
+/// <summary>
+/// An optional source of queue metrics for an environment (US-015): the RabbitMQ management API, Azure Monitor or AWS CloudWatch. It has its own read-only identity, separate from anything that replays.
+/// Metrics are advisory: nothing waits on them and nothing is gated by them.
+/// </summary>
+public sealed record DashboardMetricSourceConfig(
+    string Name,
+    string Type,
+    TimeSpan FreshnessLimit,
+    TimeSpan Timeout,
+    Uri? BaseUrl = null,
+    string? Username = null,
+    string? Password = null,
+    string Vhost = "/",
+    string? ResourceId = null,
+    string? Region = null,
+    string? ServiceUrl = null)
+{
+    public const string RabbitMqManagement = "rabbitmqmanagement";
+    public const string AzureMonitor = "azuremonitor";
+    public const string CloudWatch = "cloudwatch";
+
+    public static readonly TimeSpan DefaultRabbitMqFreshness = TimeSpan.FromMinutes(1);
+    public static readonly TimeSpan DefaultCloudFreshness = TimeSpan.FromMinutes(5);
+
+    // The generated ToString would print every member, the password included.
+    private bool PrintMembers(System.Text.StringBuilder builder)
+    {
+        builder.Append("Name = ").Append(Name).Append(", Type = ").Append(Type).Append(", Password = ").Append(Password is null ? "(none)" : "(set)");
+        return true;
+    }
+}
+
 /// <summary>A named environment, the roles that may see it (empty: every reader), its providers, when contracts are managed there its registry, and the JSON paths whose values are redacted from revealed payloads (US-012).</summary>
-public sealed record DashboardEnvironment(string Name, IReadOnlyList<string> VisibleToRoles, IReadOnlyList<DashboardProviderConfig> Providers, DashboardRegistryConfig? Registry = null, IReadOnlyList<string>? RedactPaths = null, int ReplayBatchLimit = DashboardEnvironment.DefaultReplayBatchLimit)
+public sealed record DashboardEnvironment(string Name, IReadOnlyList<string> VisibleToRoles, IReadOnlyList<DashboardProviderConfig> Providers, DashboardRegistryConfig? Registry = null, IReadOnlyList<string>? RedactPaths = null, int ReplayBatchLimit = DashboardEnvironment.DefaultReplayBatchLimit, IReadOnlyList<DashboardMetricSourceConfig>? Metrics = null)
 {
     /// <summary>The most messages one replay request may name, unless the environment sets its own (US-013).</summary>
     public const int DefaultReplayBatchLimit = 50;
@@ -273,7 +305,62 @@ public sealed class DashboardOptions
             var batchLimit = DashboardEnvironment.DefaultReplayBatchLimit;
             if (env["ReplayBatchLimit"] is { Length: > 0 } rawLimit && (!int.TryParse(rawLimit, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out batchLimit) || batchLimit is < 1 or > DashboardEnvironment.MaxReplayBatchLimit))
                 errors.Add($"{path}:ReplayBatchLimit must be a whole number between 1 and {DashboardEnvironment.MaxReplayBatchLimit}.");
-            if (name is not null) environments.Add(new DashboardEnvironment(name, visible, providers, registry, redact, batchLimit));
+
+            // ---- optional metric sources (US-015) ----
+            var metrics = new List<DashboardMetricSourceConfig>();
+            var metricNames = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var m in env.GetSection("Metrics").GetChildren())
+            {
+                var mpath = $"{path}:Metrics:{m.Key}";
+                var mname = Required(m, "Name", mpath);
+                if (mname is not null && (mname.Length > 64 || mname.Any(char.IsControl))) { errors.Add($"{mpath}:Name must be at most 64 characters with no control characters."); mname = null; }
+                if (mname is not null && !metricNames.Add(mname)) errors.Add($"{mpath}:Name is used by another metric source of this environment.");
+                var mtype = Required(m, "Type", mpath)?.ToLowerInvariant();
+                if (mtype is not (DashboardMetricSourceConfig.RabbitMqManagement or DashboardMetricSourceConfig.AzureMonitor or DashboardMetricSourceConfig.CloudWatch))
+                {
+                    if (mtype is not null) errors.Add($"{mpath}:Type must be one of rabbitmqmanagement, azuremonitor, cloudwatch.");
+                    continue;
+                }
+                var freshness = Span(m, "FreshnessLimit", mpath, mtype == DashboardMetricSourceConfig.RabbitMqManagement ? DashboardMetricSourceConfig.DefaultRabbitMqFreshness : DashboardMetricSourceConfig.DefaultCloudFreshness, TimeSpan.FromSeconds(10), TimeSpan.FromDays(1));
+                var mtimeout = Span(m, "Timeout", mpath, TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(1), TimeSpan.FromMinutes(1));
+                var insecure = Flag(m, "AllowInsecureHttp", mpath, false);
+                Uri? baseUrl = null;
+                if (mtype != DashboardMetricSourceConfig.CloudWatch)
+                {
+                    var rawUrl = mtype == DashboardMetricSourceConfig.AzureMonitor ? m["BaseUrl"] ?? "https://management.azure.com/" : Required(m, "BaseUrl", mpath);
+                    if (rawUrl is not null)
+                    {
+                        if (!Uri.TryCreate(rawUrl, UriKind.Absolute, out var uri) || (uri.Scheme != Uri.UriSchemeHttps && uri.Scheme != Uri.UriSchemeHttp)) errors.Add($"{mpath}:BaseUrl must be an absolute http(s) URL.");
+                        else if (uri.UserInfo.Length > 0 || uri.Query.Length > 0 || uri.Fragment.Length > 0) errors.Add($"{mpath}:BaseUrl must not contain credentials, a query or a fragment.");
+                        else if (uri.Scheme == Uri.UriSchemeHttp && !insecure) errors.Add($"{mpath}:BaseUrl must use https, because the credential travels with every request (set {mpath}:AllowInsecureHttp=true for local development only).");
+                        else baseUrl = new Uri(uri.AbsoluteUri.EndsWith('/') ? uri.AbsoluteUri : uri.AbsoluteUri + "/");
+                    }
+                }
+                string? resourceId = null;
+                if (mtype == DashboardMetricSourceConfig.AzureMonitor)
+                {
+                    resourceId = Required(m, "ResourceId", mpath);
+                    if (resourceId is not null && !Regex.IsMatch(resourceId, @"^/subscriptions/[^/\s]+/resourceGroups/[^/\s]+/providers/Microsoft\.ServiceBus/namespaces/[^/\s]+$", RegexOptions.IgnoreCase))
+                    { errors.Add($"{mpath}:ResourceId must be the Azure resource id of a Service Bus namespace."); resourceId = null; }
+                }
+                if (mtype == DashboardMetricSourceConfig.RabbitMqManagement)
+                {
+                    Required(m, "Username", mpath);
+                    Required(m, "Password", mpath);
+                }
+                if (mtype == DashboardMetricSourceConfig.CloudWatch && string.IsNullOrWhiteSpace(m["Region"]) && string.IsNullOrWhiteSpace(m["ServiceUrl"])) errors.Add($"{mpath}:Region is required.");
+                if (mtype == DashboardMetricSourceConfig.CloudWatch && m["ServiceUrl"] is { Length: > 0 } serviceUrl)
+                {
+                    if (!Uri.TryCreate(serviceUrl, UriKind.Absolute, out var su) || (su.Scheme != Uri.UriSchemeHttps && su.Scheme != Uri.UriSchemeHttp)) errors.Add($"{mpath}:ServiceUrl must be an absolute http(s) URL.");
+                    else if (su.UserInfo.Length > 0 || su.Query.Length > 0 || su.Fragment.Length > 0) errors.Add($"{mpath}:ServiceUrl must not contain credentials, a query or a fragment.");
+                    else if (su.Scheme == Uri.UriSchemeHttp && !insecure) errors.Add($"{mpath}:ServiceUrl must use https, because the signed requests travel with it (set {mpath}:AllowInsecureHttp=true for local development only).");
+                }
+                if (mname is not null)
+                    metrics.Add(new DashboardMetricSourceConfig(mname, mtype, freshness, mtimeout, baseUrl, m["Username"], m["Password"], m["Vhost"] is { Length: > 0 } vh ? vh : "/", resourceId, m["Region"], m["ServiceUrl"]));
+            }
+            if (metrics.Count > 8) errors.Add($"{path}:Metrics lists more than 8 sources.");
+
+            if (name is not null) environments.Add(new DashboardEnvironment(name, visible, providers, registry, redact, batchLimit, metrics));
         }
         if (!root.GetSection("Environments").GetChildren().Any()) errors.Add("Dashboard:Environments is required: configure at least one environment.");
 
