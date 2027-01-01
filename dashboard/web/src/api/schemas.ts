@@ -165,7 +165,7 @@ export const destinationsSchema = z.object({
     contract: z.string().max(256).nullish(),
     application: z.string().max(256).nullish(),
     inspectionEffect: inspectionEffectSchema,
-    capabilities: z.object({ inspect: capability }),
+    capabilities: z.object({ inspect: capability, replay: capability }),
   })),
 });
 export type Destinations = z.infer<typeof destinationsSchema>;
@@ -277,3 +277,49 @@ export const revealedSchema = z.object({
   diagnostics: long.nullable(),
 });
 export type Revealed = z.infer<typeof revealedSchema>;
+
+// ---- replay (US-013) ---------------------------------------------------------------------------------------------------------------------------
+
+export const replayOutcomeSchema = z.enum(['wouldReplay', 'replayed', 'skippedLocked', 'notFound', 'unreplayable', 'failed', 'incomplete', 'unknown']);
+export type ReplayOutcome = z.infer<typeof replayOutcomeSchema>;
+
+const replayItemSchema = z.object({
+  messageId: z.string().min(1).max(600),
+  outcome: replayOutcomeSchema,
+  target: z.string().max(2000).nullable(),
+  detail: z.string().max(2000).nullable(),
+  stage: stageNameSchema.nullable(),
+  warnings: z.array(z.string().max(1000)).max(10),
+});
+export type ReplayItem = z.infer<typeof replayItemSchema>;
+
+export const replayPreviewSchema = z.object({
+  dryRun: z.literal(true),
+  items: z.array(replayItemSchema).max(200),
+  incomplete: z.boolean(),
+  requiresAcknowledgement: z.boolean(),
+  validationIds: z.array(z.string().max(600)).max(200),
+  batchLimit: count,
+});
+export type ReplayPreview = z.infer<typeof replayPreviewSchema>;
+
+const runId = z.string().regex(/^[A-Za-z0-9_-]{16,64}$/);
+
+export const replayStartedSchema = z.object({ runId, state: z.literal('running'), startedAt: z.iso.datetime({ offset: true }) });
+
+export const replayRunSchema = z.object({
+  runId,
+  state: z.enum(['running', 'finished']),
+  cancelRequested: z.boolean(),
+  provider: z.string().max(100),
+  destination: idText,
+  startedAt: z.iso.datetime({ offset: true }),
+  messageCount: count,
+  finishedAt: z.iso.datetime({ offset: true }).nullable(),
+  items: z.array(replayItemSchema).max(200),
+  incomplete: z.boolean().nullable(),
+  cancelled: z.boolean().nullable(),
+  auditRecorded: z.boolean().nullable(),
+  duplicateWarning: z.string().max(1000).nullable(),
+});
+export type ReplayRun = z.infer<typeof replayRunSchema>;

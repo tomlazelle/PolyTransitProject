@@ -176,7 +176,7 @@ public sealed class AzureFailedMessageAdmin : IAsyncDisposable
             var unhandled = new List<ServiceBusReceivedMessage>();   // received in the current batch and not looked at yet: a refusal midway must not leave them locked
             try
             {
-                while (replayed.Count < limit && failure is null)
+                while (replayed.Count < limit && failure is null && !ct.IsCancellationRequested)
                 {
                     if (scanned >= MaxLimit) { incomplete = true; break; }
                     // Never receive more than the run may still take, so nothing is locked only to be put back (selecting by id is the exception: the others are released).
@@ -189,10 +189,12 @@ public sealed class AzureFailedMessageAdmin : IAsyncDisposable
                     foreach (var original in batch)
                     {
                         unhandled.Remove(original);
+                        // Cancelling stops between messages: this one is released untouched and the run reports it as not done (a send already started is never interrupted).
+                        if (ct.IsCancellationRequested) { held.Add(original); incomplete = true; continue; }
                         if (!seen.Add(original.SequenceNumber)) { repeated = true; held.Add(original); continue; }
                         var id = IdOf(original);
                         if (failure is not null || replayed.Count >= limit || (wanted is not null && !wanted.Contains(id))) { held.Add(original); continue; }
-                        try { await sender.SendMessageAsync(BuildCopy(original, targetApplication, entity), ct); }
+                        try { await sender.SendMessageAsync(BuildCopy(original, targetApplication, entity), CancellationToken.None); }
                         catch (ServiceBusException ex) when (ex.Reason == ServiceBusFailureReason.MessagingEntityNotFound) { held.Add(original); throw MissingDestination(sendTo, ex); }
                         catch (Exception ex) when (IsRefused(ex)) { held.Add(original); throw; }
                         catch (Exception ex) when (ex is not OperationCanceledException && !IsRefused(ex) && ex is not ServiceBusException { Reason: ServiceBusFailureReason.MessagingEntityNotFound })
@@ -223,7 +225,7 @@ public sealed class AzureFailedMessageAdmin : IAsyncDisposable
                 foreach (var m in held.Concat(unhandled)) { try { await receiver.AbandonMessageAsync(m, cancellationToken: CancellationToken.None); } catch (Exception) { /* the lock expired or the link closed: the message is free again */ } }
             }
         }
-        catch (Exception ex) when ((IsRefused(ex) || ex is TransportResourceMissingException || ex is ServiceBusException { Reason: ServiceBusFailureReason.MessagingEntityNotFound }) && replayed.Count > 0 && !options.DryRun)
+        catch (Exception ex) when ((IsRefused(ex) || ex is TransportResourceMissingException || ex is OperationCanceledException || ex is ServiceBusException { Reason: ServiceBusFailureReason.MessagingEntityNotFound }) && replayed.Count > 0 && !options.DryRun)
         {
             // Some messages are already gone from the dead-letter queue: the caller must learn which, so this is a report, not an exception.
             failure = $"The replay stopped after {replayed.Count} message(s): {ex.GetType().Name}: {ex.Message}";
@@ -232,6 +234,7 @@ public sealed class AzureFailedMessageAdmin : IAsyncDisposable
         }
         catch (Exception ex) when (IsRefused(ex)) { throw Refusal(TransportCapabilities.FailedMessageReplay, "Replaying needs receive rights on the dead-letter queue and send rights on the destination (the Azure Service Bus Data Receiver and Data Sender roles).", ex); }
         catch (ServiceBusException ex) when (ex.Reason == ServiceBusFailureReason.MessagingEntityNotFound) { throw Missing(ex, entity); }
+        if (ct.IsCancellationRequested) incomplete = true;   // a cancelled run did not do everything it was asked to
         if (wanted is null && replayed.Count >= limit && failure is null) incomplete = true;   // the limit stopped the run: more may remain (naming ids is complete when they were handled)
         return new ReplayReport(replayed, incomplete, failure, false);
     }

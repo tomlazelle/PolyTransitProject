@@ -91,7 +91,7 @@ export const destinations = (list: [provider: string, id: string, effect: Effect
   environment: 'prod',
   destinations: list.map(([provider, id, effect]) => ({
     provider, id, kind: 'event', source: 'consumerParking', contract: null, application: null, inspectionEffect: effect,
-    capabilities: { inspect: { allowed: true, reason: null }, count: { allowed: true, reason: null } },
+    capabilities: { inspect: { allowed: true, reason: null }, count: { allowed: true, reason: null }, replay: { allowed: true, reason: null } },
   })),
 });
 
@@ -164,3 +164,20 @@ export function renderApp(path: string, routes: Record<string, Handler>): Harnes
   );
   return harness;
 }
+
+export const replayItem = (over: Record<string, unknown> = {}) => ({
+  messageId: 'm-1', outcome: 'wouldReplay', target: 'application billing', detail: 'Would be replayed. Nothing has changed.', stage: 'consumerProcessing', warnings: [], ...over,
+});
+
+export const replayPreview = (items: unknown[] = [replayItem()], over: Record<string, unknown> = {}) => ({
+  dryRun: true, items, incomplete: false, requiresAcknowledgement: false, validationIds: [], batchLimit: 50, ...over,
+});
+
+export const RUN_ID = 'AbCdEfGhIjKlMnOpQrStUvWx';
+
+export const replayStarted = () => ({ runId: RUN_ID, state: 'running', startedAt: '2026-12-31T10:00:00+00:00' });
+
+export const replayRun = (over: Record<string, unknown> = {}) => ({
+  runId: RUN_ID, state: 'finished', cancelRequested: false, provider: 'azure-service-bus', destination: 'billing-dlq', startedAt: '2026-12-31T10:00:00+00:00', messageCount: 1,
+  finishedAt: '2026-12-31T10:00:05+00:00', items: [replayItem({ outcome: 'replayed', detail: 'Replayed.' })], incomplete: false, cancelled: false, auditRecorded: true, duplicateWarning: null, ...over,
+});

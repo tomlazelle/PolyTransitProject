@@ -4,9 +4,16 @@ namespace PolyTransit.Dashboard.Providers;
 /// Turns what an admin reports into one outcome per message. When ids were named, every requested id gets an outcome; an id the admin neither replayed nor reported on is <c>Incomplete</c>,
 /// because the Azure and AWS admins do not say whether it was missing, locked or simply not reached.
 /// </summary>
+/// <summary>Wording the host recognises in a replay report.</summary>
+public static class ReplayDetails
+{
+    /// <summary>How the detail of an id the provider did not report on begins.</summary>
+    public const string NotReportedPrefix = "Not replayed; the provider does not report";
+}
+
 internal static class ReplayMapping
 {
-    public const string NotReported = "Not replayed; the provider does not report why (missing, held by another operator, or not reached).";
+    public const string NotReported = ReplayDetails.NotReportedPrefix + " why (missing, held by another operator, or not reached).";
 
     public static FailedMessageReplayReport Build(
         bool dryRun,

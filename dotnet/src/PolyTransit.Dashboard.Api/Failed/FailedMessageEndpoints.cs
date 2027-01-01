@@ -332,11 +332,11 @@ public sealed class FailedMessageEndpoints : IDashboardEndpointModule
 
     private static string StageOf(FailureStage? stage) => stage is { } s ? Camel(s.ToString()) : "unknown";
 
-    private static string Camel(string name) => char.ToLowerInvariant(name[0]) + name[1..];
+    internal static string Camel(string name) => char.ToLowerInvariant(name[0]) + name[1..];
 
     // ---- request checks -------------------------------------------------------------------------------------------------------------------
 
-    private static EnvironmentEntry? Env(string environment, HttpContext http, EnvironmentCatalog catalog) =>
+    internal static EnvironmentEntry? Env(string environment, HttpContext http, EnvironmentCatalog catalog) =>
         EnvironmentName.IsMatch(environment) ? catalog.Find(environment, SessionIdentity.RolesOf(http.User)) : null;
 
     private static List<(IFailedMessageProvider Provider, DestinationInfo Info)> Destinations(EnvironmentEntry entry)
@@ -356,7 +356,7 @@ public sealed class FailedMessageEndpoints : IDashboardEndpointModule
         return all;
     }
 
-    private static (IFailedMessageProvider Provider, DestinationInfo Info)? Locate(EnvironmentEntry entry, string provider, string destination)
+    internal static (IFailedMessageProvider Provider, DestinationInfo Info)? Locate(EnvironmentEntry entry, string provider, string destination)
     {
         foreach (var t in Destinations(entry))
             if (t.Provider.Provider == provider && t.Info.Destination.Id == destination) return t;
@@ -367,10 +367,10 @@ public sealed class FailedMessageEndpoints : IDashboardEndpointModule
     private static bool ValidKey(string provider, string destination, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] string? messageId) => provider.Length <= 64 && destination.Length <= 256 && messageId is { Length: > 0 and <= 256 } && Plain(messageId);
 
     /// <summary>No control characters: an id ends up in audit records and logs.</summary>
-    private static bool Plain(string value) => value.Length > 0 && !value.Any(char.IsControl);
+    internal static bool Plain(string value) => value.Length > 0 && !value.Any(char.IsControl);
 
     private static bool Long(string? value, int max) => value is { } v && v.Length > max;
 
-    private static IResult Problem(int status, string title, string? code = null) =>
+    internal static IResult Problem(int status, string title, string? code = null) =>
         Results.Problem(statusCode: status, title: title, extensions: code is null ? null : new Dictionary<string, object?> { ["code"] = code });
 }

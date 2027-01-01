@@ -111,7 +111,7 @@ public sealed class AwsFailedMessageAdmin : IDisposable
         try
         {
             var idle = 0;
-            while (replayed.Count < limit && failure is null && idle < 2)
+            while (replayed.Count < limit && failure is null && idle < 2 && !ct.IsCancellationRequested)
             {
                 if (scanned >= MaxLimit) { incomplete = true; break; }
                 ReceiveMessageResponse response;
@@ -131,6 +131,8 @@ public sealed class AwsFailedMessageAdmin : IDisposable
                 foreach (var m in unhandled.ToList())
                 {
                     unhandled.Remove(m);
+                    // Cancelling stops between messages: this one is released untouched and the run reports it as not done (a send already started is never interrupted).
+                    if (ct.IsCancellationRequested) { held.Add(m); incomplete = true; continue; }
                     scanned++;
                     if (!seen.Add(m.MessageId)) { held.Add(m); continue; }
                     fresh++;
@@ -149,7 +151,7 @@ public sealed class AwsFailedMessageAdmin : IDisposable
                         {
                             QueueUrl = sourceUrl, MessageBody = m.Body,
                             MessageAttributes = new Dictionary<string, MessageAttributeValue> { [AwsSnsSqsTransport.HeadersAttribute] = new() { DataType = "String", StringValue = JsonSerializer.Serialize(ReplayHeaders(headers, parking)) } },
-                        }, ct);
+                        }, CancellationToken.None);
                     }
                     catch (QueueDoesNotExistException ex) { held.Add(m); throw MissingSource(queue, ex); }
                     catch (AmazonServiceException ex) when (IsDenied(ex)) { held.Add(m); throw Refusal(TransportCapabilities.FailedMessageReplay, "sqs:SendMessage", queue, ex); }
@@ -184,6 +186,7 @@ public sealed class AwsFailedMessageAdmin : IDisposable
             Audit($"replay stopped {queue}: {failure}");
         }
         finally { await ReleaseAsync(parkingUrl, [.. held, .. unhandled]); }
+        if (ct.IsCancellationRequested) incomplete = true;   // a cancelled run did not do everything it was asked to
         if (wanted is null && replayed.Count >= limit && failure is null) incomplete = true;   // the limit stopped the run: more may remain
         return new ReplayReport(replayed, unreplayable, incomplete, failure, options.DryRun);
     }

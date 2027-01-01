@@ -37,6 +37,17 @@ An environment with no `Registry` section shows "no contract registry is configu
 - **One message** shows what failed, the diagnostics, the contract (linked to the catalog when that version is registered, with a plain sentence when it is not or there is no registry), the correlation ids, the replay history and where it is. A message that was replayed by someone else meanwhile is "no longer in the failure destination", not an error.
 - **The payload is hidden.** Only a `payload-reader` is offered **Reveal payload**; everyone else is told the role is needed. Revealing is its own request, recorded in the audit log with the person's name and the message id, for that one message; the sensitive values the environment configures (`RedactPaths`) are replaced on the server. The payload exists only in that view's state: it is not in the query cache, not in storage, and gone when you hide it or leave. It is shown as text: markup in a payload, a reason or diagnostics is characters on the screen.
 
+## Replay (US-013)
+
+A user with the **replayer** role sees a checkbox on each row of the failed-message list. Choose messages of **one destination** (a checkbox is disabled for another destination, for a destination that cannot be replayed, and for a message with no id), then:
+
+1. **Preview replay** shows, for each message, what would happen and where it would go, with a warning on any message that failed validation. It sends and changes nothing.
+2. A message that failed at the **validation** stage will fail again until the source or the contract is fixed, so **Replay** stays disabled until you tick the acknowledgement.
+3. **Replay** starts the replay in the background. The panel says it is running and offers **Cancel replay**, which stops it between messages (a send already under way finishes). The results appear when it ends: a table with one result per message (replayed, skipped, not found, cannot be replayed, failed, not done, or **unknown**) and a plain warning when a duplicate is possible. If the outcome could not be recorded in the audit trail the panel says so.
+4. **Done** closes the panel. The list is not looked at again by itself (looking touches messages on SQS and RabbitMQ): it says it is out of date, and you search again.
+
+The selection and the panel live only in the page. Nothing is stored in the browser, and the panel shows ids, targets and the host's fixed notes as text, never a payload. A batch over the environment's limit (50 unless configured) is refused by the host with its own wording.
+
 ## The API the app uses
 
 | Request | Used for |
@@ -52,6 +63,10 @@ An environment with no `Registry` section shows "no contract registry is configu
 | `GET …/failed?provider=&destination=&application=&contract=&stage=&messageId=&token=` | A page of failed messages, no payloads (`read`); the first call looks, `token` continues it |
 | `GET …/failed/{provider}/{destination}?messageId=` | One message without its payload (`read`) |
 | `POST …/failed/{provider}/{destination}/reveal?messageId=` | One message's payload, redacted (`payload-reader`, audited) |
+| `POST …/failed/{provider}/{destination}/replay/preview` | What a replay of the chosen ids would do (`replayer`, audited) |
+| `POST …/failed/{provider}/{destination}/replay` | Starts the replay in the background: answers with a run id (`replayer`, audited) |
+| `GET …/replay-runs/{runId}` | A run's progress and, when finished, its results (`replayer`); polled every 1.5 seconds |
+| `POST …/replay-runs/{runId}/cancel` | Stops a running replay between messages (`replayer`) |
 | `POST /auth/logout` | Sign out, with the CSRF token in `X-CSRF-TOKEN` |
 | `GET /auth/login?returnUrl=…` | Sign-in (the app goes there whenever the API answers 401) |
 
@@ -92,6 +107,7 @@ On the exFAT drive, install with `npm install --no-bin-links` and run the tools 
 - The contract list reads every contract the registry holds (schemas included) to build the summary and is capped at 16 MiB; a registry whose list is larger than that shows an error rather than a partial list. Every search reads the registry again (the answer is not cached, so what is shown is never older than the request); the per-user rate limit and the search box's short pause are what keep that cheap.
 - The Overview needs the host's providers to answer counts; it reads no messages.
 - Reasons, descriptions and free-text diagnostics are sent only to a `payload-reader`; other readers see "Restricted to payload readers" (the host sets `textWithheld`). Redaction covers the payload and JSON diagnostics (see `docs/dashboard-api.md`).
-- The failed-message list shows what one look found, up to the scan limit; it does not say how many messages a destination holds beyond that (the Overview has the counts). There is no selection for replay yet (US-013).
+- The failed-message list shows what one look found, up to the scan limit; it does not say how many messages a destination holds beyond that (the Overview has the counts). A replay can be previewed and run for one destination at a time; repair and repost (US-014) is not in the app yet.
+- A replay's report appears when the provider finishes the batch: there is no per-message progress while it runs, and the host forgets a run on restart (the audit trail stays).
 - Contrast is checked by the palette choice and a check in a real browser; the automated axe run in jsdom cannot measure it.
 - There is no end-to-end browser test in CI yet: the host and the app are tested separately (the host serves the real files, the app runs against a scripted API), and the full path was exercised by hand in a browser.

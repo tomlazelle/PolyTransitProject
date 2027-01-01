@@ -46,7 +46,7 @@ public sealed class FailedMessageProviderFactory : IFailedMessageProviderFactory
 }
 
 /// <summary>One environment as the API serves it.</summary>
-public sealed record EnvironmentEntry(string Name, IReadOnlyList<string> VisibleToRoles, IReadOnlyList<IFailedMessageProvider> Providers, DashboardRegistryConfig? Registry = null, Failed.PayloadRedactor? Redaction = null)
+public sealed record EnvironmentEntry(string Name, IReadOnlyList<string> VisibleToRoles, IReadOnlyList<IFailedMessageProvider> Providers, DashboardRegistryConfig? Registry = null, Failed.PayloadRedactor? Redaction = null, int ReplayBatchLimit = DashboardEnvironment.DefaultReplayBatchLimit)
 {
     /// <summary>What is redacted from payloads revealed in this environment (nothing when no path is configured).</summary>
     public Failed.PayloadRedactor Redactor => Redaction ?? Failed.PayloadRedactor.None;
@@ -86,7 +86,7 @@ public sealed class EnvironmentCatalog : IAsyncDisposable
                     throw new InvalidOperationException($"Dashboard:Environments:{env.Name}: provider {i} ({env.Providers[i].Type}) is not configured correctly: {ex.Message}", ex);
                 }
             }
-            _environments[env.Name] = new EnvironmentEntry(env.Name, env.VisibleToRoles, providers, env.Registry, RedactorFor(env));
+            _environments[env.Name] = new EnvironmentEntry(env.Name, env.VisibleToRoles, providers, env.Registry, RedactorFor(env), env.ReplayBatchLimit);
         }
     }
 

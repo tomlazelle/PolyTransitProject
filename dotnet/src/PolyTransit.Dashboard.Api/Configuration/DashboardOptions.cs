@@ -72,7 +72,14 @@ public sealed record DashboardRegistryConfig(Uri BaseUrl, string? Token, TimeSpa
 }
 
 /// <summary>A named environment, the roles that may see it (empty: every reader), its providers, when contracts are managed there its registry, and the JSON paths whose values are redacted from revealed payloads (US-012).</summary>
-public sealed record DashboardEnvironment(string Name, IReadOnlyList<string> VisibleToRoles, IReadOnlyList<DashboardProviderConfig> Providers, DashboardRegistryConfig? Registry = null, IReadOnlyList<string>? RedactPaths = null);
+public sealed record DashboardEnvironment(string Name, IReadOnlyList<string> VisibleToRoles, IReadOnlyList<DashboardProviderConfig> Providers, DashboardRegistryConfig? Registry = null, IReadOnlyList<string>? RedactPaths = null, int ReplayBatchLimit = DashboardEnvironment.DefaultReplayBatchLimit)
+{
+    /// <summary>The most messages one replay request may name, unless the environment sets its own (US-013).</summary>
+    public const int DefaultReplayBatchLimit = 50;
+
+    /// <summary>The hard ceiling for the setting: one request never names more, whatever is configured.</summary>
+    public const int MaxReplayBatchLimit = 200;
+}
 
 /// <summary>
 /// The dashboard's whole configuration, read once at startup. There are no defaults for anything that decides who may do what: a missing or malformed setting fails startup with a message that names the setting
@@ -263,7 +270,10 @@ public sealed class DashboardOptions
                 else errors.Add($"{path}:RedactPaths:{r.Key} {why}.");
             }
             if (redact.Count > 200) errors.Add($"{path}:RedactPaths lists more than 200 paths.");
-            if (name is not null) environments.Add(new DashboardEnvironment(name, visible, providers, registry, redact));
+            var batchLimit = DashboardEnvironment.DefaultReplayBatchLimit;
+            if (env["ReplayBatchLimit"] is { Length: > 0 } rawLimit && (!int.TryParse(rawLimit, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out batchLimit) || batchLimit is < 1 or > DashboardEnvironment.MaxReplayBatchLimit))
+                errors.Add($"{path}:ReplayBatchLimit must be a whole number between 1 and {DashboardEnvironment.MaxReplayBatchLimit}.");
+            if (name is not null) environments.Add(new DashboardEnvironment(name, visible, providers, registry, redact, batchLimit));
         }
         if (!root.GetSection("Environments").GetChildren().Any()) errors.Add("Dashboard:Environments is required: configure at least one environment.");
 
