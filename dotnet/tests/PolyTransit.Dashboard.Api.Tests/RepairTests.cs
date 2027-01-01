@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging;
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
@@ -32,12 +33,13 @@ public sealed class RepairTests : IAsyncLifetime
     private static InspectableProvider Rabbit(params DashboardFailedMessage[] messages) =>
         new InspectableProvider("rabbitmq", "prod", InspectionEffect.GetAndRequeue).Add("errors", messages: messages);
 
-    private async Task<CatalogApp> AppAsync(string[] groups, InspectableProvider provider, bool seed = true, Action<Dictionary<string, string?>>? tune = null)
+    private async Task<CatalogApp> AppAsync(string[] groups, InspectableProvider provider, bool seed = true, Action<Dictionary<string, string?>>? tune = null, Action<IServiceCollection>? extra = null)
     {
         var app = await CatalogApp.StartAsync(_idp, groups, tune: tune, more: services =>
         {
             services.RemoveAll<IFailedMessageProviderFactory>();
             services.AddSingleton<IFailedMessageProviderFactory>(new ScriptedProviderFactory((_, _) => provider));
+            extra?.Invoke(services);
         });
         if (seed) await app.Registry.SeedAsync(Contract, "1.0", CatalogApp.Schema());
         return app;
@@ -569,6 +571,24 @@ public sealed class RepairTests : IAsyncLifetime
         var response = await app.PostAsync(Send, Body(version: "1.2", payload: "{\"orderId\":\"o-2\",\"note\":\"SECRET-NOTE\"}"));
         var text = await response.Content.ReadAsStringAsync();
         Assert.DoesNotContain("SECRET-NOTE", text);   // the answer to a send carries ids and words, never content
+    }
+
+    [Fact]
+    public async Task No_payload_content_reaches_the_logs_through_a_check_a_refused_edit_or_a_send()
+    {
+        const string Note = "LOG-SENTINEL-8842";
+        var logs = new CapturingLogs();
+        var p = Rabbit(Msg("m-1", "{\"orderId\":\"o-1\",\"note\":\"" + Note + "\"}"));
+        await using var app = await AppAsync(Repairer, p, extra: services => { services.AddLogging(b => b.SetMinimumLevel(LogLevel.Trace)); services.AddSingleton<ILoggerProvider>(logs); });
+        await app.Registry.SeedAsync("orders.order-submitted", "1.2", CatalogApp.Schema("note"));
+
+        await app.PostAsync(Check, Body(version: "1.2", payload: "{\"orderId\":\"o-2\",\"note\":\"" + Note + "-edited\"}"));
+        await app.PostAsync(Check, Body(version: "1.2", payload: "{\"orderId\":42,\"note\":\"" + Note + "-bad\"}"));     // breaks the contract
+        var sent = await app.PostAsync(Send, Body(version: "1.2", payload: "{\"orderId\":\"o-2\",\"note\":\"" + Note + "-sent\"}", key: "submission-logs-1"));
+
+        Assert.Equal(HttpStatusCode.OK, sent.StatusCode);
+        Assert.NotEmpty(logs.Lines);   // logging was on, so absence means something
+        Assert.DoesNotContain(logs.Lines, l => l.Contains(Note));
     }
 
     // ---- the diff -------------------------------------------------------------------------------------------------------------------------

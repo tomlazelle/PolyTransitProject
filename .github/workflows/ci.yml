@@ -86,6 +86,36 @@ jobs:
       - name: Dependency audit (high and above)
         run: npm run audit:deps
 
+  # US-016: scans that do not need a build of the whole repository. Secrets in the tree and its history, and known-vulnerable NuGet packages (direct and transitive) of the dashboard host and its provider
+  # facade. The web project's own dependency audit runs in dashboard-web. Fixtures that look like credentials on purpose are listed, with a reason, in .gitleaks.toml.
+  dashboard-security-scans:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Secret scan (whole history, pinned scanner image)
+        run: >
+          docker run --rm -v "$PWD":/repo:ro
+          ghcr.io/gitleaks/gitleaks:v8.24.3@sha256:e1b35e12a8c6fa8901f060459cfb6b2fc4c484d3afbe3b029733a3bbfab07055
+          git /repo --no-banner --redact
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+      - name: Vulnerable NuGet packages (dashboard host and providers)
+        working-directory: dotnet
+        run: |
+          set -euo pipefail
+          status=0
+          for project in src/PolyTransit.Dashboard.Api/PolyTransit.Dashboard.Api.csproj src/PolyTransit.Dashboard.Providers/PolyTransit.Dashboard.Providers.csproj; do
+            dotnet list "$project" package --vulnerable --include-transitive 2>&1 | tee /tmp/vulnerable.txt
+            # `dotnet list package` exits 0 even when it finds something or cannot read the vulnerability feed (warning NU1900),
+            # so only an explicit "has no vulnerable packages" counts as clean.
+            if ! grep -q "has no vulnerable packages" /tmp/vulnerable.txt; then status=1; fi
+          done
+          exit $status
+
   # PT-906: what a user actually installs. Packs every library and builds clean external consumers against ONLY the packed output (see docs/releasing.md).
   packages:
     runs-on: ubuntu-latest

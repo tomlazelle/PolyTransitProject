@@ -1,0 +1,17 @@
+# Secret scanning (CI job "dashboard-security-scans"). The default gitleaks rules apply; the entries below are test fixtures
+# that look like credentials on purpose (a detector's own test input, or a fixed signing key for a throwaway
+# container). Add a path here only for a value that is fake, and say why.
+title = "PolyTransit"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Fake credentials used as test input or by throwaway test containers"
+paths = [
+  '''dashboard/web/scripts/scan-bundle\.test\.mjs''',                        # the bundle scanner's own positive samples
+  '''tools/public_smoke/checks/registry_image\.py''',                        # signing key of a container started by the smoke check
+  '''packaging/verify-registry-image\.sh''',                                 # same, for the package verification
+  '''dotnet/tests/PolyTransit\.IntegrationTests/BodyStoreContractTests\.cs''',  # a connection string to a Testcontainers database
+  '''dotnet/tests/PolyTransit\.ContractRegistry\.Tests/RegistryAuthTests\.cs''', # a test signing key
+]
