@@ -1,0 +1,11 @@
+# TLS for the development stack: a certificate from Caddy's own throwaway local authority (the browser will warn once).
+{
+	auto_https disable_redirects
+	skip_install_trust
+}
+
+https://localhost:8443 {
+	tls internal
+	# Caddy sends X-Forwarded-For and X-Forwarded-Proto, and keeps the original Host, which the dashboard needs to build its sign-in return address.
+	reverse_proxy dashboard:8080
+}

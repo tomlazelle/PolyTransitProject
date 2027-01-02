@@ -1,0 +1,20 @@
+{
+  "interactiveLogin": false,
+  "tokenCallbacks": [
+    {
+      "issuerId": "dev",
+      "tokenExpiry": 3600,
+      "requestMappings": [
+        {
+          "requestParam": "grant_type",
+          "match": "*",
+          "claims": {
+            "sub": "dev-operator",
+            "name": "Dev Operator",
+            "groups": ["ops-viewers", "ops-payload", "ops-replayers", "ops-repairers", "ops-publishers", "ops-audit"]
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -9,3 +9,6 @@
 .vs/
 dotnet/tests/
 *.db
+
+# The dashboard image takes its web root from the web build stage only (a local `npm run build` writes here).
+dotnet/src/PolyTransit.Dashboard.Api/wwwroot/
