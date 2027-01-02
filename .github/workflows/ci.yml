@@ -86,6 +86,38 @@ jobs:
       - name: Dependency audit (high and above)
         run: npm run audit:deps
 
+  # US-016 (AC-8): one end-to-end test through a real browser (Playwright, Chromium) against the real dashboard host, its sign-in flow and a RabbitMQ container, serving the built web app. The project is not in
+  # PolyTransit.slnx (it needs the built web app and a browser), so it is built and run here. A missing web build or browser is a failure, never a skip.
+  dashboard-e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/docker-login
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          token: ${{ secrets.DOCKERHUB_TOKEN }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: dashboard/web/package-lock.json
+      - name: Build the web app (writes the host's web root)
+        working-directory: dashboard/web
+        run: |
+          npm ci
+          npm run build
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+      - name: Build the end-to-end tests
+        run: dotnet build dotnet/tests/PolyTransit.Dashboard.E2ETests/PolyTransit.Dashboard.E2ETests.csproj --configuration Release
+      - name: Install the Playwright browser (Chromium, with its system libraries)
+        working-directory: dotnet/tests/PolyTransit.Dashboard.E2ETests/bin/Release/net10.0
+        run: ./.playwright/node/linux-x64/node ./.playwright/package/cli.js install --with-deps chromium
+      - name: Browser end-to-end test
+        run: dotnet test dotnet/tests/PolyTransit.Dashboard.E2ETests/PolyTransit.Dashboard.E2ETests.csproj --configuration Release --no-build --blame-hang-timeout 10m --blame-hang-dump-type none
+
   # US-016: scans that do not need a build of the whole repository. Secrets in the tree and its history, and known-vulnerable NuGet packages (direct and transitive) of the dashboard host and its provider
   # facade. The web project's own dependency audit runs in dashboard-web. Fixtures that look like credentials on purpose are listed, with a reason, in .gitleaks.toml.
   dashboard-security-scans:

@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    US-016: one end-to-end test through a real browser (Playwright, Chromium) against the real dashboard host, its real OpenID Connect sign-in (a loopback fake provider), a real RabbitMQ and the built web app.
+    It is NOT part of PolyTransit.slnx: it needs the built web app (`npm run build` in dashboard/web) and a Playwright browser, which the ordinary .NET job does not have. The `dashboard-e2e` CI job builds and runs it.
+  -->
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" Version="10.0.16" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.2" />
+    <PackageReference Include="Microsoft.Playwright" Version="1.61.0" />
+    <PackageReference Include="Testcontainers.RabbitMq" Version="4.17.0" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="4.0.2" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="Xunit" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\PolyTransit.Dashboard.Api\PolyTransit.Dashboard.Api.csproj" />
+    <!-- The sign-in provider and the audit stand-in are the API tests' own; linked, not copied. -->
+    <Compile Include="..\PolyTransit.Dashboard.Api.Tests\FakeIdp.cs" Link="Shared\FakeIdp.cs" />
+    <Compile Include="..\PolyTransit.Dashboard.Api.Tests\InMemoryAuditTrail.cs" Link="Shared\InMemoryAuditTrail.cs" />
+  </ItemGroup>
+
+</Project>
