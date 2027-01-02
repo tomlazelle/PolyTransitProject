@@ -1,0 +1,97 @@
+name: Publish dashboard image
+
+# Publishes the operations dashboard image to Docker Hub as <DOCKERHUB_USERNAME>/polytransit-dashboard (linux/amd64 and linux/arm64).
+# Runs when a GitHub Release is published, or by hand (Actions > Publish dashboard image > Run workflow, from main) to publish the version in
+# dotnet/Directory.Build.props. Behind the protected `release` environment, which holds the write-scoped secret DOCKERHUB_PUSH_TOKEN
+# (a Docker Hub access token with Read, Write & Delete: Read & Write is enough to push the image, Delete is needed to update the repository overview) and the variable DOCKERHUB_USERNAME.
+# Tags: the version (for example 0.1.0-alpha.5) and `latest`. The image is smoke-tested (packaging/verify-dashboard-image.sh) before it is pushed.
+# Same steps as publish-registry-image.yml; keep the two in step.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-dashboard-image
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment: release
+    permissions:
+      contents: read
+      id-token: write   # keyless Cosign signing (GitHub's OIDC token); nothing else needs it
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event_name == 'release' && github.sha || github.ref }}
+      - name: Version
+        id: v
+        env:
+          EVENT: ${{ github.event_name }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          props="$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' dotnet/Directory.Build.props | head -1)"
+          if [ "$EVENT" = release ] && [ "${TAG#v}" != "$props" ]; then echo "::error::tag $TAG does not match the .NET version $props"; exit 1; fi
+          echo "version=$props" >> "$GITHUB_OUTPUT"
+      - name: Check the credentials
+        env:
+          USER_NAME: ${{ vars.DOCKERHUB_USERNAME }}
+          TOKEN: ${{ secrets.DOCKERHUB_PUSH_TOKEN }}
+        run: |
+          [ -n "$USER_NAME" ] && [ -n "$TOKEN" ] || { echo "::error::set the variable DOCKERHUB_USERNAME and the secret DOCKERHUB_PUSH_TOKEN (Read, Write & Delete; Read & Write still publishes the image but cannot update the overview) in the release environment (docs/dashboard-docker.md)"; exit 1; }
+      - name: Smoke-test the image before it is pushed
+        run: packaging/verify-dashboard-image.sh
+      - uses: docker/setup-qemu-action@v4
+      - uses: docker/setup-buildx-action@v4
+      # Pinned by commit: this action installs the tool that signs the release.
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Log in to Docker Hub
+        env:
+          USER_NAME: ${{ vars.DOCKERHUB_USERNAME }}
+          TOKEN: ${{ secrets.DOCKERHUB_PUSH_TOKEN }}
+        run: printf '%s' "$TOKEN" | docker login --username "$USER_NAME" --password-stdin
+      - name: Build and push
+        env:
+          IMAGE: ${{ vars.DOCKERHUB_USERNAME }}/polytransit-dashboard
+          VERSION: ${{ steps.v.outputs.version }}
+        run: |
+          set -euo pipefail
+          docker buildx build --platform linux/amd64,linux/arm64 --push --provenance=mode=max --sbom=true --metadata-file "$RUNNER_TEMP/build.json" \
+            -f dotnet/src/PolyTransit.Dashboard.Api/Dockerfile \
+            --build-arg VERSION="$VERSION" --build-arg REVISION="$GITHUB_SHA" --build-arg CREATED="$(date -u +%FT%TZ)" \
+            -t "$IMAGE:$VERSION" .
+          docker buildx imagetools inspect "$IMAGE:$VERSION"
+          digest="$(jq -r '.["containerimage.digest"]' "$RUNNER_TEMP/build.json")"
+          # Keyless: the signature binds the image digest to this workflow run (docs/releasing.md, "Verify a release").
+          cosign sign --yes "$IMAGE@$digest"
+          # `latest` moves only after the signature exists, so it never points at an unsigned image.
+          docker buildx imagetools create -t "$IMAGE:latest" "$IMAGE@$digest"
+          {
+            echo "### Dashboard image published"
+            echo "- \`docker pull $IMAGE:$VERSION\` (also \`latest\`)"
+            echo "- Digest: \`$digest\` (signed with Cosign, SBOM and SLSA provenance attached)"
+            echo "- Commit: $GITHUB_SHA"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Update the Docker Hub repository overview
+        # The overview is dotnet/src/PolyTransit.Dashboard.Api/DOCKERHUB.md. Editing it needs a token with Read, Write & Delete (or a repo admin);
+        # a Read & Write token only pushes images, so a refusal is a warning here, not a failed publish.
+        env:
+          USER_NAME: ${{ vars.DOCKERHUB_USERNAME }}
+          TOKEN: ${{ secrets.DOCKERHUB_PUSH_TOKEN }}
+        run: |
+          set -uo pipefail
+          jwt="$(jq -n --arg u "$USER_NAME" --arg p "$TOKEN" '{identifier:$u,secret:$p}' \
+            | curl -fsS -H 'Content-Type: application/json' -d @- https://hub.docker.com/v2/auth/token | jq -r .access_token)" || jwt=""
+          if [ -z "$jwt" ] || [ "$jwt" = null ]; then echo "::warning::could not authenticate to Docker Hub to update the overview"; exit 0; fi
+          body="$(jq -n --rawfile d dotnet/src/PolyTransit.Dashboard.Api/DOCKERHUB.md \
+            '{full_description:$d, description:"PolyTransit operations dashboard: inspect, replay and repair failed messages, with an audit trail."}')"
+          code="$(curl -sS -o /tmp/hub.out -w '%{http_code}' -X PATCH -H "Authorization: JWT $jwt" -H 'Content-Type: application/json' \
+            -d "$body" "https://hub.docker.com/v2/repositories/$USER_NAME/polytransit-dashboard/")"
+          if [ "$code" = 200 ]; then echo "Docker Hub overview updated"; else echo "::warning::Docker Hub refused the overview update (HTTP $code): the token needs Read, Write & Delete"; cat /tmp/hub.out; fi
