@@ -68,4 +68,4 @@ docker run -d -p 127.0.0.1:8080:8080 \
 
 CI builds the image on every run and checks it (`packaging/verify-dashboard-image.sh`, job `dashboard-image`): the OCI labels carry the build arguments, the process is not root, a start with no parameters fails fast and names the missing settings, a start with only documented parameters becomes healthy by its own health check, serves the web app with its content-security policy and refuses an anonymous `/api/session`. The job `dashboard-image-scan` writes an SBOM and fails on a fixable CRITICAL vulnerability on `main` (as for the registry image). The full browser journey against the host is `dotnet/tests/PolyTransit.Dashboard.E2ETests` (job `dashboard-e2e`).
 
-There is no published image yet: unlike the registry's, this one is not pushed to a public registry by a workflow. Build it from the repository.
+The workflow `publish-dashboard-image.yml` publishes this image on a release (see [releasing.md](releasing.md)). Until the first release that includes it, build it from the repository as above.
