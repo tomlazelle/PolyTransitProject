@@ -36,7 +36,7 @@ docker pull thomaslazelle/polytransit-dashboard:0.1.0-alpha.4
 
 Use that name in place of `polytransit-dashboard` in the `docker run` command below. Pin the digest in anything you deploy (`thomaslazelle/polytransit-dashboard@sha256:<digest>`; `latest` moves), and verify the signature with the `cosign verify` command for the dashboard image in [releasing.md](releasing.md).
 
-> The first image, `0.1.0-alpha.4` (digest `sha256:b8cf7fbfed72b5a1a1ce201fc1552aa305ae76ed2fb014485d7a4ed73ba56348`), was published on its own by running the workflow from `main` after the alpha.4 release, so the alpha.4 GitHub Release notes do not list it. The dashboard is distributed only as this image: it is not in any NuGet, PyPI or npm package. Its OCI revision label names the commit it was built from.
+> The first image, `0.1.0-alpha.4` (digest `sha256:b8cf7fbfed72b5a1a1ce201fc1552aa305ae76ed2fb014485d7a4ed73ba56348`), was published on its own by running the workflow from `main` after the alpha.4 release; the alpha.4 GitHub Release notes list it as an addition made afterwards. The dashboard is distributed only as this image: it is not in any NuGet, PyPI or npm package. Its OCI revision label names the commit it was built from.
 
 ## Build and run without Compose
 
