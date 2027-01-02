@@ -26,6 +26,18 @@ The stack uses the fixed network 172.29.80.0/24 (Caddy is 172.29.80.10, the one 
 
 **This is not a deployment.** The sign-in provider approves everyone, every credential is public, and the ports are bound to loopback. `docker compose -f docker-compose.dashboard.yml down -v` removes it, including the audit data.
 
+## Pull the published image (Docker Hub)
+
+From the next release on, each release publishes the image for linux/amd64 and linux/arm64 as `thomaslazelle/polytransit-dashboard` (tags: the version, for example `0.1.0-alpha.4`, and `latest`), signed with Cosign and carrying SLSA provenance and an SBOM:
+
+```bash
+docker pull thomaslazelle/polytransit-dashboard:0.1.0-alpha.4
+```
+
+Use that name in place of `polytransit-dashboard` in the `docker run` command below. Pin the digest in anything you deploy (`thomaslazelle/polytransit-dashboard@sha256:<digest>`; `latest` moves), and verify the signature with the `cosign verify` command for the dashboard image in [releasing.md](releasing.md).
+
+> The first image, `0.1.0-alpha.4` (digest `sha256:b8cf7fbfed72b5a1a1ce201fc1552aa305ae76ed2fb014485d7a4ed73ba56348`), was published on its own by running the workflow from `main` after the alpha.4 release, so the alpha.4 GitHub Release notes do not list it. The dashboard is distributed only as this image: it is not in any NuGet, PyPI or npm package. Its OCI revision label names the commit it was built from.
+
 ## Build and run without Compose
 
 Build from the repository root (the build needs Docker only: Node and the .NET SDK run inside it):
@@ -68,4 +80,4 @@ docker run -d -p 127.0.0.1:8080:8080 \
 
 CI builds the image on every run and checks it (`packaging/verify-dashboard-image.sh`, job `dashboard-image`): the OCI labels carry the build arguments, the process is not root, a start with no parameters fails fast and names the missing settings, a start with only documented parameters becomes healthy by its own health check, serves the web app with its content-security policy and refuses an anonymous `/api/session`. The job `dashboard-image-scan` writes an SBOM and fails on a fixable CRITICAL vulnerability on `main` (as for the registry image). The full browser journey against the host is `dotnet/tests/PolyTransit.Dashboard.E2ETests` (job `dashboard-e2e`).
 
-The workflow `publish-dashboard-image.yml` publishes this image on a release (see [releasing.md](releasing.md)). Until the first release that includes it, build it from the repository as above.
+The workflow `publish-dashboard-image.yml` publishes this image on a release (see [releasing.md](releasing.md)); the checks a release carries are listed there under "Supply chain".
