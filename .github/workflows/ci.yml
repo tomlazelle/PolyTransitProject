@@ -604,6 +604,49 @@ jobs:
           name: registry-image-sbom
           path: out/registry-image.cdx.json
 
+  # The dashboard image runs from documented parameters alone (fails fast with no configuration and names what is missing, healthy with it, serves the web app with its security headers, refuses an
+  # anonymous API call, OCI labels, non-root). It needs no broker, database or sign-in provider: none is contacted at start-up.
+  dashboard-image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/docker-login
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          token: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Build the dashboard image and smoke-test it
+        run: packaging/verify-dashboard-image.sh
+
+  # Same policy as registry-image-scan: an SBOM is kept, and a fixable CRITICAL vulnerability fails the job on main (reported without failing on a pull request).
+  dashboard-image-scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/docker-login
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          token: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Build the dashboard image
+        run: docker build --pull -f dotnet/src/PolyTransit.Dashboard.Api/Dockerfile --build-arg VERSION=0.0.0-scan -t polytransit-dashboard:scan .
+      - name: Write the SBOM
+        env:
+          TRIVY: ghcr.io/aquasecurity/trivy@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 # 0.77.0
+        run: |
+          mkdir -p out .trivycache
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$PWD/.trivycache:/root/.cache" -v "$PWD/out:/out" "$TRIVY" image --format cyclonedx --output /out/dashboard-image.cdx.json polytransit-dashboard:scan
+      - name: Fail on a fixable CRITICAL vulnerability
+        continue-on-error: ${{ github.event_name == 'pull_request' }}
+        env:
+          TRIVY: ghcr.io/aquasecurity/trivy@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 # 0.77.0
+        run: docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$PWD/.trivycache:/root/.cache" "$TRIVY" image --ignore-unfixed --severity CRITICAL --exit-code 1 polytransit-dashboard:scan
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: dashboard-image-sbom
+          path: out/dashboard-image.cdx.json
+
   compose-and-sdks:
     runs-on: ubuntu-latest
     timeout-minutes: 15

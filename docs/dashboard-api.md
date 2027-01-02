@@ -2,7 +2,7 @@
 
 `dotnet/src/PolyTransit.Dashboard.Api` is the host behind the operations dashboard (US-008). It signs operators in through your OpenID Connect provider, enforces roles on the server, and reaches brokers only through the failed-message facade (`PolyTransit.Dashboard.Providers`). The browser holds one opaque cookie: no access token, no ID token, no broker credential. It is an application, not a published package.
 
-This page covers what exists today: sign-in, roles, environment scoping and request protection. The audit store (US-009) is in `docs/dashboard-audit.md`. The browser app and the Overview endpoint (US-010) are in `docs/dashboard-web.md`. The failed-message list, replay, repair and contract endpoints are later stories.
+To run it in a container (the image, a development stack and the production notes) see `docs/dashboard-docker.md`. This page covers what exists today: sign-in, roles, environment scoping and request protection. The audit store (US-009) is in `docs/dashboard-audit.md`. The browser app and the Overview endpoint (US-010) are in `docs/dashboard-web.md`. The failed-message list, replay, repair and contract endpoints are later stories.
 
 ## Start-up is fail-closed
 

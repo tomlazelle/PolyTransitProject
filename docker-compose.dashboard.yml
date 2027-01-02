@@ -1,0 +1,124 @@
+# Operations dashboard, everything it needs, for trying it out on your own machine. DEVELOPMENT ONLY: the sign-in provider approves anybody as an operator with every role,
+# the credentials are public, and the ports are bound to loopback. Never expose this configuration. See docs/dashboard-docker.md.
+#
+#   docker compose -f docker-compose.dashboard.yml up -d --build --wait
+#   dashboard/dev/seed-failed-message.sh            # puts one failed message in RabbitMQ so there is something to look at
+#   open https://localhost:8443                     # accept the certificate warning: the TLS certificate is made by a throwaway local authority
+#
+# Why the pieces: the host refuses to start without a sign-in provider and an audit database, and it only works behind TLS (its cookies are Secure), so the stack has
+# a mock OpenID Connect provider, PostgreSQL (the audit store, schema from docs/dashboard-audit-postgres.sql) and Caddy as the TLS terminator.
+name: polytransit-dashboard
+
+services:
+  dashboard:
+    build:
+      context: .
+      dockerfile: dotnet/src/PolyTransit.Dashboard.Api/Dockerfile
+    environment:
+      # Sign-in: the mock provider (idp.localhost resolves to loopback in a browser, and to the provider's container through the network alias below).
+      Dashboard__Auth__Authority: http://idp.localhost:8081/dev
+      Dashboard__Auth__RequireHttpsMetadata: "false"       # local development only
+      Dashboard__Auth__ClientId: dashboard
+      Dashboard__Auth__ClientSecret: dev-only-client-secret
+      Dashboard__Auth__RoleClaim: groups
+      Dashboard__Auth__RoleMap__viewer__0: ops-viewers
+      Dashboard__Auth__RoleMap__payload-reader__0: ops-payload
+      Dashboard__Auth__RoleMap__replayer__0: ops-replayers
+      Dashboard__Auth__RoleMap__repairer__0: ops-repairers
+      Dashboard__Auth__RoleMap__contract-publisher__0: ops-publishers
+      Dashboard__Auth__RoleMap__audit-reader__0: ops-audit
+      # Behind Caddy, which is the only way in: trust its forwarded scheme and address, from its fixed address only.
+      Dashboard__TrustForwardedHeaders: "true"
+      Dashboard__TrustedProxies__0: 172.29.80.10
+      # The audit store: two different logins (writer, retention), created by dashboard/dev/audit-logins.sql.
+      Dashboard__Audit__ConnectionString: "Host=postgres;Database=dashboard;Username=dashboard_app;Password=dev-only-audit-writer"
+      Dashboard__Audit__RetentionConnectionString: "Host=postgres;Database=dashboard;Username=dashboard_retention;Password=dev-only-audit-retention"
+      Dashboard__Audit__RetentionDays: "30"
+      Dashboard__Audit__CurrentKeyId: dev
+      Dashboard__Audit__Keys__dev: ZGV2LW9ubHktYXVkaXQta2V5LU5PVC1BLVNFQ1JFVCE=
+      # One environment, one broker, one failure queue.
+      Dashboard__Environments__0__Name: dev
+      Dashboard__Environments__0__RedactPaths__0: $.card.number
+      Dashboard__Environments__0__Providers__0__Type: rabbitmq
+      Dashboard__Environments__0__Providers__0__AmqpUri: amqp://guest:guest@rabbitmq:5672/
+      Dashboard__Environments__0__Providers__0__AllowReplay: "true"
+      Dashboard__Environments__0__Providers__0__Destinations__0__Id: billing-error
+      Dashboard__Environments__0__Providers__0__Destinations__0__Kind: event
+      Dashboard__Environments__0__Providers__0__Destinations__0__Queue: billing.OrderPlaced._error
+    depends_on:
+      postgres: { condition: service_healthy }
+      rabbitmq: { condition: service_healthy }
+      mock-idp: { condition: service_started }
+    # No healthcheck here: the dashboard image carries its own (dotnet/src/PolyTransit.Dashboard.Api/Dockerfile).
+    networks: [dashboard]
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:2-alpine
+    volumes:
+      - ./dashboard/dev/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+    ports:
+      - "127.0.0.1:8443:8443"
+    depends_on:
+      dashboard: { condition: service_healthy }
+    networks:
+      dashboard:
+        ipv4_address: 172.29.80.10
+    restart: unless-stopped
+
+  mock-idp:
+    image: ghcr.io/navikt/mock-oauth2-server:2.1.10
+    environment:
+      SERVER_PORT: "8081"
+      JSON_CONFIG_PATH: /config/mock-idp.json
+    volumes:
+      - ./dashboard/dev/mock-idp.json:/config/mock-idp.json:ro
+    ports:
+      - "127.0.0.1:8081:8081"
+    networks:
+      dashboard:
+        aliases: [idp.localhost]
+    restart: unless-stopped
+
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: dashboard
+      POSTGRES_USER: admin
+      POSTGRES_PASSWORD: dev-only-admin
+    volumes:
+      # Run once, on the first start of an empty volume, in this order: the schema the docs publish, then the two logins.
+      - ./docs/dashboard-audit-postgres.sql:/docker-entrypoint-initdb.d/01-audit-schema.sql:ro
+      - ./dashboard/dev/audit-logins.sql:/docker-entrypoint-initdb.d/02-audit-logins.sql:ro
+      - audit-data:/var/lib/postgresql/data
+    healthcheck:
+      # TCP, not the socket: the temporary server that runs the init scripts listens on the socket only, so a socket probe could pass before the schema and logins exist.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U admin -d dashboard"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    networks: [dashboard]
+    restart: unless-stopped
+
+  rabbitmq:
+    image: rabbitmq:4-management-alpine
+    ports:
+      - "127.0.0.1:15672:15672"     # management UI and API (guest/guest), used by dashboard/dev/seed-failed-message.sh
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    networks: [dashboard]
+    restart: unless-stopped
+
+networks:
+  dashboard:
+    ipam:
+      config:
+        - subnet: 172.29.80.0/24
+
+volumes:
+  audit-data:
+  caddy-data:

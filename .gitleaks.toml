@@ -17,4 +17,5 @@ regexes = [
   '''^verify-signing-key-verify-signing-key-0123456789$''',               # packaging/verify-registry-image.sh: same
   '''^test-signing-key-test-signing-key-0123456789$''',                   # dotnet/tests/PolyTransit.ContractRegistry.Tests/RegistryAuthTests.cs
   '''^Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==$''',  # BodyStoreContractTests.cs: the published Azurite (storage emulator) development key
+  '''^ZGV2LW9ubHktYXVkaXQta2V5LU5PVC1BLVNFQ1JFVCE=$''',                   # docker-compose.dashboard.yml: the development audit key of the throwaway compose stack (base64 of "dev-only-audit-key-NOT-A-SECRET!")
 ]
