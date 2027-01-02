@@ -40,20 +40,24 @@ public sealed class DashboardBrowserTests(DashboardBrowserFixture fx) : IClassFi
         page.Dialog += (_, d) => { pwned = true; _ = d.DismissAsync(); };
 
         // The Overview counts what is really in the failure queue, with the quality of the count beside it.
-        await Expect(page.GetByText("Exact").First).ToBeVisibleAsync();
-        await Expect(page.GetByText("RabbitMQ").First).ToBeVisibleAsync();
+        // (One message is waiting in each of the two configured queues, or one if the other test has replayed its own: the count is 1 or 2, never 0 and never a guess.)
+        var rabbit = page.GetByRole(AriaRole.Region, new() { Name = "RabbitMQ" });
+        var parking = rabbit.GetByRole(AriaRole.Listitem).First;
+        await Expect(parking).ToContainTextAsync(new System.Text.RegularExpressions.Regex(@"^[\s\S]*\b[12]\b[\s\S]*$"));
+        await Expect(parking.GetByText("Exact", new() { Exact = true })).ToBeVisibleAsync();
+        await Expect(parking).ToContainTextAsync("2 destinations");
 
         // Looking touches the messages on RabbitMQ, so the page says so and waits to be told to continue.
         await page.GetByRole(AriaRole.Link, new() { Name = "Failed messages" }).ClickAsync();
         await Expect(page.GetByText("RabbitMQ: looking takes messages and puts them back")).ToBeVisibleAsync();
-        await page.GetByRole(AriaRole.Button, new() { Name = "I understand, continue" }).ClickAsync();
-        await page.GetByRole(AriaRole.Button, new() { Name = "Search", Exact = true }).ClickAsync();
+        await page.GetByRole(AriaRole.Button, new() { Name = "I understand, continue" }).ClickAsync();   // acknowledging starts the first look by itself; a Search click now would overlap it
         await Expect(page.GetByRole(AriaRole.Link, new() { Name = DashboardBrowserFixture.JourneyMessageId })).ToBeVisibleAsync();
         Assert.DoesNotContain("4111", await page.ContentAsync());   // a list never carries a payload
 
         // One message: the payload stays hidden until asked for, and the configured path is replaced on the server.
         await page.GetByRole(AriaRole.Link, new() { Name = DashboardBrowserFixture.JourneyMessageId }).ClickAsync();
         await Expect(page.GetByRole(AriaRole.Heading, new() { Name = "Failed message " + DashboardBrowserFixture.JourneyMessageId })).ToBeVisibleAsync();
+        await Expect(page.GetByRole(AriaRole.Heading, new() { Name = "What failed" })).ToBeVisibleAsync();   // the title shows while the message is still loading: absence checks need the loaded page
         Assert.DoesNotContain("o-42", await page.ContentAsync());
         await page.GetByRole(AriaRole.Button, new() { Name = "Reveal payload" }).ClickAsync();
         await Expect(page.Locator("pre").Filter(new() { HasText = "o-42" })).ToBeVisibleAsync();
@@ -69,7 +73,7 @@ public sealed class DashboardBrowserTests(DashboardBrowserFixture fx) : IClassFi
 
         // Replay: preview first (it changes nothing), then send it back to the consumer it failed in.
         await page.GetByRole(AriaRole.Link, new() { Name = "Back to the failed messages" }).ClickAsync();
-        await page.GetByRole(AriaRole.Button, new() { Name = "Search", Exact = true }).ClickAsync();
+        await Expect(page.GetByRole(AriaRole.Link, new() { Name = DashboardBrowserFixture.JourneyMessageId })).ToBeVisibleAsync();   // the list looks by itself when it opens
         await page.GetByRole(AriaRole.Row).Filter(new() { HasText = DashboardBrowserFixture.JourneyMessageId }).GetByRole(AriaRole.Checkbox).CheckAsync();
         await page.GetByRole(AriaRole.Button, new() { Name = "Preview replay" }).ClickAsync();
         await Expect(page.GetByRole(AriaRole.Cell, new() { Name = "Would be replayed", Exact = true })).ToBeVisibleAsync();
@@ -106,13 +110,13 @@ public sealed class DashboardBrowserTests(DashboardBrowserFixture fx) : IClassFi
     {
         var page = await SignInAsync("ops-viewers");
         await page.GotoAsync("/e/prod/failed");
-        await page.GetByRole(AriaRole.Button, new() { Name = "I understand, continue" }).ClickAsync();
-        await page.GetByRole(AriaRole.Button, new() { Name = "Search", Exact = true }).ClickAsync();
+        await page.GetByRole(AriaRole.Button, new() { Name = "I understand, continue" }).ClickAsync();   // acknowledging starts the first look by itself; a Search click now would overlap it
         await Expect(page.GetByRole(AriaRole.Link, new() { Name = DashboardBrowserFixture.ViewerMessageId })).ToBeVisibleAsync();
         Assert.Equal(0, await page.GetByRole(AriaRole.Checkbox).CountAsync());   // no replay selection for a viewer
 
         await page.GetByRole(AriaRole.Link, new() { Name = DashboardBrowserFixture.ViewerMessageId }).ClickAsync();
         await Expect(page.GetByRole(AriaRole.Heading, new() { Name = "Failed message " + DashboardBrowserFixture.ViewerMessageId })).ToBeVisibleAsync();
+        await Expect(page.GetByRole(AriaRole.Heading, new() { Name = "What failed" })).ToBeVisibleAsync();   // the title shows while the message is still loading: absence checks need the loaded page
         Assert.Equal(0, await page.GetByRole(AriaRole.Button, new() { Name = "Reveal payload" }).CountAsync());
         Assert.DoesNotContain("o-42", await page.ContentAsync());
 

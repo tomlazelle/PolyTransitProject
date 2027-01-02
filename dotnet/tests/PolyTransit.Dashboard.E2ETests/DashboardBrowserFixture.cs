@@ -87,13 +87,17 @@ public sealed class DashboardBrowserFixture : IAsyncLifetime
 
     public async Task DisposeAsync()
     {
-        if (Browser is not null) await Browser.DisposeAsync();
-        _playwright?.Dispose();
-        _certificate?.Dispose();
-        if (_factory is not null) await _factory.DisposeAsync();
-        if (_root is not null) await _root.DisposeAsync();
-        await _rabbit.DisposeAsync();
-        if (Idp is not null) await Idp.DisposeAsync();
+        // Every step runs even if an earlier one throws (a browser that already crashed must not leak the container), and the certificate goes last: the host is still using it until it is disposed.
+        var errors = new List<Exception>();
+        async Task Step(Func<ValueTask> dispose) { try { await dispose(); } catch (Exception e) { errors.Add(e); } }
+        if (Browser is not null) await Step(() => Browser.DisposeAsync());
+        await Step(() => { _playwright?.Dispose(); return ValueTask.CompletedTask; });
+        if (_factory is not null) await Step(() => _factory.DisposeAsync());
+        if (_root is not null) await Step(() => _root.DisposeAsync());
+        await Step(() => _rabbit.DisposeAsync());
+        if (Idp is not null) await Step(() => Idp.DisposeAsync());
+        await Step(() => { _certificate?.Dispose(); return ValueTask.CompletedTask; });
+        if (errors.Count > 0) throw new AggregateException(errors);
     }
 
     /// <summary>A throwaway certificate for the loopback address; the browser is told to accept it, nothing else is.</summary>
